@@ -12,6 +12,8 @@ const COMMAND_MAP = new Map<string, CommandSpec>(
   GENERATED_CATALOG.commands.map((cmd) => [cmd.name, cmd]),
 );
 
+export const VERIFIED_HESTIA_VERSION = GENERATED_CATALOG.metadata.verifiedHestiaVersion;
+
 export interface SearchCommandsOptions {
   readonly query?: string;
   readonly domain?: CommandDomain;

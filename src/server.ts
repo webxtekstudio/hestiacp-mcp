@@ -8,6 +8,7 @@ import { registerDiagnosticTools } from './tools/diagnostics.js';
 import { createHestiaExecutor, type TransportFactory } from './tools/executor.js';
 import { registerForensicsTools } from './tools/forensics.js';
 import { registerGuideTool } from './tools/guide-tool.js';
+import { registerHostMutationTools, registerHostReadTools } from './tools/host-ops.js';
 import { registerMetaTools } from './tools/meta-tools.js';
 import { registerOverlayTools } from './tools/overlay-tools.js';
 import { registerServerOpsTools } from './tools/serverops.js';
@@ -88,6 +89,16 @@ export function createHestiaMcpServer(options: CreateHestiaMcpServerOptions): Mc
   }
   if (options.registry.isToolsetEnabled('serverops')) {
     registerServerOpsTools(server, options.registry, executor);
+  }
+  if (options.registry.isToolsetEnabled('host')) {
+    registerHostReadTools(server, executor);
+  }
+  if (
+    options.registry.isToolsetEnabled('host') &&
+    mutationsToolsetEnabled &&
+    options.registry.getEffectiveSurfaceCapabilities().allowSystem
+  ) {
+    registerHostMutationTools(server, options.registry, executor);
   }
   registerMetaTools(server, metaRegistry, executor);
   if (options.registry.isToolsetEnabled('toolkit')) {

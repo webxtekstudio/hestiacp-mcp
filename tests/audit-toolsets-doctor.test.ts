@@ -250,6 +250,7 @@ describe('audit-log, toolsets, executor wiring, and CLI doctor', () => {
         'diagnostics',
         'forensics',
         'serverops',
+        'host',
         'upgrade',
         'knowledge',
       ]);
@@ -581,6 +582,7 @@ describe('audit-log, toolsets, executor wiring, and CLI doctor', () => {
         'diagnostics',
         'forensics',
         'serverops',
+        'host',
         'upgrade',
         'knowledge',
       ]);

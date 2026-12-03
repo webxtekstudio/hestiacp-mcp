@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { VERIFIED_HESTIA_VERSION } from '../catalog/query.js';
 import { validateAuditLogPath } from '../security/audit-log.js';
 import type { TargetPolicy } from '../security/types.js';
 import { validateHestiaApiUrl } from '../transport/api-transport.js';
@@ -33,6 +34,7 @@ export interface SshTargetConfig {
   readonly policy: TargetPolicy;
   readonly sshMaxConcurrent?: number;
   readonly sshReadRetries?: number;
+  readonly sshControlMaster?: boolean;
 }
 
 export type TargetConfig = ApiTargetConfig | SshTargetConfig;
@@ -149,6 +151,7 @@ const RawEnvSchema = z.object({
   }, z.enum(['yes', 'accept-new'])),
   HESTIACP_SSH_MAX_CONCURRENT: envClampedInt(4, 1, 16),
   HESTIACP_SSH_READ_RETRIES: envClampedInt(1, 0, 2),
+  HESTIACP_SSH_CONTROL_MASTER: envBoolean(false),
   HESTIACP_BIN_DIR: optionalNonEmptyString(),
   HESTIACP_SERVERS_FILE: optionalNonEmptyString(),
   HESTIACP_OVERLAY_DIR: optionalNonEmptyString(),
@@ -208,7 +211,7 @@ export function loadEnvConfig(env: NodeJS.ProcessEnv = process.env): LoadedEnvCo
     sshReadRetries: raw.HESTIACP_SSH_READ_RETRIES,
   });
 
-  const expectedVersion = raw.HESTIACP_EXPECTED_VERSION ?? '1.10.10';
+  const expectedVersion = raw.HESTIACP_EXPECTED_VERSION ?? VERIFIED_HESTIA_VERSION;
   const targetId = raw.HESTIACP_TARGET_ID ?? 'default';
   const enabledToolsets = parseToolsets(raw.HESTIACP_TOOLSETS);
   const auditLogPath = raw.HESTIACP_AUDIT_LOG
@@ -298,6 +301,7 @@ export function loadEnvConfig(env: NodeJS.ProcessEnv = process.env): LoadedEnvCo
       policy,
       sshMaxConcurrent: raw.HESTIACP_SSH_MAX_CONCURRENT,
       sshReadRetries: raw.HESTIACP_SSH_READ_RETRIES,
+      sshControlMaster: raw.HESTIACP_SSH_CONTROL_MASTER,
     },
   };
 }

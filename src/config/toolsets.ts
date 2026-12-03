@@ -3,6 +3,7 @@ export const TOOLSET_NAMES = [
   'diagnostics',
   'forensics',
   'serverops',
+  'host',
   'toolkit',
   'upgrade',
   'knowledge',
@@ -17,7 +18,7 @@ export const TOOLSET_PRESETS: Readonly<
 > = {
   all: TOOLSET_NAMES,
   minimal: ['core', 'knowledge'],
-  ops: ['core', 'diagnostics', 'forensics', 'serverops', 'upgrade', 'knowledge'],
+  ops: ['core', 'diagnostics', 'forensics', 'serverops', 'host', 'upgrade', 'knowledge'],
 };
 
 const VALID_TOOLSET_SET = new Set<string>(TOOLSET_NAMES);

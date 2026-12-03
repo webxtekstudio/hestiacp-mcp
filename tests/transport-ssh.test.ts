@@ -1,3 +1,5 @@
+import { existsSync, lstatSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { describe, expect, it } from 'vitest';
 import { getCommand } from '../src/catalog/query.js';
 import { loadEnvConfig, type SshTargetConfig } from '../src/config/env.js';
@@ -10,7 +12,11 @@ import {
 } from '../src/security/types.js';
 import { createTransport } from '../src/transport/factory.js';
 import {
+  buildRemoteHestiaCommand,
+  buildSshArgv,
   defaultSshCommandRunner,
+  deriveControlMasterPaths,
+  isValidCanonicalIpv4,
   SshHestiaTransport,
   type SshCommandRunner,
 } from '../src/transport/ssh-transport.js';
@@ -232,40 +238,70 @@ describe('transport/ssh-transport', () => {
     }
 
     expect(executedCommands).toHaveLength(24);
-    expect(executedCommands[0]).toBe('sudo -n nginx -t');
+    expect(executedCommands[0]).toBe('sudo -n /usr/sbin/nginx -t');
+    expect(executedCommands[1]).toBe('sudo -n /usr/sbin/apache2ctl -t');
+    expect(executedCommands[2]).toBe('sudo -n /usr/bin/fail2ban-client ping');
+    expect(executedCommands[3]).toBe('sudo -n /usr/bin/crowdsec -t');
+    expect(executedCommands[4]).toBe('sudo -n /usr/sbin/sshd -t');
     expect(executedCommands[5]).toBe("grep -E '^VERSION=' /usr/local/hestia/conf/hestia.conf");
     expect(executedCommands[6]).toBe('ls -1 /usr/local/hestia/bin');
     expect(executedCommands[7]).toBe('apt-mark showhold');
     expect(executedCommands[8]).toContain('/var/log/hestia/hestia-tools-version-hold.state');
     expect(executedCommands[9]).toContain('---UPTIME---');
     expect(executedCommands[9]).toContain('---FAILED_UNITS---');
-    expect(executedCommands[10]).toBe('(sudo -n exim -bpc 2>/dev/null || sudo -n exim4 -bpc)');
+    expect(executedCommands[10]).toBe(
+      '(sudo -n /usr/sbin/exim4 -bpc 2>/dev/null || sudo -n /usr/sbin/exim -bpc)',
+    );
     expect(executedCommands[11]).toBe(
-      '(sudo -n exim -bp 2>/dev/null || sudo -n exim4 -bp) | head -n 50',
+      '(sudo -n /usr/sbin/exim4 -bp 2>/dev/null || sudo -n /usr/sbin/exim -bp) | head -n 50',
     );
     expect(executedCommands[12]).toContain('/var/log/hestia/backup-verify.status');
     expect(executedCommands[13]).toContain('---SSHD---');
+    expect(executedCommands[13]).toContain('sudo -n /usr/sbin/sshd -T');
+    expect(executedCommands[13]).toContain('sudo -n /usr/sbin/sysctl -n net.ipv4.tcp_syncookies');
+    expect(executedCommands[13]).not.toContain('sysctl net.ipv4.');
+    expect(executedCommands[13]).toContain('sudo -n /usr/sbin/ip6tables -S INPUT');
+    expect(executedCommands[13]).toContain('sudo -n /usr/sbin/nft list tables ip6');
+    expect(executedCommands[13]).not.toContain('hestia_ipv6_guard');
     expect(executedCommands[13]).toContain('---APT_UPGRADES---');
     expect(executedCommands[14]).toContain('CROWDSEC_NOT_INSTALLED');
-    expect(executedCommands[15]).toContain('fail2ban-client status');
+    expect(executedCommands[14]).toContain('sudo -n /usr/bin/cscli');
+    expect(executedCommands[15]).toContain('sudo -n /usr/bin/fail2ban-client status');
     expect(executedCommands[16]).toContain('---SERVICES---');
     expect(executedCommands[17]).toContain('---TOP_IPS---');
+    expect(executedCommands[17]).toContain('sudo -n /usr/bin/tail');
     expect(executedCommands[18]).toContain('---INODES---');
     expect(executedCommands[18]).toContain('---VARLOG---');
+    expect(executedCommands[18]).toContain('sudo -n /usr/bin/journalctl -k --since "24 hours ago" --no-pager');
     expect(executedCommands[19]).toContain('---SOCKETS---');
+    expect(executedCommands[19]).toContain('sudo -n /usr/bin/ss -tulnp');
+    expect(executedCommands[19]).toContain('sudo -n /usr/bin/stat -c');
     expect(executedCommands[19]).toContain('---PERSISTENCE_48H---');
     expect(executedCommands[19]).not.toContain('/environ');
     expect(executedCommands[19]).not.toContain('cat ');
     expect(executedCommands[20]).toContain('---PANICLOG_BYTES---');
     expect(executedCommands[20]).toContain('---HOST_IPS---');
+    expect(executedCommands[20]).toContain('sudo -n /usr/bin/stat');
+    expect(executedCommands[20]).toContain('sudo -n /usr/sbin/exim4');
     expect(executedCommands[21]).toContain('---PING---');
+    expect(executedCommands[21]).toContain('sudo -n /usr/bin/mariadb-admin ping');
+    expect(executedCommands[21]).toContain('sudo -n /usr/bin/mariadb-admin status');
+    expect(executedCommands[21]).toContain('sudo -n /usr/bin/mariadb-admin extended-status');
+    expect(executedCommands[21]).toContain('sudo -n /usr/bin/mysqladmin');
+    expect(executedCommands[21]).not.toContain('sudo -n mariadb -NBe');
     expect(executedCommands[21]).toContain('---CRASHES_24H---');
+    expect(executedCommands[21]).toContain('sudo -n /usr/bin/journalctl -u mariadb');
     expect(executedCommands[22]).toContain('---RESOURCES---');
-    expect(executedCommands[22]).toContain('ss -tuln');
+    expect(executedCommands[22]).toContain('sudo -n /usr/bin/ss -tuln');
     expect(executedCommands[22]).not.toContain('ss -tulnp');
+    expect(executedCommands[22]).toContain('sudo -n /usr/sbin/sysctl -n net.ipv4.tcp_syncookies');
+    expect(executedCommands[22]).not.toContain('sysctl net.ipv4.');
+    expect(executedCommands[22]).not.toContain('hestia_ipv6_guard');
     expect(executedCommands[23]).toContain('---FAIL2BAN_COUNTS---');
-    expect(executedCommands[23]).toContain('ss -tuln');
+    expect(executedCommands[23]).toContain('sudo -n /usr/bin/ss -tuln');
     expect(executedCommands[23]).not.toContain('ss -tulnp');
+    expect(executedCommands[23]).toContain('sudo -n /usr/sbin/sysctl -n net.ipv4.tcp_syncookies');
+    expect(executedCommands[23]).not.toContain('sysctl net.ipv4.');
 
     expect(await transport.detectVersion()).toBe('1.10.10');
 
@@ -304,7 +340,7 @@ describe('transport/ssh-transport', () => {
     expect(nginxRes.stdout).not.toContain('secret_token_123');
     expect(nginxRes.stdout).toContain(REDACTED_MARKER);
     expect(executedCommands[0]).toBe(
-      "sudo -n tail -n 200 -- '/var/log/nginx/error.log' | head -c 131072",
+      "sudo -n /usr/bin/tail -n 200 -- '/var/log/nginx/error.log' | head -c 131072",
     );
 
     await directTransport.readDiagnosticLog({
@@ -327,7 +363,7 @@ describe('transport/ssh-transport', () => {
       maxOutputBytes: 4096,
     });
     expect(executedCommands[2]).toBe(
-      "sudo -n tail -n 25 -- '/var/log/php8.4-fpm.log' | head -c 4096",
+      "sudo -n /usr/bin/tail -n 25 -- '/var/log/php8.4-fpm.log' | head -c 4096",
     );
 
     await sudoTransport.readDiagnosticLog({
@@ -348,7 +384,7 @@ describe('transport/ssh-transport', () => {
       maxOutputBytes: 4096,
     });
     expect(executedCommands[4]).toBe(
-      "(sudo -n tail -n 30 -- '/var/log/nginx/domains/example.com.error.log' 2>/dev/null || sudo -n tail -n 30 -- '/var/log/apache2/domains/example.com.error.log') | head -c 4096",
+      "(sudo -n /usr/bin/tail -n 30 -- '/var/log/nginx/domains/example.com.error.log' 2>/dev/null || sudo -n /usr/bin/tail -n 30 -- '/var/log/apache2/domains/example.com.error.log') | head -c 4096",
     );
 
     await expect(
@@ -449,7 +485,7 @@ describe('transport/ssh-transport', () => {
       maxOutputBytes: 4096,
     });
     expect(executedCommands[0]).toBe(
-      "sudo -n tail -n 20 -- '/var/log/hestia/restic-daily.log' | head -c 4096",
+      "sudo -n /usr/bin/tail -n 20 -- '/var/log/hestia/restic-daily.log' | head -c 4096",
     );
 
     await transport.readDiagnosticLog({
@@ -461,7 +497,7 @@ describe('transport/ssh-transport', () => {
       maxOutputBytes: 4096,
     });
     expect(executedCommands[1]).toBe(
-      "(sudo -n tail -n 20 -- '/var/log/nginx/domains/example.com.log' 2>/dev/null || sudo -n tail -n 20 -- '/var/log/apache2/domains/example.com.log' 2>/dev/null || true) | head -c 4096",
+      "(sudo -n /usr/bin/tail -n 20 -- '/var/log/nginx/domains/example.com.log' 2>/dev/null || sudo -n /usr/bin/tail -n 20 -- '/var/log/apache2/domains/example.com.log' 2>/dev/null || true) | head -c 4096",
     );
 
     const noMatchRes = await transport.searchDiagnosticLog({
@@ -475,7 +511,7 @@ describe('transport/ssh-transport', () => {
     expect(noMatchRes.ok).toBe(true);
     expect(noMatchRes.stdout).toBe('');
     expect(executedCommands[2]).toBe(
-      "sudo -n grep -F -i -- 'no-matches-pattern' '/usr/local/hestia/log/error.log' | tail -n 100 | head -c 4096",
+      "sudo -n /usr/bin/grep -F -i -- 'no-matches-pattern' '/usr/local/hestia/log/error.log' | tail -n 100 | head -c 4096",
     );
 
     await expect(
@@ -506,7 +542,7 @@ describe('transport/ssh-transport', () => {
       timeoutMs: 5_000,
       maxOutputBytes: 4096,
     });
-    expect(executedCommands[3]).toBe("sudo -n fail2ban-client status 'wordpress-xmlrpc'");
+    expect(executedCommands[3]).toBe("sudo -n /usr/bin/fail2ban-client status 'wordpress-xmlrpc'");
 
     await expect(
       transport.inspectFail2banJail({
@@ -1071,5 +1107,309 @@ describe('transport/ssh-transport', () => {
       bansOk: true,
       activeBansCount: 1,
     });
+  });
+
+  it('preserves exported SSH transport helpers and direct-mode mariadb/journalctl behavior', async () => {
+    expect(isValidCanonicalIpv4('203.0.113.5')).toBe(true);
+    expect(isValidCanonicalIpv4('0127.0.0.1')).toBe(false);
+    expect(
+      buildRemoteHestiaCommand({
+        commandName: 'v-list-users',
+        args: ['json'],
+        execMode: 'sudo',
+      }),
+    ).toBe("sudo -n /usr/local/hestia/bin/v-list-users 'json'");
+
+    const executedCommands: string[] = [];
+    const directTransport = new SshHestiaTransport(
+      makeSshTarget({ sshExecMode: 'direct' }),
+      async (_file, args) => {
+        executedCommands.push(args[args.length - 1] ?? '');
+        return { exitCode: 0, stdout: '', stderr: '' };
+      },
+    );
+
+    await directTransport.runStaticHealthCheck({
+      targetId: 'prod-ssh',
+      checkId: 'mariadb_health',
+      timeoutMs: 5_000,
+      maxOutputBytes: 4096,
+    });
+    expect(executedCommands[0]).toContain('SHOW GLOBAL STATUS');
+    expect(executedCommands[0]).toContain("Variable_name='max_connections'");
+    expect(executedCommands[0]).not.toContain('sudo -n');
+
+    await directTransport.runStaticHealthCheck({
+      targetId: 'prod-ssh',
+      checkId: 'deep_host_diagnostics',
+      timeoutMs: 5_000,
+      maxOutputBytes: 4096,
+    });
+    expect(executedCommands[1]).toContain('journalctl -k --since "24 hours ago" --no-pager');
+    expect(executedCommands[1]).not.toContain('sudo -n');
+  });
+
+  it('validates resolveIp and brackets IPv6 addresses in probeVhostHttp and probeVhostHttpBatch', async () => {
+    const commands: string[] = [];
+    const runner: SshCommandRunner = async (_file, args) => {
+      const cmd = args[args.length - 1] ?? '';
+      commands.push(cmd);
+      const batchMatch = cmd.match(/__VHOST_BATCH_([0-9a-f]+)_START_0__/);
+      if (batchMatch?.[1]) {
+        const nonce = batchMatch[1];
+        return {
+          exitCode: 0,
+          stdout: [
+            `__VHOST_BATCH_${nonce}_START_0__`,
+            'ok',
+            `__VHOST_BATCH_${nonce}_META_0__200|0.010`,
+            `__VHOST_BATCH_${nonce}_END_0__0__`,
+            `__VHOST_BATCH_${nonce}_START_1__`,
+            'ok',
+            `__VHOST_BATCH_${nonce}_META_1__200|0.015`,
+            `__VHOST_BATCH_${nonce}_END_1__0__`,
+            `__VHOST_BATCH_${nonce}_START_2__`,
+            'ok',
+            `__VHOST_BATCH_${nonce}_META_2__200|0.020`,
+            `__VHOST_BATCH_${nonce}_END_2__0__`,
+          ].join('\n'),
+          stderr: '',
+        };
+      }
+      return {
+        exitCode: 0,
+        stdout: 'ok\n__VHOST_META__200|0.025',
+        stderr: '',
+      };
+    };
+
+    const transport = new SshHestiaTransport(makeSshTarget(), runner);
+
+    await transport.probeVhostHttp({
+      targetId: 'prod-ssh',
+      domain: 'v4.example.com',
+      resolveIp: '203.0.113.10',
+      timeoutMs: 5_000,
+      maxOutputBytes: 4096,
+    });
+    expect(commands[0]).toContain("--resolve 'v4.example.com:443:203.0.113.10'");
+
+    await transport.probeVhostHttp({
+      targetId: 'prod-ssh',
+      domain: 'v6.example.com',
+      resolveIp: '2001:db8::1',
+      timeoutMs: 5_000,
+      maxOutputBytes: 4096,
+    });
+    expect(commands[1]).toContain("--resolve 'v6.example.com:443:[2001:db8::1]'");
+
+    await transport.probeVhostHttpBatch({
+      targetId: 'prod-ssh',
+      domains: ['a.example.com', 'b.example.com', 'c.example.com'],
+      resolveIps: {
+        'a.example.com': '198.51.100.20',
+        'b.example.com': '2001:db8::2',
+      },
+      timeoutMs: 5_000,
+      maxOutputBytes: 4096,
+    });
+    expect(commands[2]).toContain("--resolve 'a.example.com:443:198.51.100.20'");
+    expect(commands[2]).toContain("--resolve 'b.example.com:443:[2001:db8::2]'");
+    expect(commands[2]).toContain("--resolve 'c.example.com:443:127.0.0.1'");
+
+    for (const badIp of ['0127.0.0.1', 'fe80::1%eth0', 'evil.example', '127.0.0.1;id', '']) {
+      await expect(
+        transport.probeVhostHttp({
+          targetId: 'prod-ssh',
+          domain: 'example.com',
+          resolveIp: badIp,
+          timeoutMs: 5_000,
+          maxOutputBytes: 4096,
+        }),
+      ).rejects.toThrow(/Invalid resolveIp/);
+
+      await expect(
+        transport.probeVhostHttpBatch({
+          targetId: 'prod-ssh',
+          domains: ['example.com'],
+          resolveIps: { 'example.com': badIp },
+          timeoutMs: 5_000,
+          maxOutputBytes: 4096,
+        }),
+      ).rejects.toThrow(/Invalid resolveIp/);
+    }
+  });
+
+  it('supports optional POSIX SSH ControlMaster multiplexing and acts as a clean no-op on win32', async () => {
+    const target = makeSshTarget({ sshControlMaster: true });
+    const { dir, socketPath } = deriveControlMasterPaths(target, tmpdir());
+    expect(socketPath.length).toBeLessThanOrEqual(64);
+    expect(socketPath.length).toBeLessThan(104);
+    expect(dir.startsWith(tmpdir())).toBe(true);
+
+    const originalDescriptor = Object.getOwnPropertyDescriptor(process, 'platform');
+
+    try {
+      // 1. win32 must be a complete no-op
+      Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+      const winCalls: Array<readonly string[]> = [];
+      const winArgv = buildSshArgv(target, 'echo hi', 5_000);
+      expect(winArgv.join(' ')).not.toContain('ControlMaster');
+      expect(winArgv.join(' ')).not.toContain('ControlPath');
+
+      const winTransport = new SshHestiaTransport(target, async (_file, args) => {
+        winCalls.push(args);
+        return { exitCode: 0, stdout: 'OK', stderr: '' };
+      });
+      await winTransport.runStaticHealthCheck({
+        targetId: target.id,
+        checkId: 'hestia_bin_list',
+        timeoutMs: 5_000,
+        maxOutputBytes: 4096,
+      });
+      await winTransport.close();
+      expect(winCalls).toHaveLength(1);
+
+      // 2. POSIX ('linux') creates 0700 dir, injects ControlMaster options, and sends best-effort -O exit on close()
+      Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+      const posixArgv = buildSshArgv(target, 'echo hi', 5_000);
+      expect(posixArgv).toContain('ControlMaster=auto');
+      expect(posixArgv).toContain('ControlPersist=60');
+      expect(posixArgv).toContain(`ControlPath=${socketPath}`);
+
+      const posixCalls: Array<readonly string[]> = [];
+      const posixTransport = new SshHestiaTransport(target, async (_file, args) => {
+        posixCalls.push(args);
+        if (args.includes('-O') && args.includes('exit')) {
+          throw new Error('socket already gone');
+        }
+        return { exitCode: 0, stdout: 'OK', stderr: '' };
+      });
+      expect(existsSync(dir)).toBe(true);
+      expect(lstatSync(dir).isDirectory()).toBe(true);
+
+      await posixTransport.runStaticHealthCheck({
+        targetId: target.id,
+        checkId: 'hestia_bin_list',
+        timeoutMs: 5_000,
+        maxOutputBytes: 4096,
+      });
+      await posixTransport.close();
+      expect(posixCalls).toHaveLength(2);
+      expect(posixCalls[0]).toContain('ControlMaster=auto');
+      expect(posixCalls[0]).toContain('ControlPersist=60');
+      expect(posixCalls[0]).toContain(`ControlPath=${socketPath}`);
+      expect(posixCalls[1]).toContain('-O');
+      expect(posixCalls[1]).toContain('exit');
+      expect(posixCalls[1]).toContain(`ControlPath=${socketPath}`);
+    } finally {
+      if (originalDescriptor) {
+        Object.defineProperty(process, 'platform', originalDescriptor);
+      }
+    }
+
+    const envCfg = loadEnvConfig({
+      HESTIACP_SSH_HOST: 'panel.example.com',
+      HESTIACP_SSH_USER: 'opsuser',
+      HESTIACP_SSH_CONTROL_MASTER: 'true',
+    });
+    expect((envCfg.defaultTarget as SshTargetConfig).sshControlMaster).toBe(true);
+  });
+
+  it('retries executeHostRead on exit 255 but NEVER retries executeHostMutation', async () => {
+    let readAttempts = 0;
+    let mutationAttempts = 0;
+    const runner: SshCommandRunner = async (_file, argv) => {
+      const cmd = argv[argv.length - 1] ?? '';
+      if (cmd.includes('systemctl show')) {
+        readAttempts += 1;
+        if (readAttempts === 1) {
+          return { exitCode: 255, stdout: '', stderr: 'Connection reset by peer' };
+        }
+        return { exitCode: 0, stdout: 'Id=nginx.service\nActiveState=active\n', stderr: '' };
+      }
+      if (cmd.includes('systemctl restart')) {
+        mutationAttempts += 1;
+        return { exitCode: 255, stdout: '', stderr: 'Connection reset by peer' };
+      }
+      return { exitCode: 0, stdout: '', stderr: '' };
+    };
+
+    const transport = new SshHestiaTransport(makeSshTarget(), runner);
+
+    const readRes = await transport.executeHostRead({
+      kind: 'systemd_inspect',
+      targetId: 'prod-ssh',
+      view: 'unit_status',
+      unit: 'nginx',
+      timeoutMs: 5_000,
+      maxOutputBytes: 4096,
+    });
+    expect(readRes.ok).toBe(true);
+    expect(readAttempts).toBe(2);
+
+    const mutRes = await transport.executeHostMutation({
+      kind: 'service_control',
+      targetId: 'prod-ssh',
+      unit: 'nginx',
+      action: 'restart',
+      timeoutMs: 5_000,
+      maxOutputBytes: 4096,
+    });
+    expect(mutRes.ok).toBe(false);
+    expect(mutRes.exitCode).toBe(255);
+    expect(mutationAttempts).toBe(1);
+  });
+
+  it('enforces defense-in-depth validation on direct executeHostRead and executeHostMutation calls', async () => {
+    const runner: SshCommandRunner = async () => ({ exitCode: 0, stdout: 'OK', stderr: '' });
+    const transport = new SshHestiaTransport(makeSshTarget(), runner);
+
+    await expect(
+      transport.executeHostRead({
+        kind: 'resources_inspect',
+        targetId: 'prod-ssh',
+        view: 'disk_hotspots',
+        duRoot: '/etc' as never,
+        duDepth: 2,
+        limit: 10,
+        timeoutMs: 5_000,
+        maxOutputBytes: 4096,
+      }),
+    ).rejects.toThrow(/Disallowed duRoot/);
+
+    await expect(
+      transport.executeHostMutation({
+        kind: 'service_control',
+        targetId: 'prod-ssh',
+        unit: 'ssh' as never,
+        action: 'restart',
+        timeoutMs: 5_000,
+        maxOutputBytes: 4096,
+      }),
+    ).rejects.toThrow(/excluded/);
+
+    await expect(
+      transport.executeHostMutation({
+        kind: 'service_control',
+        targetId: 'prod-ssh',
+        unit: 'hestia',
+        action: 'stop',
+        timeoutMs: 5_000,
+        maxOutputBytes: 4096,
+      }),
+    ).rejects.toThrow(/forbidden/);
+
+    await expect(
+      transport.executeHostMutation({
+        kind: 'ids_ban_control',
+        targetId: 'prod-ssh',
+        provider: 'crowdsec',
+        action: 'ban',
+        ip: '198.51.100.0/24',
+        timeoutMs: 5_000,
+        maxOutputBytes: 4096,
+      }),
+    ).rejects.toThrow(/Invalid IP address/);
   });
 });

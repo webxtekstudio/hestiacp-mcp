@@ -84,6 +84,7 @@ export interface WordPressAuditRequest {
 export interface VhostHttpProbeRequest {
   readonly targetId: string;
   readonly domain: string;
+  readonly resolveIp?: string;
   readonly timeoutMs: number;
   readonly maxOutputBytes: number;
 }
@@ -91,6 +92,7 @@ export interface VhostHttpProbeRequest {
 export interface VhostHttpProbeBatchRequest {
   readonly targetId: string;
   readonly domains: readonly string[];
+  readonly resolveIps?: Readonly<Record<string, string>>;
   readonly timeoutMs: number;
   readonly maxOutputBytes: number;
 }
@@ -108,6 +110,225 @@ export interface MailDnsDeliverabilityRequest {
   readonly timeoutMs: number;
   readonly maxOutputBytes: number;
 }
+
+export const HOST_SYSTEMD_UNITS = [
+  'nginx',
+  'apache2',
+  'mariadb',
+  'mysql',
+  'exim4',
+  'dovecot',
+  'clamav-daemon',
+  'clamav-freshclam',
+  'spamassassin',
+  'spamd',
+  'fail2ban',
+  'crowdsec',
+  'crowdsec-firewall-bouncer',
+  'hestia',
+  'named',
+  'bind9',
+  'vsftpd',
+  'proftpd',
+  'redis-server',
+  'memcached',
+  'cron',
+  'rsyslog',
+  'systemd-journald',
+  'ssh',
+  'sshd',
+  'php7.4-fpm',
+  'php8.0-fpm',
+  'php8.1-fpm',
+  'php8.2-fpm',
+  'php8.3-fpm',
+  'php8.4-fpm',
+  'php8.5-fpm',
+  'php8.6-fpm',
+] as const;
+
+export type HostSystemdUnit = (typeof HOST_SYSTEMD_UNITS)[number];
+
+export const HOST_MUTABLE_SERVICES = [
+  'nginx',
+  'apache2',
+  'mariadb',
+  'mysql',
+  'exim4',
+  'dovecot',
+  'clamav-daemon',
+  'clamav-freshclam',
+  'spamassassin',
+  'spamd',
+  'fail2ban',
+  'crowdsec',
+  'crowdsec-firewall-bouncer',
+  'hestia',
+  'named',
+  'bind9',
+  'vsftpd',
+  'proftpd',
+  'redis-server',
+  'memcached',
+  'cron',
+  'php7.4-fpm',
+  'php8.0-fpm',
+  'php8.1-fpm',
+  'php8.2-fpm',
+  'php8.3-fpm',
+  'php8.4-fpm',
+  'php8.5-fpm',
+  'php8.6-fpm',
+] as const;
+
+export type HostMutableService = (typeof HOST_MUTABLE_SERVICES)[number];
+
+export const HOST_DU_ROOTS = [
+  '/var/log',
+  '/var/cache',
+  '/var/backups',
+  '/backup',
+  '/home',
+  '/tmp',
+  '/var/tmp',
+  '/usr/local/hestia',
+  '/var/lib/mysql',
+] as const;
+
+export type HostDuRoot = (typeof HOST_DU_ROOTS)[number];
+
+export const HOST_TLS_PORTS = ['8083', '465', '587', '993'] as const;
+export type HostTlsPort = (typeof HOST_TLS_PORTS)[number];
+
+export type HostSystemdInspectView = 'summary' | 'unit_status' | 'timers' | 'failed';
+export type HostJournalSince = '15m' | '1h' | '6h' | '24h' | '7d';
+export type HostJournalPriority =
+  | 'emerg'
+  | 'alert'
+  | 'crit'
+  | 'err'
+  | 'warning'
+  | 'notice'
+  | 'info';
+export type HostJournalScope = HostSystemdUnit | 'kernel' | 'system_errors';
+export type HostResourcesView =
+  | 'all'
+  | 'processes_cpu'
+  | 'processes_mem'
+  | 'mounts'
+  | 'disk_hotspots';
+export type HostNetworkView = 'all' | 'interfaces' | 'routes' | 'sockets' | 'resolv';
+export type HostScheduleAptView = 'all' | 'cron_metadata' | 'apt_status' | 'reboot_state';
+
+export type HostReadRequest =
+  | {
+      readonly kind: 'systemd_inspect';
+      readonly targetId: string;
+      readonly view: HostSystemdInspectView;
+      readonly unit?: HostSystemdUnit;
+      readonly timeoutMs: number;
+      readonly maxOutputBytes: number;
+    }
+  | {
+      readonly kind: 'journal_read';
+      readonly targetId: string;
+      readonly scope: HostJournalScope;
+      readonly since: HostJournalSince;
+      readonly priority?: HostJournalPriority;
+      readonly lines: number;
+      readonly grep?: string;
+      readonly timeoutMs: number;
+      readonly maxOutputBytes: number;
+    }
+  | {
+      readonly kind: 'resources_inspect';
+      readonly targetId: string;
+      readonly view: HostResourcesView;
+      readonly duRoot?: HostDuRoot;
+      readonly duDepth: number;
+      readonly limit: number;
+      readonly timeoutMs: number;
+      readonly maxOutputBytes: number;
+    }
+  | {
+      readonly kind: 'network_inspect';
+      readonly targetId: string;
+      readonly view: HostNetworkView;
+      readonly timeoutMs: number;
+      readonly maxOutputBytes: number;
+    }
+  | {
+      readonly kind: 'schedule_and_apt_inspect';
+      readonly targetId: string;
+      readonly view: HostScheduleAptView;
+      readonly timeoutMs: number;
+      readonly maxOutputBytes: number;
+    }
+  | {
+      readonly kind: 'tls_audit';
+      readonly targetId: string;
+      readonly ports: readonly HostTlsPort[];
+      readonly domain?: string;
+      readonly domainResolveIp?: string;
+      readonly timeoutMs: number;
+      readonly maxOutputBytes: number;
+    }
+  | {
+      readonly kind: 'service_config_test';
+      readonly targetId: string;
+      readonly unit: HostMutableService;
+      readonly timeoutMs: number;
+      readonly maxOutputBytes: number;
+    };
+
+export type HostServiceAction = 'start' | 'stop' | 'restart' | 'reload';
+export type HostIdsBanAction = 'ban' | 'unban';
+export type HostEximQueueAction =
+  | 'flush_queue'
+  | 'thaw_message'
+  | 'deliver_message'
+  | 'remove_message';
+export type HostVacuumTime = '1d' | '3d' | '7d' | '14d' | '30d';
+export type HostVacuumSize = '100M' | '250M' | '500M' | '1G' | '2G';
+
+export type HostMutationRequest =
+  | {
+      readonly kind: 'service_control';
+      readonly targetId: string;
+      readonly unit: HostMutableService;
+      readonly action: HostServiceAction;
+      readonly timeoutMs: number;
+      readonly maxOutputBytes: number;
+    }
+  | {
+      readonly kind: 'ids_ban_control';
+      readonly targetId: string;
+      readonly provider: 'fail2ban' | 'crowdsec';
+      readonly action: HostIdsBanAction;
+      readonly ip: string;
+      readonly jail?: string;
+      readonly duration?: string;
+      readonly reason?: string;
+      readonly timeoutMs: number;
+      readonly maxOutputBytes: number;
+    }
+  | {
+      readonly kind: 'exim_queue_control';
+      readonly targetId: string;
+      readonly action: HostEximQueueAction;
+      readonly messageIds?: readonly string[];
+      readonly timeoutMs: number;
+      readonly maxOutputBytes: number;
+    }
+  | {
+      readonly kind: 'maintenance_cleanup';
+      readonly targetId: string;
+      readonly action: 'journal_vacuum_time' | 'journal_vacuum_size' | 'apt_clean';
+      readonly vacuumTime?: HostVacuumTime;
+      readonly vacuumSize?: HostVacuumSize;
+      readonly timeoutMs: number;
+      readonly maxOutputBytes: number;
+    };
 
 export interface ExecutionResult {
   readonly ok: boolean;
@@ -153,5 +374,7 @@ export interface HestiaTransport {
   probeVhostHttpBatch?(request: VhostHttpProbeBatchRequest): Promise<ExecutionResult>;
   checkMailDnsDeliverability?(request: MailDnsDeliverabilityRequest): Promise<ExecutionResult>;
   probeFleetHostSummary?(request: FleetHostSummaryRequest): Promise<ExecutionResult>;
+  executeHostRead?(request: HostReadRequest): Promise<ExecutionResult>;
+  executeHostMutation?(request: HostMutationRequest): Promise<ExecutionResult>;
   close?(): Promise<void>;
 }

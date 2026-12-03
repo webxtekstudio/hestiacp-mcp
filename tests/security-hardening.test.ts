@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -1508,5 +1508,63 @@ describe('security hardening regressions', () => {
       fakeCtx as never,
     );
     expect(typeof mcpCtx.reportProgress).toBe('function');
+  });
+
+  it('keeps examples/sudoers.hestiacp-mcp.example free of unsafe globs, privescs, and ssh/sshd service mutations', () => {
+    const sudoersPath = path.resolve(import.meta.dirname, '..', 'examples', 'sudoers.hestiacp-mcp.example');
+    const sudoersText = readFileSync(sudoersPath, 'utf8');
+
+    expect(sudoersText).not.toContain('sysctl *');
+    expect(sudoersText).not.toContain('tail -n *');
+    expect(sudoersText).not.toContain('NOPASSWD: ALL');
+    expect(sudoersText).not.toContain('systemctl *');
+    expect(sudoersText).not.toContain('cscli *');
+    expect(sudoersText).not.toContain('journalctl *');
+    expect(sudoersText).not.toContain('hestia_ipv6_guard');
+    expect(sudoersText).not.toMatch(/systemctl\s+(?:start|stop|restart|reload)\s+sshd?\b/);
+
+    expect(sudoersText).toContain('/usr/sbin/sysctl -n net.ipv4.tcp_syncookies');
+    expect(sudoersText).toContain('/usr/sbin/ip6tables -S INPUT');
+    expect(sudoersText).toContain('/usr/sbin/nft list tables ip6');
+    expect(sudoersText).toContain('/usr/bin/mariadb-admin status');
+    expect(sudoersText).toContain('/usr/bin/mariadb-admin extended-status');
+    expect(sudoersText).toContain('/usr/bin/apt-get clean');
+    expect(sudoersText).toContain('visudo -cf');
+    expect(sudoersText).not.toContain('\u2014');
+  });
+
+  it('enforces single-version-source for 1.10.10 in src/ and zero em-dashes in README/docs', () => {
+    const srcDir = path.resolve(import.meta.dirname, '..', 'src');
+    const tsFiles: string[] = [];
+    const walk = (dir: string): void => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          walk(full);
+        } else if (entry.isFile() && entry.name.endsWith('.ts')) {
+          tsFiles.push(full);
+        }
+      }
+    };
+    walk(srcDir);
+
+    const filesWithLiteralVersion = tsFiles
+      .filter((file) => readFileSync(file, 'utf8').includes('1.10.10'))
+      .map((file) => path.relative(srcDir, file).replaceAll('\\', '/'));
+
+    expect(filesWithLiteralVersion).toEqual(['catalog/generated-catalog.ts']);
+
+    const repoRoot = path.resolve(import.meta.dirname, '..');
+    for (const relDoc of [
+      'README.md',
+      'SECURITY.md',
+      'CHANGELOG.md',
+      'docs/tools-reference.md',
+      'docs/security-and-sudoers.md',
+      'docs/multi-server-and-overlays.md',
+    ]) {
+      const content = readFileSync(path.join(repoRoot, relDoc), 'utf8');
+      expect(content, `${relDoc} must not contain em-dash`).not.toContain('\u2014');
+    }
   });
 });

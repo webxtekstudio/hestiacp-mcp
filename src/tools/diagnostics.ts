@@ -1,14 +1,22 @@
 import type { CallToolResult, McpServer, ToolAnnotations } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { getHestiaExitCode } from '../catalog/exit-codes.js';
-import { getCommand } from '../catalog/query.js';
-import type { TargetConfig } from '../config/env.js';
 import { redactError, redactText } from '../security/redact.js';
 import { DIAGNOSTIC_LOG_IDS } from '../security/types.js';
 import { validateArgValue } from '../security/validators.js';
-import type { ExecutionResult, HestiaTransport } from '../transport/types.js';
+import type { ExecutionResult } from '../transport/types.js';
 import type { HestiaExecutor } from './executor.js';
 import { reportToolProgress } from './mcp-context.js';
+import {
+  executeCatalogRead,
+  extractParsedRecord,
+  FORBIDDEN_JSON_KEYS,
+  parseMarkerSections,
+  runWithConcurrency,
+  safeJsonParse,
+  targetIdField,
+  wrapUntrustedOutput,
+} from './shared.js';
 
 export const DIAGNOSTIC_TOOL_COUNT = 4;
 
@@ -20,120 +28,9 @@ const DIAGNOSTIC_READ_ANNOTATIONS: ToolAnnotations = {
 };
 
 const PHP_FPM_VERSION_REGEX = /^(?:7\.4|8\.[0-6])$/;
-const FORBIDDEN_JSON_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const STRIPPED_SSL_KEYS = new Set(['CRT', 'KEY', 'CA', 'PRIVATE_KEY', 'PRIV_KEY']);
 const SSL_AUDIT_CONCURRENCY = 3;
 const MS_PER_DAY = 86_400_000;
-
-const targetIdField = z
-  .string()
-  .min(1)
-  .max(64)
-  .optional()
-  .describe('Configured target identifier (defaults to "default").');
-
-async function runWithConcurrency<T, R>(
-  items: readonly T[],
-  limit: number,
-  worker: (item: T) => Promise<R>,
-): Promise<R[]> {
-  if (items.length === 0) {
-    return [];
-  }
-  const results = new Array<R>(items.length);
-  let nextIndex = 0;
-
-  async function runNext(): Promise<void> {
-    while (nextIndex < items.length) {
-      const current = nextIndex;
-      nextIndex += 1;
-      results[current] = await worker(items[current]!);
-    }
-  }
-
-  const workers = Array.from({ length: Math.min(limit, items.length) }, () => runNext());
-  await Promise.all(workers);
-  return results;
-}
-
-function safeJsonParse(rawText: string): unknown {
-  const trimmed = rawText.trim();
-  if (trimmed.length === 0) {
-    return undefined;
-  }
-  try {
-    return JSON.parse(trimmed, (key, value: unknown) => {
-      if (FORBIDDEN_JSON_KEYS.has(key)) {
-        throw new Error(`Forbidden JSON key "${key}"`);
-      }
-      return value;
-    });
-  } catch {
-    return undefined;
-  }
-}
-
-function redactJsonValue(value: unknown, secrets: readonly string[]): unknown {
-  if (typeof value === 'string') {
-    return redactText(value, secrets);
-  }
-  if (Array.isArray(value)) {
-    return value.map((item) => redactJsonValue(item, secrets));
-  }
-  if (value !== null && typeof value === 'object') {
-    const clean: Record<string, unknown> = {};
-    for (const [key, entry] of Object.entries(value)) {
-      if (FORBIDDEN_JSON_KEYS.has(key)) {
-        continue;
-      }
-      clean[key] = redactJsonValue(entry, secrets);
-    }
-    return clean;
-  }
-  return value;
-}
-
-function extractParsedRecord(
-  result: ExecutionResult,
-  secrets: readonly string[],
-): Record<string, unknown> | undefined {
-  const raw =
-    result.parsedJson !== undefined ? result.parsedJson : safeJsonParse(result.stdout);
-  const clean = redactJsonValue(raw, secrets);
-  if (clean !== null && typeof clean === 'object' && !Array.isArray(clean)) {
-    return clean as Record<string, unknown>;
-  }
-  return undefined;
-}
-
-function escapeUntrustedDelimiter(text: string, marker: string): string {
-  return text.replaceAll(marker, `${marker} (ESCAPED)`);
-}
-
-function wrapUntrustedOutput(label: string, text: string): string {
-  const safe = escapeUntrustedDelimiter(text.trim(), '--- END REMOTE OUTPUT ---');
-  return `--- BEGIN REMOTE OUTPUT (${label}) [UNTRUSTED DATA] ---\n${safe}\n--- END REMOTE OUTPUT ---`;
-}
-
-async function executeCatalogRead(options: {
-  readonly transport: HestiaTransport;
-  readonly target: TargetConfig;
-  readonly commandName: string;
-  readonly args: readonly string[];
-}): Promise<ExecutionResult> {
-  const cmd = getCommand(options.commandName);
-  if (!cmd) {
-    throw new Error(`Catalog command "${options.commandName}" is missing.`);
-  }
-  return options.transport.execute({
-    targetId: options.target.id,
-    command: cmd,
-    args: options.args,
-    redactedArgs: options.args,
-    timeoutMs: options.target.policy.timeoutMs,
-    maxOutputBytes: options.target.policy.maxOutputBytes,
-  });
-}
 
 function parseHostResources(rawStdout: string, secrets: readonly string[]): {
   readonly uptime: string | null;
@@ -141,21 +38,7 @@ function parseHostResources(rawStdout: string, secrets: readonly string[]): {
   readonly memory: Record<string, unknown> | null;
   readonly failedServices: readonly string[];
 } {
-  const sections: Record<string, string[]> = {};
-  let currentHeader: string | undefined;
-
-  for (const rawLine of rawStdout.split(/\r?\n/)) {
-    const trimmed = rawLine.trim();
-    const headerMatch = trimmed.match(/^---([A-Z_]+)---$/);
-    if (headerMatch?.[1]) {
-      currentHeader = headerMatch[1];
-      sections[currentHeader] = [];
-      continue;
-    }
-    if (currentHeader) {
-      sections[currentHeader]!.push(rawLine);
-    }
-  }
+  const sections = parseMarkerSections(rawStdout, /^---([A-Z_]+)---$/);
 
   const uptimeLines = (sections['UPTIME'] ?? [])
     .map((line) => redactText(line.trim(), secrets))

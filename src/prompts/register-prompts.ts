@@ -2,6 +2,7 @@ import { completable, type McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import type { TargetRegistry } from '../config/target-registry.js';
 import { ARG_VALIDATORS } from '../security/validators.js';
+import { HOST_SYSTEMD_UNITS } from '../tools/host-ops.js';
 
 const PromptUserSchema = ARG_VALIDATORS.user.optional().describe('Optional HestiaCP username.');
 const PromptDomainSchema = ARG_VALIDATORS.domain.optional().describe('Optional domain name.');
@@ -398,6 +399,56 @@ export function registerPrompts(server: McpServer, registry?: TargetRegistry): v
                 '4. Inspect WordPress filesystem metadata and permissions without reading secret files via hestia_wordpress_audit.',
                 '5. Review active CrowdSec decisions/alerts (hestia_crowdsec_status) and Fail2Ban jail bans (hestia_fail2ban_jails).',
                 '6. Present a concise timeline, confirmed indicators, and containment options before requesting operator approval for any mutation.',
+              ].join('\n'),
+            },
+          },
+        ],
+      };
+    },
+  );
+
+  server.registerPrompt(
+    'hestia_host_triage',
+    {
+      title: 'Linux Host Control Plane Triage',
+      description:
+        'Run a read-first Linux host triage across systemd units, journald logs, CPU/memory/disk hotspots, listening sockets, APT/cron metadata, and TLS ports before any dryRun-previewed host mutation.',
+      argsSchema: {
+        unit: z.enum(HOST_SYSTEMD_UNITS).optional().describe('Optional allowlisted systemd unit name.'),
+        ip: ARG_VALIDATORS.ip.optional().describe('Optional suspicious IPv4/IPv6.'),
+        targetId: PromptTargetIdSchema,
+      },
+    },
+    async ({ unit, ip, targetId }) => {
+      const targetNote = targetId ? ` on target "${targetId}"` : '';
+      const scopeParts: string[] = [];
+      if (unit) {
+        scopeParts.push(`unit "${unit}"`);
+      }
+      if (ip) {
+        scopeParts.push(`IP "${ip}"`);
+      }
+      const scopeNote = scopeParts.length > 0 ? ` focusing on ${scopeParts.join(' and ')}` : '';
+      return {
+        messages: [
+          {
+            role: 'user',
+            content: {
+              type: 'text',
+              text: [
+                `Run a read-first Linux host triage${targetNote}${scopeNote}:`,
+                unit
+                  ? `1. Inspect systemd state with hestia_host_systemd_inspect (view="summary" and view="unit_status", unit="${unit}").`
+                  : '1. Inspect systemd unit health and failed services with hestia_host_systemd_inspect (view="summary").',
+                unit
+                  ? `2. Read bounded journald logs with hestia_host_journal_read (scope="${unit}", since="1h") and check system_errors if needed.`
+                  : '2. Read recent bounded journald errors with hestia_host_journal_read (scope="system_errors", since="1h").',
+                '3. Check CPU/memory processes, mounts, and /var/log hotspots via hestia_host_resources_inspect (view="all").',
+                '4. Inspect interfaces, routes, listening sockets, and resolv.conf via hestia_host_network_inspect (view="all"), plus cron/APT/reboot state via hestia_host_schedule_and_apt_inspect (view="all").',
+                '5. Audit local panel/mail TLS certificates (8083, 465, 587, 993) with hestia_host_tls_audit.',
+                ip
+                  ? `6. If "${ip}" requires IDS review, inspect Fail2Ban/CrowdSec state first before proposing hestia_host_ids_ban_control with dryRun=true.`
+                  : '6. Summarize findings by severity; if any host remediation is needed (service restart/reload, IDS ban/unban, Exim queue control, or journal/APT cleanup), always run dryRun=true first and wait for explicit operator approval.',
               ].join('\n'),
             },
           },

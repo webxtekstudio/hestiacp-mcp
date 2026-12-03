@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { VERIFIED_HESTIA_VERSION } from '../catalog/query.js';
 import { safeJsonParse, validateHestiaApiUrl } from '../transport/api-transport.js';
 import type { TargetPolicy } from '../security/types.js';
 import type { TargetConfig } from './env.js';
@@ -46,6 +47,7 @@ const SshProfileSchema = z
     sshExecMode: z.enum(['direct', 'sudo']).optional(),
     strictHostKeyChecking: z.enum(['yes', 'accept-new']).optional(),
     binDir: z.string().min(1).max(256).optional(),
+    sshControlMaster: z.boolean().optional(),
     expectedVersion: z.string().min(1).max(32).optional(),
     policy: ProfilePolicyOverridesSchema.optional(),
   })
@@ -136,7 +138,7 @@ export function loadServersFile(
   }
 
   const env = options.env ?? process.env;
-  const fallbackVersion = options.defaultExpectedVersion ?? '1.10.10';
+  const fallbackVersion = options.defaultExpectedVersion ?? VERIFIED_HESTIA_VERSION;
   const targets: TargetConfig[] = [];
 
   for (const [id, profile] of entries) {
@@ -180,6 +182,9 @@ export function loadServersFile(
         sshExecMode: profile.sshExecMode ?? 'direct',
         strictHostKeyChecking: profile.strictHostKeyChecking ?? 'yes',
         binDir: profile.binDir ?? '/usr/local/hestia/bin',
+        ...(profile.sshControlMaster !== undefined
+          ? { sshControlMaster: profile.sshControlMaster }
+          : {}),
         expectedVersion,
         policy,
       });

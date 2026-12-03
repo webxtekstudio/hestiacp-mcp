@@ -1085,4 +1085,178 @@ describe('serverops read-only tools', () => {
       'INVALID_ARGUMENTS',
     );
   });
+
+  it('hestia_vhost_http_probe resolves host IPs via v-list-sys-ips + v-list-web-domains, falls back to 127.0.0.1 on SSRF/unlisted IPs, and brackets IPv6', async () => {
+    const { client, executed } = await setupSshServerOps((cmd) => {
+      if (cmd.includes('v-list-sys-ips')) {
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify({
+            '203.0.113.10': { INTERFACE: 'eth0' },
+            '2001:db8::10': { INTERFACE: 'eth0' },
+          }),
+          stderr: '',
+        };
+      }
+      if (cmd.includes('v-list-users')) {
+        return { exitCode: 0, stdout: JSON.stringify({ opsuser: {} }), stderr: '' };
+      }
+      if (cmd.includes('v-list-web-domains')) {
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify({
+            'v4.example.com': { IP: '203.0.113.10' },
+            'v6.example.com': { IP: '2001:db8::10' },
+            'ssrf-unlisted.example.com': { IP: '169.254.169.254' },
+            'ssrf-zoned.example.com': { IP: 'fe80::1%eth0' },
+            'missing-ip.example.com': {},
+          }),
+          stderr: '',
+        };
+      }
+      const batchMatch = cmd.match(/__VHOST_BATCH_([0-9a-f]+)_START_0__/);
+      if (batchMatch?.[1]) {
+        const nonce = batchMatch[1];
+        const indices = [...cmd.matchAll(/__VHOST_BATCH_[0-9a-f]+_START_(\d+)__/g)].map((m) =>
+          Number.parseInt(m[1]!, 10),
+        );
+        const chunks = [...new Set(indices)].map((idx) =>
+          [
+            `__VHOST_BATCH_${nonce}_START_${idx}__`,
+            '<html>ok</html>',
+            `__VHOST_BATCH_${nonce}_META_${idx}__200|0.015`,
+            `__VHOST_BATCH_${nonce}_END_${idx}__0__`,
+          ].join('\n'),
+        );
+        return { exitCode: 0, stdout: chunks.join('\n'), stderr: '' };
+      }
+      return { exitCode: 0, stdout: '<html>ok</html>\n__VHOST_META__200|0.015', stderr: '' };
+    });
+
+    const batchRes = await client.callTool({
+      name: 'hestia_vhost_http_probe',
+      arguments: { maxDomains: 10 },
+    });
+    expect(batchRes.isError).not.toBe(true);
+
+    const batchCmd = executed.find((c) => c.includes('__VHOST_BATCH_')) ?? '';
+    expect(batchCmd).toContain("--resolve 'v4.example.com:443:203.0.113.10'");
+    expect(batchCmd).toContain("--resolve 'v6.example.com:443:[2001:db8::10]'");
+    expect(batchCmd).toContain("--resolve 'ssrf-unlisted.example.com:443:127.0.0.1'");
+    expect(batchCmd).toContain("--resolve 'ssrf-zoned.example.com:443:127.0.0.1'");
+    expect(batchCmd).toContain("--resolve 'missing-ip.example.com:443:127.0.0.1'");
+    expect(batchCmd).not.toContain('169.254.169.254');
+    expect(batchCmd).not.toContain('fe80::1%eth0');
+
+    const batchSc = batchRes.structuredContent as {
+      results: Array<{ domain: string; resolvedIp: string; fallbackUsed: boolean; healthy: boolean }>;
+    };
+    expect(batchSc.results.find((r) => r.domain === 'v4.example.com')).toMatchObject({
+      resolvedIp: '203.0.113.10',
+      fallbackUsed: false,
+      healthy: true,
+    });
+    expect(batchSc.results.find((r) => r.domain === 'v6.example.com')).toMatchObject({
+      resolvedIp: '2001:db8::10',
+      fallbackUsed: false,
+      healthy: true,
+    });
+    expect(batchSc.results.find((r) => r.domain === 'ssrf-unlisted.example.com')).toMatchObject({
+      resolvedIp: '127.0.0.1',
+      fallbackUsed: true,
+      healthy: true,
+    });
+    expect(batchSc.results.find((r) => r.domain === 'ssrf-zoned.example.com')).toMatchObject({
+      resolvedIp: '127.0.0.1',
+      fallbackUsed: true,
+      healthy: true,
+    });
+    expect(batchSc.results.find((r) => r.domain === 'missing-ip.example.com')).toMatchObject({
+      resolvedIp: '127.0.0.1',
+      fallbackUsed: true,
+      healthy: true,
+    });
+
+    // Single-domain lookup without user scans v-list-users and uses bracketed IPv6
+    const beforeSingleIdx = executed.length;
+    const singleRes = await client.callTool({
+      name: 'hestia_vhost_http_probe',
+      arguments: { domain: 'v6.example.com' },
+    });
+    expect(singleRes.isError).not.toBe(true);
+    const singleCmd =
+      executed.slice(beforeSingleIdx).find((c) => c.includes("'https://v6.example.com/'")) ?? '';
+    expect(singleCmd).toContain("--resolve 'v6.example.com:443:[2001:db8::10]'");
+    const singleSc = singleRes.structuredContent as {
+      results: Array<{ domain: string; resolvedIp: string; fallbackUsed: boolean }>;
+    };
+    expect(singleSc.results[0]).toMatchObject({
+      domain: 'v6.example.com',
+      resolvedIp: '2001:db8::10',
+      fallbackUsed: false,
+    });
+  });
+
+  it('hestia_host_scorecard accepts generic IPv6 firewall checks without custom table names', async () => {
+    const { client } = await setupSshServerOps((cmd) => {
+      if (cmd.includes('---RESOURCES---')) {
+        return {
+          exitCode: 0,
+          stdout: [
+            '---VERSION---',
+            "VERSION='1.10.10'",
+            '---RESOURCES---',
+            '/dev/sda1 100000 30000 70000 30% /',
+            '---MEMORY---',
+            'Mem: 4096 1024 3072 0 100 2800',
+            '---FAILED_UNITS---',
+            '---REBOOT---',
+            'REBOOT_REQUIRED=no',
+            '---SSHD---',
+            'permitrootlogin no',
+            'passwordauthentication no',
+            'maxauthtries 3',
+            '---SYSCTL---',
+            'net.ipv4.tcp_syncookies = 1',
+            'net.ipv4.conf.all.rp_filter = 1',
+            'fs.suid_dumpable = 0',
+            '---IPV6_GUARD---',
+            '-P INPUT DROP',
+            'table ip6 filter',
+            '---APT---',
+            'pending=0',
+            'security=0',
+            '---EXIM---',
+            'paniclog_bytes=0',
+            'queue_count=0',
+            '---SOCKETS---',
+            'tcp LISTEN 0 128 0.0.0.0:443 0.0.0.0:*',
+            '---FAIL2BAN---',
+            'Status\n|- Number of jail:\t1\n`- Jail list:\tsshd',
+            '---CROWDSEC---',
+            '[{"name":"cs-firewall-bouncer","valid":true}]',
+            '---MARIADB---',
+            'mysqld is alive',
+            '---SERVICES---',
+            JSON.stringify({ nginx: { STATE: 'running' }, mariadb: { STATE: 'running' } }),
+            '---BANS---',
+            '{}',
+          ].join('\n'),
+          stderr: '',
+        };
+      }
+      return { exitCode: 0, stdout: '', stderr: '' };
+    });
+
+    const res = await client.callTool({ name: 'hestia_host_scorecard', arguments: {} });
+    expect(res.isError).not.toBe(true);
+    const sc = res.structuredContent as {
+      score: number;
+      pillars: { ssh_kernel: { details: { ipv6GuardPresent: boolean } } };
+      findings: Array<{ id: string }>;
+    };
+    expect(sc.pillars.ssh_kernel.details.ipv6GuardPresent).toBe(true);
+    expect(sc.findings.some((f) => f.id === 'IPV6_GUARD_ABSENT')).toBe(false);
+    expect(sc.score).toBe(100);
+  });
 });

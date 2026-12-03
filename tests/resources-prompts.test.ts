@@ -51,7 +51,7 @@ describe('MCP Resources, Prompts, and 3-layer hestia_get_guide', () => {
     }
   });
 
-  it('exposes 19 static resources, 1 resource template, hestia_get_guide, and 10 operational prompts', async () => {
+  it('exposes 19 static resources, 1 resource template, hestia_get_guide, and 11 operational prompts', async () => {
     const dir = mkdtempSync(path.join(tmpdir(), 'hestia-res-overlay-'));
     dirs.push(dir);
     mkdirSync(path.join(dir, 'knowledge'));
@@ -175,7 +175,7 @@ describe('MCP Resources, Prompts, and 3-layer hestia_get_guide', () => {
     );
 
     const prompts = await client.listPrompts();
-    expect(prompts.prompts).toHaveLength(10);
+    expect(prompts.prompts).toHaveLength(11);
     expect(prompts.prompts.map((p) => p.name)).toEqual(
       expect.arrayContaining([
         'hestia_diagnose_exim',
@@ -188,6 +188,7 @@ describe('MCP Resources, Prompts, and 3-layer hestia_get_guide', () => {
         'hestia_incident_triage',
         'hestia_full_sre_audit',
         'hestia_compromise_triage',
+        'hestia_host_triage',
       ]),
     );
 
@@ -227,6 +228,16 @@ describe('MCP Resources, Prompts, and 3-layer hestia_get_guide', () => {
     });
     expect(compPrompt.messages[0]?.content.type).toBe('text');
 
+    const hostTriagePrompt = await client.getPrompt({
+      name: 'hestia_host_triage',
+      arguments: { unit: 'nginx', ip: '192.0.2.30', targetId: 'default' },
+    });
+    expect(hostTriagePrompt.messages[0]?.content.type).toBe('text');
+    if (hostTriagePrompt.messages[0]?.content.type === 'text') {
+      expect(hostTriagePrompt.messages[0].content.text).toContain('hestia_host_systemd_inspect');
+      expect(hostTriagePrompt.messages[0].content.text).toContain('dryRun=true');
+    }
+
     // TargetId remains optional with description preserved
     const eximMeta = prompts.prompts.find((p) => p.name === 'hestia_diagnose_exim');
     const targetArg = eximMeta?.arguments?.find((a) => a.name === 'targetId');
@@ -257,5 +268,11 @@ describe('MCP Resources, Prompts, and 3-layer hestia_get_guide', () => {
       argument: { name: 'targetId', value: 'def' },
     });
     expect(targetCompletion.completion.values).toEqual(['default']);
+
+    const hostTargetCompletion = await client.complete({
+      ref: { type: 'ref/prompt', name: 'hestia_host_triage' },
+      argument: { name: 'targetId', value: 'def' },
+    });
+    expect(hostTargetCompletion.completion.values).toEqual(['default']);
   });
 });

@@ -1,3 +1,4 @@
+import { VERIFIED_HESTIA_VERSION } from '../catalog/query.js';
 import { parseToolsets, TOOLSET_NAMES, type ToolsetName } from '../config/toolsets.js';
 
 export type InitClient = 'claude' | 'cursor' | 'vscode' | 'codex' | 'generic';
@@ -197,7 +198,7 @@ function buildServersFileSnippet(
           knownHostsPath: '/etc/hestiacp-mcp/known_hosts',
           sshExecMode: 'sudo',
           strictHostKeyChecking: 'yes',
-          expectedVersion: '1.10.10',
+          expectedVersion: VERIFIED_HESTIA_VERSION,
           policy: failClosedPolicy,
         }
       : {
@@ -205,7 +206,7 @@ function buildServersFileSnippet(
           apiUrl: 'https://panel.example.com:8083',
           accessKeyEnv: 'HESTIACP_ACCESS_KEY',
           secretKeyEnv: 'HESTIACP_SECRET_KEY',
-          expectedVersion: '1.10.10',
+          expectedVersion: VERIFIED_HESTIA_VERSION,
           policy: failClosedPolicy,
         };
 
@@ -279,8 +280,14 @@ function formatInitHelp(): string {
     '  --toolsets   ops',
     '  --target     default',
     '',
+    'Toolsets:',
+    '  ops          63 read-only HestiaCP + Linux host inspection tools (default)',
+    '  minimal      33 core + knowledge tools for lean LLM context budgets',
+    '  all          72 read-only tools (plus opt-in mutations up to 118 when policy flags are set)',
+    '',
     'Notes:',
     '  Emits configuration snippets to stdout only (zero disk writes, never reads local secrets).',
+    '  Optional on POSIX SSH: set HESTIACP_SSH_CONTROL_MASTER=true to reuse SSH ControlMaster sockets.',
     '',
   ].join('\n');
 }
@@ -309,13 +316,15 @@ function formatHumanOutput(report: InitReport): string {
   lines.push('# Multi-target servers.json snippet (chmod 0600 on POSIX, HESTIACP_SERVERS_FILE):');
   lines.push(JSON.stringify(report.serversFileSnippet, null, 2));
   lines.push('');
-  lines.push('# Security reminders:');
+  lines.push('# Security & tuning reminders:');
   if (report.transport === 'ssh') {
     lines.push('# - Keep StrictHostKeyChecking=yes and pin host keys in known_hosts.');
     lines.push('# - Restrict SSH key permissions (0600) and install least-privilege sudoers (0440).');
+    lines.push('# - Optional on POSIX: set HESTIACP_SSH_CONTROL_MASTER=true to reuse SSH control sockets across probes.');
   } else {
     lines.push('# - Never commit plaintext API credentials; supply HESTIACP_ACCESS_KEY and HESTIACP_SECRET_KEY via env or accessKeyEnv/secretKeyEnv.');
   }
+  lines.push('# - For lean LLM context budgets, pass `--toolsets minimal` (33 tools instead of 63 in `ops`).');
   lines.push('# - Run `hestiacp-mcp doctor --security` after configuring your environment.');
 
   return `${lines.join('\n')}\n`;

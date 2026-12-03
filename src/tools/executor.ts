@@ -7,7 +7,7 @@ import {
   type InputResponses,
 } from '@modelcontextprotocol/server';
 import { z } from 'zod';
-import { getCommand } from '../catalog/query.js';
+import { getCommand, VERIFIED_HESTIA_VERSION } from '../catalog/query.js';
 import type { CommandSpec, RiskClass } from '../catalog/types.js';
 import type { TargetConfig } from '../config/env.js';
 import {
@@ -38,12 +38,11 @@ import {
 } from '../security/redact.js';
 import { createTransport } from '../transport/factory.js';
 import type { ExecutionResult, HestiaTransport } from '../transport/types.js';
+import { redactJsonValue, safeJsonParseStrict } from './shared.js';
 import type { ToolkitScriptName } from './useful-tools/catalog.js';
 import { detectToolkitCapabilities } from './useful-tools/detect.js';
 
-export const VERIFIED_CATALOG_VERSION = '1.10.10';
-
-const FORBIDDEN_JSON_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+export const VERIFIED_CATALOG_VERSION = VERIFIED_HESTIA_VERSION;
 
 const ElicitationConfirmSchema = z.object({
   confirm: z
@@ -168,45 +167,6 @@ export interface HestiaExecutor {
   close(): Promise<void>;
 }
 
-function safeJsonParse(rawText: string): { readonly ok: true; readonly value: unknown } | { readonly ok: false } {
-  const trimmed = rawText.trim();
-  if (trimmed.length === 0) {
-    return { ok: false };
-  }
-
-  try {
-    const parsed: unknown = JSON.parse(trimmed, (key, value: unknown) => {
-      if (FORBIDDEN_JSON_KEYS.has(key)) {
-        throw new Error(`Forbidden JSON key "${key}"`);
-      }
-      return value;
-    });
-    return { ok: true, value: parsed };
-  } catch {
-    return { ok: false };
-  }
-}
-
-function redactJsonValue(value: unknown, secrets: readonly string[]): unknown {
-  if (typeof value === 'string') {
-    return redactText(value, secrets);
-  }
-  if (Array.isArray(value)) {
-    return value.map((item) => redactJsonValue(item, secrets));
-  }
-  if (value !== null && typeof value === 'object') {
-    const clean: Record<string, unknown> = {};
-    for (const [key, entry] of Object.entries(value)) {
-      if (FORBIDDEN_JSON_KEYS.has(key)) {
-        continue;
-      }
-      clean[key] = redactJsonValue(entry, secrets);
-    }
-    return clean;
-  }
-  return value;
-}
-
 function resolveEffectiveArgs(
   commandName: string,
   rawArgs: readonly string[],
@@ -267,7 +227,7 @@ function formatExecutionResult(
       redactedStdout.trim().startsWith('{') ||
       redactedStdout.trim().startsWith('['))
   ) {
-    const parsed = safeJsonParse(redactedStdout);
+    const parsed = safeJsonParseStrict(redactedStdout);
     if (parsed.ok) {
       data = redactJsonValue(parsed.value, secrets);
     }

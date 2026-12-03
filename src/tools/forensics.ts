@@ -1,4 +1,4 @@
-import type { CallToolResult, McpServer, ToolAnnotations } from '@modelcontextprotocol/server';
+import type { McpServer, ToolAnnotations } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { redactError, redactText } from '../security/redact.js';
 import { DIAGNOSTIC_LOG_IDS, type DiagnosticLogId } from '../security/types.js';
@@ -6,6 +6,18 @@ import { validateArgValue } from '../security/validators.js';
 import type { ExecutionResult } from '../transport/types.js';
 import type { HestiaExecutor } from './executor.js';
 import { reportToolProgress } from './mcp-context.js';
+import {
+  hasIpv6FirewallGuard,
+  invalidArgsResult,
+  parseMarkerSections as parseSharedMarkerSections,
+  redactJsonValue,
+  runWithConcurrency,
+  safeJsonParse,
+  sshRequiredResult,
+  targetIdField,
+  transportErrorResult,
+  wrapUntrustedOutput,
+} from './shared.js';
 
 export const FORENSICS_TOOL_COUNT = 8;
 
@@ -20,7 +32,6 @@ const FORENSICS_READ_ANNOTATIONS: ToolAnnotations = {
 const CONTROL_CHAR_REGEX = /[\x00-\x1f\x7f]/;
 const PHP_FPM_VERSION_REGEX = /^(?:7\.4|8\.[0-6])$/;
 const FAIL2BAN_JAIL_REGEX = /^[a-z0-9][a-z0-9_-]{0,63}$/;
-const FORBIDDEN_JSON_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const MAX_SEARCH_CONCURRENCY = 3;
 
 const LOG_CATEGORY_MAP: Readonly<
@@ -48,91 +59,8 @@ const LOG_CATEGORY_MAP: Readonly<
   ],
 };
 
-const targetIdField = z
-  .string()
-  .min(1)
-  .max(64)
-  .optional()
-  .describe('Configured target identifier (defaults to "default").');
-
-async function runWithConcurrency<T, R>(
-  items: readonly T[],
-  limit: number,
-  worker: (item: T) => Promise<R>,
-): Promise<R[]> {
-  if (items.length === 0) {
-    return [];
-  }
-  const results = new Array<R>(items.length);
-  let nextIndex = 0;
-
-  async function runNext(): Promise<void> {
-    while (nextIndex < items.length) {
-      const current = nextIndex;
-      nextIndex += 1;
-      results[current] = await worker(items[current]!);
-    }
-  }
-
-  const workers = Array.from({ length: Math.min(limit, items.length) }, () => runNext());
-  await Promise.all(workers);
-  return results;
-}
-
-function safeJsonParse(rawText: string): unknown {
-  const trimmed = rawText.trim();
-  if (trimmed.length === 0) {
-    return undefined;
-  }
-  try {
-    return JSON.parse(trimmed, (key, value: unknown) => {
-      if (FORBIDDEN_JSON_KEYS.has(key)) {
-        throw new Error(`Forbidden JSON key "${key}"`);
-      }
-      return value;
-    });
-  } catch {
-    return undefined;
-  }
-}
-
-function redactJsonValue(value: unknown, secrets: readonly string[]): unknown {
-  if (typeof value === 'string') {
-    return redactText(value, secrets);
-  }
-  if (Array.isArray(value)) {
-    return value.map((item) => redactJsonValue(item, secrets));
-  }
-  if (value !== null && typeof value === 'object') {
-    const clean: Record<string, unknown> = {};
-    for (const [key, entry] of Object.entries(value)) {
-      if (FORBIDDEN_JSON_KEYS.has(key)) {
-        continue;
-      }
-      clean[key] = redactJsonValue(entry, secrets);
-    }
-    return clean;
-  }
-  return value;
-}
-
 function parseMarkerSections(rawStdout: string): Record<string, string[]> {
-  const sections: Record<string, string[]> = {};
-  let currentHeader: string | undefined;
-
-  for (const rawLine of rawStdout.split(/\r?\n/)) {
-    const trimmed = rawLine.trim();
-    const headerMatch = trimmed.match(/^---([A-Z0-9_]+)---$/);
-    if (headerMatch?.[1]) {
-      currentHeader = headerMatch[1];
-      sections[currentHeader] = [];
-      continue;
-    }
-    if (currentHeader) {
-      sections[currentHeader]!.push(rawLine);
-    }
-  }
-  return sections;
+  return parseSharedMarkerSections(rawStdout, /^---([A-Z0-9_]+)---$/);
 }
 
 function parseKeyValuePairs(lines: readonly string[]): Record<string, string> {
@@ -149,50 +77,6 @@ function parseKeyValuePairs(lines: readonly string[]): Record<string, string> {
     }
   }
   return result;
-}
-
-function wrapUntrustedOutput(label: string, text: string): string {
-  const safe = text.trim().replaceAll('--- END REMOTE OUTPUT ---', '--- END REMOTE OUTPUT (ESCAPED) ---');
-  return `--- BEGIN REMOTE OUTPUT (${label}) [UNTRUSTED DATA] ---\n${safe}\n--- END REMOTE OUTPUT ---`;
-}
-
-function invalidArgsResult(reason: string): CallToolResult {
-  return {
-    content: [{ type: 'text', text: reason }],
-    structuredContent: { ok: false, reasonCode: 'INVALID_ARGUMENTS', reason },
-    isError: true,
-  };
-}
-
-function sshRequiredResult(targetId: string, reason: string): CallToolResult {
-  return {
-    content: [{ type: 'text', text: reason }],
-    structuredContent: {
-      ok: false,
-      targetId,
-      reasonCode: 'SSH_TRANSPORT_REQUIRED',
-      reason,
-    },
-    isError: true,
-  };
-}
-
-function transportErrorResult(
-  targetId: string,
-  error: unknown,
-  secrets: readonly string[],
-): CallToolResult {
-  const reason = redactError(error, secrets);
-  return {
-    content: [{ type: 'text', text: reason }],
-    structuredContent: {
-      ok: false,
-      targetId,
-      reasonCode: 'TRANSPORT_ERROR',
-      reason,
-    },
-    isError: true,
-  };
 }
 
 function summarizeAccessLogLines(
@@ -859,10 +743,7 @@ export function registerForensicsTools(
           }
         }
 
-        const ipv6GuardLines = (sections['IPV6_GUARD'] ?? [])
-          .map((l) => redactText(l.trim(), secrets))
-          .filter((l) => l.length > 0);
-        const ipv6GuardPresent = ipv6GuardLines.some((l) => l.includes('hestia_ipv6_guard'));
+        const ipv6GuardPresent = hasIpv6FirewallGuard(sections['IPV6_GUARD'] ?? [], secrets);
 
         const aptKv = parseKeyValuePairs(sections['APT_UPGRADES'] ?? []);
         const aptPendingUpgrades =

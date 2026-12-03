@@ -6,6 +6,7 @@ import {
   getCatalogStats,
   getCommand,
   searchCommands,
+  VERIFIED_HESTIA_VERSION,
 } from '../catalog/query.js';
 import type { RiskClass } from '../catalog/types.js';
 import { COMMAND_DOMAINS, RISK_CLASSES } from '../catalog/types.js';
@@ -15,6 +16,7 @@ import { DIAGNOSTIC_TOOL_COUNT } from './diagnostics.js';
 import type { HestiaExecutor } from './executor.js';
 import { FORENSICS_TOOL_COUNT } from './forensics.js';
 import { GUIDE_TOOL_COUNT } from './guide-tool.js';
+import { countHostMutationTools, HOST_READ_TOOL_COUNT } from './host-ops.js';
 import { buildExecutorMcpContext, clientSupportsFormElicitation } from './mcp-context.js';
 import { SERVEROPS_TOOL_COUNT } from './serverops.js';
 import {
@@ -154,7 +156,7 @@ export function registerMetaTools(
     {
       title: 'Search HestiaCP Commands',
       description:
-        'Search the 526-command HestiaCP 1.10.10 catalog by keyword, domain, or risk class to discover available operations and argument shapes.',
+        `Search the 526-command HestiaCP ${VERIFIED_HESTIA_VERSION} catalog by keyword, domain, or risk class to discover available operations and argument shapes.`,
       inputSchema: SearchCommandsInputSchema,
       annotations: META_READ_ANNOTATIONS,
     },
@@ -382,6 +384,7 @@ export function registerMetaTools(
       const diagnosticsEnabled = registry.isToolsetEnabled('diagnostics');
       const forensicsEnabled = registry.isToolsetEnabled('forensics');
       const serverOpsEnabled = registry.isToolsetEnabled('serverops');
+      const hostEnabled = registry.isToolsetEnabled('host');
       const toolkitEnabled = registry.isToolsetEnabled('toolkit');
       const upgradeEnabled = registry.isToolsetEnabled('upgrade');
       const knowledgeEnabled = registry.isToolsetEnabled('knowledge');
@@ -393,6 +396,10 @@ export function registerMetaTools(
       const diagnosticTools = diagnosticsEnabled ? DIAGNOSTIC_TOOL_COUNT : 0;
       const forensicsTools = forensicsEnabled ? FORENSICS_TOOL_COUNT : 0;
       const serverOpsTools = serverOpsEnabled ? SERVEROPS_TOOL_COUNT : 0;
+      const hostReadTools = hostEnabled ? HOST_READ_TOOL_COUNT : 0;
+      const hostMutationTools =
+        hostEnabled && mutationsEnabled ? countHostMutationTools(effectiveCaps) : 0;
+      const hostTools = hostReadTools + hostMutationTools;
       const toolkitReadTools = toolkitEnabled ? USEFUL_TOOLS_COUNT : 0;
       const toolkitMutationTools = mutationsEnabled ? countToolkitMutationTools(effectiveCaps) : 0;
       const upgradeTools = upgradeEnabled ? UPGRADE_ASSISTANT_TOOL_COUNT : 0;
@@ -414,6 +421,7 @@ export function registerMetaTools(
         diagnosticTools +
         forensicsTools +
         serverOpsTools +
+        hostTools +
         metaTools +
         toolkitReadTools +
         toolkitMutationTools +
@@ -443,6 +451,9 @@ export function registerMetaTools(
           diagnosticTools,
           forensicsTools,
           serverOpsTools,
+          hostReadTools,
+          hostMutationTools,
+          hostTools,
           metaTools,
           toolkitReadTools,
           toolkitMutationTools,
@@ -465,7 +476,7 @@ export function registerMetaTools(
 
       const text = [
         `HestiaCP Catalog: ${catalog.total} commands (verified ${catalog.verifiedHestiaVersion})`,
-        `Surface: ${totalTools} total tools (${curatedReadTools} curated read, ${curatedMutationTools} curated mutation, ${diagnosticTools} diagnostics, ${forensicsTools} forensics, ${serverOpsTools} serverops, ${metaTools} meta, ${toolkitReadTools + toolkitMutationTools} toolkit, ${upgradeTools} upgrade, ${guideTools} guide, ${overlayTools} overlay)`,
+        `Surface: ${totalTools} total tools (${curatedReadTools} curated read, ${curatedMutationTools} curated mutation, ${diagnosticTools} diagnostics, ${forensicsTools} forensics, ${serverOpsTools} serverops, ${hostReadTools} host read, ${hostMutationTools} host mutation, ${metaTools} meta, ${toolkitReadTools + toolkitMutationTools} toolkit, ${upgradeTools} upgrade, ${guideTools} guide, ${overlayTools} overlay)`,
         `Enabled Toolsets: ${enabledToolsets.join(', ')}`,
         `Default Target: ${registry.getDefaultTargetId()} | Default Policy: write=${defaultPolicy.allowWrite}, destructive=${defaultPolicy.allowDestructive}, system=${defaultPolicy.allowSystem}, nonInteractiveConfirm=${defaultPolicy.allowNonInteractiveConfirm}, unverifiedVersion=${defaultPolicy.allowUnverifiedVersion}`,
         `Client Elicitation: ${elicitationSupportedByClient}`,
