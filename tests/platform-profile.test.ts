@@ -505,4 +505,16 @@ describe('platform/profile, probe-registry, line-bucketing, and advisor config',
     const legacyRproxy = parsePlatformProfile(baseProbe);
     expect(legacyRproxy.hestiaStack.web).toBe('nginx+apache2');
   });
+
+  it('uses filtered sudo v-list-sys-config fallback in sudo mode when hestia.conf is unreadable', () => {
+    const directCmd = buildPlatformProfileProbeCommand('/usr/local/hestia/bin', 'direct');
+    expect(directCmd).not.toContain('v-list-sys-config');
+
+    const sudoCmd = buildPlatformProfileProbeCommand('/usr/local/hestia/bin', 'sudo');
+    expect(sudoCmd).toContain("if [ -r /usr/local/hestia/conf/hestia.conf ]");
+    expect(sudoCmd).toContain("sudo -n '/usr/local/hestia/bin'/v-list-sys-config json");
+    expect(sudoCmd).toContain('WEB_SYSTEM|PROXY_SYSTEM|WEB_RPROXY|MAIL_SYSTEM|FTP_SYSTEM|DB_SYSTEM|VERSION');
+    expect(sudoCmd).not.toContain('PHPMYADMIN_KEY');
+    expect(sudoCmd).not.toContain('SERVER_SMTP_PASSWD');
+  });
 });

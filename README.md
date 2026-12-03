@@ -12,13 +12,13 @@
 [![Node.js >= 22](https://img.shields.io/badge/node-%3E%3D22-54ff8a?style=flat-square&labelColor=080c09&logo=node.js&logoColor=54ff8a)](https://nodejs.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-ffd24a?style=flat-square&labelColor=080c09)](./LICENSE)
 
-Clean-room TypeScript MCP (Model Context Protocol) server (`v1.0.0`) for **HestiaCP** (`1.10.10`) and **Linux host administration** over `stdio` (plus optional stateless Streamable HTTP via `--http`).
+Clean-room TypeScript MCP (Model Context Protocol) server (`v1.0.1`) for **HestiaCP** (`1.10.10`) and **Linux host administration** over `stdio` (plus optional stateless Streamable HTTP via `--http`).
 
 Fail-closed and read-only by default: zero shell interpolation, strict Zod validation, automatic secret redaction, human-in-the-loop confirmation for destructive/system actions, and multi-distro host intelligence across Debian and Ubuntu.
 
 ## Quick Start in 30 Seconds
 
-**Requirements:** Node.js `>= 22.0.0` (or `ghcr.io/webxtekstudio/hestiacp-mcp:1.0.0`), plus OpenSSH (`ssh`) with key auth or HestiaCP REST API credentials.
+**Requirements:** Node.js `>= 22.0.0` (or `ghcr.io/webxtekstudio/hestiacp-mcp:1.0.1`), plus OpenSSH (`ssh`) with key auth or HestiaCP REST API credentials.
 
 ```bash
 npm install && npm run build
@@ -33,7 +33,7 @@ node dist/index.js doctor --print-sudoers --probe
 node dist/index.js doctor --security --json
 ```
 
-Distributed on npm (`@webxtekstudio/hestiacp-mcp`), GHCR (`ghcr.io/webxtekstudio/hestiacp-mcp:1.0.0`), the Official MCP Registry (`server.json`, `io.github.webxtekstudio/hestiacp-mcp`), and indexed on [Glama](https://glama.ai/mcp/servers/josuetrindade/hestiacp-mcp).
+Distributed on npm (`@webxtekstudio/hestiacp-mcp`), GHCR (`ghcr.io/webxtekstudio/hestiacp-mcp:1.0.1`), the Official MCP Registry (`server.json`, `io.github.webxtekstudio/hestiacp-mcp`), and indexed on [Glama](https://glama.ai/mcp/servers/josuetrindade/hestiacp-mcp).
 
 ### Choose a Context Budget (`HESTIACP_TOOLSETS`)
 
@@ -114,7 +114,7 @@ docker run --rm -i \
   -e HESTIACP_TRANSPORT=ssh -e HESTIACP_SSH_HOST=203.0.113.10 -e HESTIACP_SSH_USER=hestia-mcp \
   -e HESTIACP_SSH_EXEC_MODE=sudo -e HESTIACP_SSH_PRIVATE_KEY_PATH=/keys/id_ed25519 \
   -e HESTIACP_SSH_KNOWN_HOSTS_PATH=/keys/known_hosts \
-  -v /etc/hestiacp-mcp/keys:/keys:ro ghcr.io/webxtekstudio/hestiacp-mcp:1.0.0
+  -v /etc/hestiacp-mcp/keys:/keys:ro ghcr.io/webxtekstudio/hestiacp-mcp:1.0.1
 ```
 
 ## Security Posture (Fail-Closed by Default)

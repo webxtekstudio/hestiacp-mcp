@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-03
+
+### Fixed
+- **Least-privilege SSH `sudo` fallback for restricted `/usr/local/hestia/conf`:** Upstream HestiaCP sets `/usr/local/hestia/conf` to `0750 root:root` because files like `mysql.conf` and `hestia.conf` store panel secrets (`PHPMYADMIN_KEY`, `SERVER_SMTP_PASSWD`). Instead of requiring `chmod`/`setfacl` on `/usr/local/hestia/conf`, `buildPlatformProfileProbeCommand`, `buildHestiaVersionReadCommand` (`detectVersion`, `host_scorecard_probe`, `ops_snapshot_probe`, `probeFleetHostSummary`, `buildAdvisorPatchCommand`), and `buildBackupFreshnessCommand` now automatically fall back in `sshExecMode='sudo'` to already-allowlisted `sudo -n v-list-sys-info json` / `v-list-sys-config json` filtered strictly on non-secret keys (`VERSION`, `WEB_SYSTEM`, `PROXY_SYSTEM`, `WEB_RPROXY`, `MAIL_SYSTEM`, `FTP_SYSTEM`, `DB_SYSTEM`, `BACKUP_SYSTEM`, `BACKUP_GZIP`, `BACKUP_MODE`, `BACKUP_INCREMENTAL`).
+
+### Changed
+- Synchronized all 16 bundled `knowledge/*.md` manuals with `webxtekstudio/hestiacp-toolkit` `v1.1.0`.
+- Added `glama.json` maintainer manifest, Glama directory backlink in `README.md`, and square Obsidian CRT icon assets (`docs/assets/icon.svg` and `docs/assets/icon.png`).
+
 ## [1.0.0] - 2026-12-03
 
 ### Added

@@ -273,10 +273,17 @@ export function resolvePlatformBinary(
  * Builds the batched single-call read-only SSH probe command to detect OS, sudo,
  * coreutils, usrmerge, firewall backend, IPv6, HestiaCP stack, PHP versions, binaries, and toolkit.
  */
-export function buildPlatformProfileProbeCommand(binDir: string = DEFAULT_HESTIA_BIN_DIR): string {
+export function buildPlatformProfileProbeCommand(
+  binDir: string = DEFAULT_HESTIA_BIN_DIR,
+  execMode: 'direct' | 'sudo' = 'direct',
+): string {
   const normalizedBinDir = binDir.replace(/\/+$/, '') || DEFAULT_HESTIA_BIN_DIR;
   const quotedBinDir = posixQuote(normalizedBinDir);
   const binList = PLATFORM_BINARY_NAMES.join(' ');
+  const hestiaConfProbe =
+    execMode === 'sudo'
+      ? `if [ -r /usr/local/hestia/conf/hestia.conf ]; then echo 'INSTALLED=yes'; grep -E '^(WEB_SYSTEM|PROXY_SYSTEM|WEB_RPROXY|MAIL_SYSTEM|FTP_SYSTEM|DB_SYSTEM|VERSION)=' /usr/local/hestia/conf/hestia.conf 2>/dev/null || true; else cfg=$(sudo -n ${quotedBinDir}/v-list-sys-config json 2>/dev/null | sed -n -E 's/^[[:space:]]*"(WEB_SYSTEM|PROXY_SYSTEM|WEB_RPROXY|MAIL_SYSTEM|FTP_SYSTEM|DB_SYSTEM|VERSION)"[[:space:]]*:[[:space:]]*"([^"]*)".*/\\1=\\2/p' || true); if [ -n "$cfg" ]; then echo 'INSTALLED=yes'; printf '%s\\n' "$cfg"; else echo 'INSTALLED=no'; fi; fi`
+      : "if [ -f /usr/local/hestia/conf/hestia.conf ]; then echo 'INSTALLED=yes'; grep -E '^(WEB_SYSTEM|PROXY_SYSTEM|WEB_RPROXY|MAIL_SYSTEM|FTP_SYSTEM|DB_SYSTEM|VERSION)=' /usr/local/hestia/conf/hestia.conf 2>/dev/null || true; else echo 'INSTALLED=no'; fi";
 
   return [
     'PATH="$PATH:/usr/local/sbin:/usr/sbin:/sbin"',
@@ -296,7 +303,7 @@ export function buildPlatformProfileProbeCommand(binDir: string = DEFAULT_HESTIA
     "echo '---IPV6---'",
     'ip -6 addr show scope global 2>/dev/null | head -n 20 || true',
     "echo '---HESTIA_CONF---'",
-    "if [ -f /usr/local/hestia/conf/hestia.conf ]; then echo 'INSTALLED=yes'; grep -E '^(WEB_SYSTEM|PROXY_SYSTEM|WEB_RPROXY|MAIL_SYSTEM|FTP_SYSTEM|DB_SYSTEM|VERSION)=' /usr/local/hestia/conf/hestia.conf 2>/dev/null || true; else echo 'INSTALLED=no'; fi",
+    hestiaConfProbe,
     "echo '---PHP_VERSIONS---'",
     'for d in /etc/php/*; do [ -d "$d/fpm" ] || [ -d "$d/cli" ] || continue; basename "$d"; done 2>/dev/null | sort -u || true',
     "echo '---BINARIES---'",

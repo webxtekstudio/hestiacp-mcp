@@ -9,7 +9,9 @@ import {
   posixQuote,
   registerSshProbe,
   resolveProbeBinary,
+  type SshProbeBuildContext,
 } from './probe-registry.js';
+import { buildHestiaVersionReadCommand } from './command-builders.js';
 import type { RegisteredProbeParams } from '../types.js';
 
 export const ADVISOR_PROBE_IDS = {
@@ -190,6 +192,7 @@ function buildAdvisorFsCommand(
 function buildAdvisorPatchCommand(
   params: { readonly nonce: string },
   profile: PlatformProfile,
+  context: SshProbeBuildContext,
 ): string {
   const aptGetBin = resolveProbeBinary(profile, 'apt-get');
   const grepBin = resolveProbeBinary(profile, 'grep');
@@ -209,7 +212,7 @@ function buildAdvisorPatchCommand(
     sectionEcho(params.nonce, 'APT_FRESHNESS'),
     `(printf 'NOW=%s\\n' "$(date +%s 2>/dev/null || echo 0)"; newest=0; for f in /var/lib/apt/periodic/update-success-stamp /var/lib/apt/lists/*; do [ -e "$f" ] || continue; ts=$(${statBin} -c '%Y' "$f" 2>/dev/null || echo 0); case "$ts" in ''|*[!0-9]*) continue;; esac; [ "$ts" -gt "$newest" ] && newest="$ts"; done; printf 'NEWEST_MTIME=%s\\n' "$newest")`,
     sectionEcho(params.nonce, 'HESTIA_VERSION'),
-    `(${grepBin} -E '^VERSION=' /usr/local/hestia/conf/hestia.conf 2>/dev/null || true)`,
+    buildHestiaVersionReadCommand(context.execMode, context.binDir, grepBin),
     `(${sortBin} --version >/dev/null 2>&1 || true)`,
   ].join('; ');
 }

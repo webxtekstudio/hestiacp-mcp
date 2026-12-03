@@ -333,9 +333,14 @@ function buildBackupFreshnessCommand(
   const headBin = resolveProbeBinary(profile, 'head');
   const binDir = context.binDir.replace(/\/+$/, '') || '/usr/local/hestia/bin';
 
+  const backupConfCmd =
+    context.execMode === 'sudo'
+      ? `(${grepBin} -E '^(BACKUP_SYSTEM|BACKUP_GZIP|BACKUP_MODE|BACKUP_INCREMENTAL)=' /usr/local/hestia/conf/hestia.conf 2>/dev/null || sudo -n ${posixQuote(binDir)}/v-list-sys-config json 2>/dev/null | sed -n -E 's/^[[:space:]]*"(BACKUP_SYSTEM|BACKUP_GZIP|BACKUP_MODE|BACKUP_INCREMENTAL)"[[:space:]]*:[[:space:]]*"([^"]*)".*/\\1=\\2/p' || true)`
+      : `${grepBin} -E '^(BACKUP_SYSTEM|BACKUP_GZIP|BACKUP_MODE|BACKUP_INCREMENTAL)=' /usr/local/hestia/conf/hestia.conf 2>/dev/null || true`;
+
   return [
     "echo '---BACKUP_CONF---'",
-    `${grepBin} -E '^(BACKUP_SYSTEM|BACKUP_GZIP|BACKUP_MODE|BACKUP_INCREMENTAL)=' /usr/local/hestia/conf/hestia.conf 2>/dev/null || true`,
+    backupConfCmd,
     "echo '---BACKUP_DF---'",
     `if [ -d /backup ]; then ${dfBin} -Pm /backup 2>/dev/null || true; else echo 'BACKUP_DIR_MISSING'; ${dfBin} -Pm / 2>/dev/null || true; fi`,
     "echo '---BACKUP_VERIFY_STATUS---'",

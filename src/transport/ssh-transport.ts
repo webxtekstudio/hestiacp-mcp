@@ -341,6 +341,7 @@ export class SshHestiaTransport implements HestiaTransport {
       request.checkId,
       this.target.sshExecMode,
       this.getCachedProfileIfFresh(),
+      this.target.binDir,
     );
     const sshArgv = buildSshArgv(this.target, command, request.timeoutMs, this.controlPath);
     const startedAt = Date.now();
@@ -608,7 +609,10 @@ export class SshHestiaTransport implements HestiaTransport {
     }
 
     const probePromise = (async (): Promise<PlatformProfile> => {
-      const remoteCommand = buildPlatformProfileProbeCommand(this.target.binDir);
+      const remoteCommand = buildPlatformProfileProbeCommand(
+        this.target.binDir,
+        this.target.sshExecMode,
+      );
       const result = await this.runRemoteAndFormat({
         commandLabel: 'platform:profile',
         remoteCommand,

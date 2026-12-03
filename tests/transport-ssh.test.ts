@@ -20,6 +20,7 @@ import {
   SshHestiaTransport,
   type SshCommandRunner,
 } from '../src/transport/ssh-transport.js';
+import { buildStaticHealthCheckCommand } from '../src/transport/ssh/command-builders.js';
 
 function makePolicy(overrides: Partial<TargetPolicy> = {}): TargetPolicy {
   return {
@@ -243,7 +244,8 @@ describe('transport/ssh-transport', () => {
     expect(executedCommands[2]).toBe('sudo -n /usr/bin/fail2ban-client ping');
     expect(executedCommands[3]).toBe('sudo -n /usr/bin/crowdsec -t');
     expect(executedCommands[4]).toBe('sudo -n /usr/sbin/sshd -t');
-    expect(executedCommands[5]).toBe("grep -E '^VERSION=' /usr/local/hestia/conf/hestia.conf");
+    expect(executedCommands[5]).toContain("grep -E '^VERSION=' /usr/local/hestia/conf/hestia.conf");
+    expect(executedCommands[5]).toContain("sudo -n '/usr/local/hestia/bin'/v-list-sys-info json");
     expect(executedCommands[6]).toBe('ls -1 /usr/local/hestia/bin');
     expect(executedCommands[7]).toBe('apt-mark showhold');
     expect(executedCommands[8]).toContain('/var/log/hestia/hestia-tools-version-hold.state');
@@ -1449,5 +1451,35 @@ describe('transport/ssh-transport', () => {
       });
       expect(cmds[cmds.length - 1]).toContain(`-n ${expected} --since`);
     }
+  });
+
+  it('uses sudo v-list-sys-info fallback for hestia_conf_version and detectVersion in sudo mode', async () => {
+    const direct = buildStaticHealthCheckCommand(
+      'hestia_conf_version',
+      'direct',
+      undefined,
+      '/usr/local/hestia/bin',
+    );
+    expect(direct.command).not.toContain('v-list-sys-info');
+
+    const sudo = buildStaticHealthCheckCommand(
+      'hestia_conf_version',
+      'sudo',
+      undefined,
+      '/usr/local/hestia/bin',
+    );
+    expect(sudo.command).toContain("sudo -n '/usr/local/hestia/bin'/v-list-sys-info json");
+
+    const seenCommands: string[] = [];
+    const transport = new SshHestiaTransport(
+      makeSshTarget({ sshExecMode: 'sudo' }),
+      async (_f, argv) => {
+        seenCommands.push(argv[argv.length - 1] ?? '');
+        return { exitCode: 0, stdout: 'VERSION=1.10.10\n', stderr: '' };
+      },
+    );
+    const ver = await transport.detectVersion();
+    expect(ver).toBe('1.10.10');
+    expect(seenCommands[0]).toContain("sudo -n '/usr/local/hestia/bin'/v-list-sys-info json");
   });
 });

@@ -6,7 +6,11 @@ import path from 'node:path';
 import type { SshExecMode, SshTargetConfig } from '../../config/env.js';
 import { assertSafeOverlayCommandDefinition } from '../../config/overlay.js';
 import { resolvePlatformBinary, type PlatformProfile } from '../../platform/profile.js';
-import { buildRemoteHestiaCommand, posixQuote } from '../../security/posix-quote.js';
+import {
+  buildRemoteHestiaCommand,
+  DEFAULT_HESTIA_BIN_DIR,
+  posixQuote,
+} from '../../security/posix-quote.js';
 import {
   DIAGNOSTIC_LOG_IDS,
   STATIC_HEALTH_CHECK_IDS,
@@ -177,12 +181,27 @@ function buildMariaDbStatusCommand(
   return `((${mariadbAdmin} status 2>/dev/null || ${mysqlAdmin} status 2>/dev/null || true); (${mariadbAdmin} extended-status 2>/dev/null || ${mysqlAdmin} extended-status 2>/dev/null || true)) | ${awkNormalizer}`;
 }
 
+export function buildHestiaVersionReadCommand(
+  execMode: SshExecMode,
+  binDir: string = DEFAULT_HESTIA_BIN_DIR,
+  grepBin: string = 'grep',
+): string {
+  const normalizedBinDir = binDir.replace(/\/+$/, '') || DEFAULT_HESTIA_BIN_DIR;
+  const quotedBinDir = posixQuote(normalizedBinDir);
+  if (execMode === 'sudo') {
+    return `(${grepBin} -E '^VERSION=' /usr/local/hestia/conf/hestia.conf 2>/dev/null || sudo -n ${quotedBinDir}/v-list-sys-info json 2>/dev/null | sed -n -E 's/^[[:space:]]*"HESTIA"[[:space:]]*:[[:space:]]*"([^"]+)".*/VERSION=\\1/p' || true)`;
+  }
+  return `(${grepBin} -E '^VERSION=' /usr/local/hestia/conf/hestia.conf 2>/dev/null || true)`;
+}
+
 export function normalizeMaxOutputBytes(maxBytes: number): number {
   return Number.isFinite(maxBytes) && maxBytes >= 1 ? Math.trunc(maxBytes) : 1_048_576;
 }
 
 interface StaticHealthCheckDefinition {
-  readonly command: string | ((execMode: SshExecMode, profile?: PlatformProfile) => string);
+  readonly command:
+    | string
+    | ((execMode: SshExecMode, profile?: PlatformProfile, binDir?: string) => string);
   readonly needsSudo: boolean;
   readonly label: string;
 }
@@ -214,7 +233,7 @@ const STATIC_HEALTH_CHECKS: Readonly<Record<StaticHealthCheckId, StaticHealthChe
     label: 'OpenSSH daemon configuration check',
   },
   hestia_conf_version: {
-    command: "grep -E '^VERSION=' /usr/local/hestia/conf/hestia.conf",
+    command: (execMode, _profile, binDir) => buildHestiaVersionReadCommand(execMode, binDir),
     needsSudo: false,
     label: 'HestiaCP configuration version check',
   },
@@ -396,12 +415,12 @@ const STATIC_HEALTH_CHECKS: Readonly<Record<StaticHealthCheckId, StaticHealthChe
     label: 'MariaDB/MySQL daemon health, connections, and crash log check',
   },
   host_scorecard_probe: {
-    command: (execMode, profile) => {
+    command: (execMode, profile, binDir) => {
       const prefix = sudoPrefix(execMode);
       const cscli = privCmd(execMode, 'cscli', profile);
       return [
         "echo '---VERSION---'",
-        "(grep -E '^VERSION=' /usr/local/hestia/conf/hestia.conf 2>/dev/null || true)",
+        buildHestiaVersionReadCommand(execMode, binDir),
         "echo '---RESOURCES---'",
         '(df -P / 2>/dev/null | tail -n 1 || true)',
         "echo '---MEMORY---'",
@@ -448,13 +467,13 @@ const STATIC_HEALTH_CHECKS: Readonly<Record<StaticHealthCheckId, StaticHealthChe
     label: 'Batched host scorecard posture and health probe',
   },
   ops_snapshot_probe: {
-    command: (execMode, profile) => {
+    command: (execMode, profile, binDir) => {
       const prefix = sudoPrefix(execMode);
       const fail2ban = privCmd(execMode, 'fail2ban-client', profile);
       const cscli = privCmd(execMode, 'cscli', profile);
       return [
         "echo '---VERSION---'",
-        "(grep -E '^VERSION=' /usr/local/hestia/conf/hestia.conf 2>/dev/null || true)",
+        buildHestiaVersionReadCommand(execMode, binDir),
         "echo '---SERVICES---'",
         `(${prefix}/usr/local/hestia/bin/v-list-sys-services json 2>/dev/null || true)`,
         "echo '---SOCKETS---'",
@@ -494,6 +513,7 @@ export function buildStaticHealthCheckCommand(
   checkId: StaticHealthCheckId,
   execMode: SshExecMode,
   profile?: PlatformProfile,
+  binDir?: string,
 ): { readonly command: string; readonly label: string } {
   if (!STATIC_HEALTH_CHECK_IDS.includes(checkId)) {
     throw new Error(`Unknown static health check: ${String(checkId)}`);
@@ -501,7 +521,7 @@ export function buildStaticHealthCheckCommand(
   const def = STATIC_HEALTH_CHECKS[checkId];
   const command =
     typeof def.command === 'function'
-      ? def.command(execMode, profile)
+      ? def.command(execMode, profile, binDir)
       : `${def.needsSudo ? sudoPrefix(execMode) : ''}${def.command}`;
   return { command, label: def.label };
 }
@@ -913,7 +933,7 @@ export function buildFleetHostSummaryCommand(
 
   const command = [
     `printf '%s\\n' ${posixQuote(verMarker)}`,
-    "grep -E '^VERSION=' /usr/local/hestia/conf/hestia.conf 2>/dev/null || true",
+    buildHestiaVersionReadCommand(execMode, binDir),
     `printf '\\n%s\\n' ${posixQuote(svcMarker)}`,
     `(${svcCmd} 2>/dev/null || printf '__FLEET_CMD_ERR__')`,
     `printf '\\n%s\\n' ${posixQuote(banMarker)}`,

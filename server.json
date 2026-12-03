@@ -3,7 +3,7 @@
   "name": "io.github.webxtekstudio/hestiacp-mcp",
   "title": "HestiaCP MCP",
   "description": "Fail-closed TypeScript MCP server for HestiaCP and Linux host administration.",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "repository": {
     "url": "https://github.com/webxtekstudio/hestiacp-mcp",
     "source": "github"
@@ -12,7 +12,7 @@
     {
       "registryType": "npm",
       "identifier": "@webxtekstudio/hestiacp-mcp",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "transport": {
         "type": "stdio"
       },
@@ -117,7 +117,7 @@
     },
     {
       "registryType": "oci",
-      "identifier": "ghcr.io/webxtekstudio/hestiacp-mcp:1.0.0",
+      "identifier": "ghcr.io/webxtekstudio/hestiacp-mcp:1.0.1",
       "transport": {
         "type": "stdio"
       },
