@@ -4,6 +4,7 @@
 [![Platform Compatibility](https://github.com/webxtekstudio/hestiacp-mcp/actions/workflows/platform-compat.yml/badge.svg)](https://github.com/webxtekstudio/hestiacp-mcp/actions/workflows/platform-compat.yml)
 [![npm](https://img.shields.io/npm/v/@webxtekstudio/hestiacp-mcp?style=flat-square&labelColor=080c09&color=54ff8a)](https://www.npmjs.com/package/@webxtekstudio/hestiacp-mcp)
 [![GHCR](https://img.shields.io/badge/ghcr.io-hestiacp--mcp-5cf6ff?style=flat-square&labelColor=080c09&logo=docker&logoColor=5cf6ff)](https://github.com/webxtekstudio/hestiacp-mcp/pkgs/container/hestiacp-mcp)
+[![Glama MCP Directory](https://img.shields.io/badge/glama-mcp%20directory-5cf6ff?style=flat-square&labelColor=080c09)](https://glama.ai/mcp/servers/josuetrindade/hestiacp-mcp)
 [![Node.js >= 22](https://img.shields.io/badge/node-%3E%3D22-54ff8a?style=flat-square&labelColor=080c09&logo=node.js&logoColor=54ff8a)](https://nodejs.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-ffd24a?style=flat-square&labelColor=080c09)](./LICENSE)
 
@@ -28,7 +29,7 @@ node dist/index.js doctor --print-sudoers --probe
 node dist/index.js doctor --security --json
 ```
 
-Distributed on npm (`@webxtekstudio/hestiacp-mcp`), GHCR (`ghcr.io/webxtekstudio/hestiacp-mcp:1.0.0`), and the Official MCP Registry (`server.json`, `io.github.webxtekstudio/hestiacp-mcp`).
+Distributed on npm (`@webxtekstudio/hestiacp-mcp`), GHCR (`ghcr.io/webxtekstudio/hestiacp-mcp:1.0.0`), the Official MCP Registry (`server.json`, `io.github.webxtekstudio/hestiacp-mcp`), and indexed on [Glama](https://glama.ai/mcp/servers/josuetrindade/hestiacp-mcp).
 
 ### Choose a Context Budget (`HESTIACP_TOOLSETS`)
 
