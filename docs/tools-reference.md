@@ -107,7 +107,7 @@ Typed, shell-safe SSH tools for general Linux host administration and cross-sign
 
 ### 4. `toolkit`, `upgrade` & `knowledge`
 
-- **`toolkit` (`webxtekstudio/hestiacp-useful-tools`, `11` read + `15` opt-in mutations):**
+- **`toolkit` (`webxtekstudio/hestiacp-toolkit`, `11` read + `15` opt-in mutations):**
   - **Read (`11`):** `hestia_useful_tools_status`, `hestia_verify_backups`, `hestia_backup_verify_status`, `hestia_security_audit`, `hestia_system_report`, `hestia_mail_forward_audit`, `hestia_fail2ban_status`, `hestia_restic_status`, `hestia_harden_status`, `hestia_backup_retention_preview` (`v-prune-backups --dry-run`), `hestia_exim_limit_status` (native Exim template marker, `exim -bP message_size_limit`, and monitor cron inspection)
   - **Write (`3`, `allowWrite`):** `hestia_fix_web_permissions` (`--all` forbidden), `hestia_restic_export_tar`, `hestia_backup_retention_apply` (`v-prune-backups --apply` with `dryRun` + confirmation)
   - **System (`12`, `allowSystem` + confirmation):** `hestia_clean_garbage`, `hestia_harden_heal`, `hestia_harden_apply`, `hestia_harden_unban`, `hestia_harden_whitelist`, `hestia_fail2ban_optimize`, `hestia_fail2ban_unban`, `hestia_logrotate_optimize`, `hestia_restic_run_daily`, `hestia_patch_nginx_txt_nocache`, `hestia_github_mirror_sync`, `hestia_exim_limit_apply` (`v-add-exim-limit` with MCP-side `dryRun` diff/backup preview + confirmation)

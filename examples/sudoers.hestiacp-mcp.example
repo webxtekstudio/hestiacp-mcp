@@ -48,7 +48,7 @@ hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-user-backups *
 hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-user-backups-restic *
 hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-user-backup-exclusions *
 
-# Optional: uncomment only if companion hestiacp-useful-tools scripts are installed
+# Optional: uncomment only if companion hestiacp-toolkit scripts are installed
 # hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-add-exim-limit *
 # hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-verify-backups *
 # hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-security-audit *

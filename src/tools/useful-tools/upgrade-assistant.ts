@@ -121,7 +121,7 @@ export function registerUpgradeAssistantTools(
       const recommendedOperatorActions: string[] = [];
       if (detection.toolkitHoldState.held) {
         recommendedOperatorActions.push(
-          'Review upstream HestiaCP release diff, update hestiacp-useful-tools, then re-run: bash install.sh --setup-crons',
+          'Review upstream HestiaCP release diff, update hestiacp-toolkit, then re-run: bash install.sh --setup-crons',
         );
       }
       if (detection.installedScripts.includes('v-harden-server')) {

@@ -234,8 +234,8 @@ export function generateLiteralSudoers(options: GenerateLiteralSudoersOptions = 
   lines.push(
     '',
     profile.toolkit.installed
-      ? '# Companion hestiacp-useful-tools scripts (detected on host)'
-      : '# Optional: uncomment only if companion hestiacp-useful-tools scripts are installed',
+      ? '# Companion hestiacp-toolkit scripts (detected on host)'
+      : '# Optional: uncomment only if companion hestiacp-toolkit scripts are installed',
   );
   for (const scriptName of ALLOWED_TOOLKIT_SCRIPTS) {
     lines.push(ruleLine(user, `${binDir}/${scriptName} *`, !profile.toolkit.installed));

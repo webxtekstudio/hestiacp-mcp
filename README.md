@@ -37,7 +37,7 @@ Distributed on npm (`@webxtekstudio/hestiacp-mcp`), GHCR (`ghcr.io/webxtekstudio
 | `ops` **(recommended)** | `71` | Everyday SRE, diagnostics, forensics, ServerOps, host intelligence, upgrades, guides |
 | `minimal` | `33` | Lean LLM context budgets (`core` HestiaCP read tools, `knowledge`, and 4 meta-tools) |
 | `dynamic` | `33` + `hestia_manage_toolsets` | Starts lean (`core`, `knowledge`) and toggles non-mutation toolsets at runtime |
-| `all` (default) | `82` (`104` `allowWrite`, `130` full opt-in) | Full surface including companion toolkit wrappers (`webxtekstudio/hestiacp-useful-tools`) |
+| `all` (default) | `82` (`104` `allowWrite`, `130` full opt-in) | Full surface including companion toolkit wrappers (`webxtekstudio/hestiacp-toolkit`) |
 
 Set `HESTIACP_TOOLSETS=ops`, `minimal`, or `dynamic` in your MCP client config to keep LLM token usage lean.
 
@@ -48,7 +48,7 @@ Set `HESTIACP_TOOLSETS=ops`, `minimal`, or `dynamic` in your MCP client config t
 - **Linux Host Control Plane (`host`):** 6 read-only SSH inspection tools (`systemd`, `journalctl`, `resources`, `network`, `schedule/apt`, `tls`) plus 4 opt-in `allowSystem` control tools (`service_control`, `ids_ban_control`, `exim_queue_control`, `maintenance_cleanup`).
 - **Diagnostics, Forensics & SRE (`diagnostics`, `forensics`, `serverops`):** 27 read-only tools for bucketed (`50|100|200|500`) log tailing/fixed-string search, cross-log correlation, Exim4 & Postfix mail queues, CrowdSec/Fail2Ban, PHP-FPM/MariaDB/PostgreSQL health (`hestia_postgres_health`), metadata-only threat hunting and WordPress audits (`duplicateSalts`), `hestia_vhost_http_probe`, `hestia_host_scorecard`, `hestia_ops_snapshot` (v2), `hestia_ops_diff`, and `hestia_fleet_health_matrix`.
 - **Protocol v1.0, MCP Apps UI & Knowledge:** Typed `outputSchema`, MCP Tasks (`tasks/*`), RFC 5424 Logging (`logging/setLevel`), 3 sandboxed SEP-1865 `ui://` MCP Apps (Scorecard, Hardening Advisor, Fleet Matrix), `hestia_get_guide`, 22 static MCP Resources (`19` core/guides + `3` MCP Apps) + `hestia://knowledge/{topic}` template with `completion/complete`, `notifications/progress`, and 12 Prompts.
-- **Companion Toolkit (`toolkit` & `upgrade`):** Auto-detects [webxtekstudio/hestiacp-useful-tools](https://github.com/webxtekstudio/hestiacp-useful-tools) over SSH for backup verification/pruning, Exim limits, security audits, Restic, and upgrade checks.
+- **Companion Toolkit (`toolkit` & `upgrade`):** Auto-detects [webxtekstudio/hestiacp-toolkit](https://github.com/webxtekstudio/hestiacp-toolkit) over SSH for backup verification/pruning, Exim limits, security audits, Restic, and upgrade checks.
 
 ## Architecture & Security Flows
 

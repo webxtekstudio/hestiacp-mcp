@@ -149,7 +149,7 @@ async function executeCheckedToolkitScript(options: {
 
     if (!detection.installedScripts.includes(scriptName)) {
       const binDir = target.transport === 'ssh' ? target.binDir : '/usr/local/hestia/bin';
-      const reason = `Companion script "${scriptName}" is not installed in ${binDir} on target "${target.id}". Install webxtekstudio/hestiacp-useful-tools on the host to enable this tool.`;
+      const reason = `Companion script "${scriptName}" is not installed in ${binDir} on target "${target.id}". Install webxtekstudio/hestiacp-toolkit on the host to enable this tool.`;
       return {
         content: [{ type: 'text', text: reason }],
         structuredContent: {
@@ -218,7 +218,7 @@ async function executeCheckedToolkitScript(options: {
 export const USEFUL_TOOLS_COUNT = 11;
 
 /**
- * Registers status detection and read-only wrappers for webxtekstudio/hestiacp-useful-tools.
+ * Registers status detection and read-only wrappers for webxtekstudio/hestiacp-toolkit.
  */
 export function registerUsefulTools(
   server: McpServer,
@@ -229,7 +229,7 @@ export function registerUsefulTools(
     {
       title: 'Detect Companion Toolkit Status',
       description:
-        'Detect installed webxtekstudio/hestiacp-useful-tools scripts, HestiaCP version, APT holds, and version-gate hold state on the target.',
+        'Detect installed webxtekstudio/hestiacp-toolkit scripts, HestiaCP version, APT holds, and version-gate hold state on the target.',
       inputSchema: z.object({
         targetId: targetIdField,
       }),

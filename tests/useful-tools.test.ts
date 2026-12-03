@@ -55,7 +55,7 @@ function makeApiTarget(): ApiTargetConfig {
   };
 }
 
-describe('hestiacp-useful-tools integration & upgrade assistant', () => {
+describe('hestiacp-toolkit integration & upgrade assistant', () => {
   const cleanups: Array<() => Promise<void>> = [];
 
   afterEach(async () => {

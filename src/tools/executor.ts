@@ -1681,7 +1681,7 @@ export function createHestiaExecutor(options: CreateHestiaExecutorOptions): Hest
         });
 
         if (!detection.installedScripts.includes(input.scriptName)) {
-          const reason = `Companion script "${input.scriptName}" is not installed in ${target.binDir} on target "${target.id}". Install webxtekstudio/hestiacp-useful-tools on the host to enable this tool.`;
+          const reason = `Companion script "${input.scriptName}" is not installed in ${target.binDir} on target "${target.id}". Install webxtekstudio/hestiacp-toolkit on the host to enable this tool.`;
           recordAuditEventSafe({
             targetId: target.id,
             tool: toolLabel,

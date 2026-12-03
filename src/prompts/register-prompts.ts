@@ -66,7 +66,7 @@ export function registerPrompts(server: McpServer, registry?: TargetRegistry): v
                 '1. Call hestia_get_guide for "09-hestia-exim-troubleshooting" and "15-exim-forensics".',
                 '2. Check service status with hestia_list_services (exim4, dovecot, spamd, clamav-daemon).',
                 '3. Inspect mail domains/accounts via hestia_list_mail_domains and hestia_list_mail_accounts.',
-                '4. If hestiacp-useful-tools is installed (hestia_useful_tools_status), run hestia_mail_forward_audit (mode="audit") and hestia_fail2ban_status.',
+                '4. If hestiacp-toolkit is installed (hestia_useful_tools_status), run hestia_mail_forward_audit (mode="audit") and hestia_fail2ban_status.',
                 '5. Summarize findings, exact root cause, and non-destructive next steps without making unrequested changes.',
               ].join('\n'),
             },
