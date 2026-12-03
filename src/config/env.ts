@@ -31,6 +31,8 @@ export interface SshTargetConfig {
   readonly binDir: string;
   readonly expectedVersion: string;
   readonly policy: TargetPolicy;
+  readonly sshMaxConcurrent?: number;
+  readonly sshReadRetries?: number;
 }
 
 export type TargetConfig = ApiTargetConfig | SshTargetConfig;
@@ -72,6 +74,22 @@ function envPositiveInt(defaultValue: number, max?: number) {
   );
 }
 
+function envClampedInt(defaultValue: number, min: number, max: number) {
+  return z.preprocess(
+    (val) => {
+      if (val === undefined || val === '') return defaultValue;
+      if (typeof val === 'number' && Number.isInteger(val)) {
+        return Math.max(min, Math.min(max, val));
+      }
+      if (typeof val === 'string' && /^-?[0-9]+$/.test(val.trim())) {
+        return Math.max(min, Math.min(max, Number(val.trim())));
+      }
+      return val;
+    },
+    z.number().int().min(min).max(max),
+  );
+}
+
 function optionalNonEmptyString() {
   return z.preprocess((val) => {
     if (typeof val !== 'string') return val;
@@ -90,6 +108,8 @@ export const TargetPolicySchema = z.object({
   timeoutMs: envPositiveInt(30_000, 3_600_000),
   longRunningTimeoutMs: envPositiveInt(300_000, 3_600_000),
   maxOutputBytes: envPositiveInt(1_048_576, 16_777_216),
+  sshMaxConcurrent: z.number().int().min(1).max(16).optional(),
+  sshReadRetries: z.number().int().min(0).max(2).optional(),
 });
 
 const RawEnvSchema = z.object({
@@ -127,6 +147,8 @@ const RawEnvSchema = z.object({
     if (typeof val !== 'string' || val.trim() === '') return 'yes';
     return val.trim().toLowerCase();
   }, z.enum(['yes', 'accept-new'])),
+  HESTIACP_SSH_MAX_CONCURRENT: envClampedInt(4, 1, 16),
+  HESTIACP_SSH_READ_RETRIES: envClampedInt(1, 0, 2),
   HESTIACP_BIN_DIR: optionalNonEmptyString(),
   HESTIACP_SERVERS_FILE: optionalNonEmptyString(),
   HESTIACP_OVERLAY_DIR: optionalNonEmptyString(),
@@ -182,6 +204,8 @@ export function loadEnvConfig(env: NodeJS.ProcessEnv = process.env): LoadedEnvCo
     timeoutMs: raw.HESTIACP_TIMEOUT_MS,
     longRunningTimeoutMs: raw.HESTIACP_LONG_RUNNING_TIMEOUT_MS,
     maxOutputBytes: raw.HESTIACP_MAX_OUTPUT_BYTES,
+    sshMaxConcurrent: raw.HESTIACP_SSH_MAX_CONCURRENT,
+    sshReadRetries: raw.HESTIACP_SSH_READ_RETRIES,
   });
 
   const expectedVersion = raw.HESTIACP_EXPECTED_VERSION ?? '1.10.10';
@@ -272,6 +296,8 @@ export function loadEnvConfig(env: NodeJS.ProcessEnv = process.env): LoadedEnvCo
       binDir: parsedSsh.binDir,
       expectedVersion,
       policy,
+      sshMaxConcurrent: raw.HESTIACP_SSH_MAX_CONCURRENT,
+      sshReadRetries: raw.HESTIACP_SSH_READ_RETRIES,
     },
   };
 }

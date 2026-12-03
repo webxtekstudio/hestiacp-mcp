@@ -1,19 +1,35 @@
-import type { McpServer } from '@modelcontextprotocol/server';
+import { completable, type McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
+import type { TargetRegistry } from '../config/target-registry.js';
 import { ARG_VALIDATORS } from '../security/validators.js';
 
 const PromptUserSchema = ARG_VALIDATORS.user.optional().describe('Optional HestiaCP username.');
 const PromptDomainSchema = ARG_VALIDATORS.domain.optional().describe('Optional domain name.');
-const PromptTargetIdSchema = z
-  .string()
-  .regex(/^[a-z0-9][a-z0-9_-]{0,63}$/, 'Invalid targetId format.')
-  .optional()
-  .describe('Optional target server ID.');
+
+const MAX_COMPLETION_ITEMS = 100;
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHAR_REGEX = /[\x00-\x1f\x7f]/;
 
 /**
  * Registers curated MCP Prompts for structured, read-first HestiaCP diagnostics.
  */
-export function registerPrompts(server: McpServer): void {
+export function registerPrompts(server: McpServer, registry?: TargetRegistry): void {
+  const PromptTargetIdSchema = completable(
+    z
+      .string()
+      .regex(/^[a-z0-9][a-z0-9_-]{0,63}$/, 'Invalid targetId format.')
+      .describe('Optional target server ID.'),
+    (value: string) => {
+      if (CONTROL_CHAR_REGEX.test(value)) {
+        return [];
+      }
+      const prefix = value.trim().toLowerCase();
+      const targetIds = registry?.listTargetIds() ?? ['default'];
+      return targetIds
+        .filter((id) => id.toLowerCase().startsWith(prefix))
+        .slice(0, MAX_COMPLETION_ITEMS);
+    },
+  ).optional();
   server.registerPrompt(
     'hestia_diagnose_exim',
     {

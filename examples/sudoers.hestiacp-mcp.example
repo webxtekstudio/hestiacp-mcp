@@ -43,11 +43,18 @@ hestia-mcp ALL=(root) NOPASSWD: /usr/sbin/exim4 -bp
 hestia-mcp ALL=(root) NOPASSWD: /usr/sbin/exim4 -bpr
 
 # Read-only socket, MariaDB ping, and bounded journald inspection (used by serverops tools)
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/ss -tuln
 hestia-mcp ALL=(root) NOPASSWD: /usr/bin/ss -tulnp
 hestia-mcp ALL=(root) NOPASSWD: /usr/bin/mariadb-admin ping
 hestia-mcp ALL=(root) NOPASSWD: /usr/bin/mysqladmin ping
 hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl -u mariadb -u mysql --since 24\ hours\ ago --no-pager
 hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl -k --since 24\ hours\ ago --no-pager
+
+# Read-only host hardening & scorecard/snapshot probes (Debian 12 / HestiaCP 1.10.10)
+hestia-mcp ALL=(root) NOPASSWD: /usr/sbin/sshd -T
+hestia-mcp ALL=(root) NOPASSWD: /usr/sbin/sysctl *
+hestia-mcp ALL=(root) NOPASSWD: /usr/sbin/nft list table ip6 hestia_ipv6_guard
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/stat -c %s /var/log/exim4/paniclog
 
 # Read-only service configuration syntax checks (used by hestia_upgrade_verify_post)
 hestia-mcp ALL=(root) NOPASSWD: /usr/sbin/nginx -t

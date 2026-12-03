@@ -226,5 +226,36 @@ describe('MCP Resources, Prompts, and 3-layer hestia_get_guide', () => {
       arguments: { ip: '192.0.2.20', domain: 'example.com', targetId: 'default' },
     });
     expect(compPrompt.messages[0]?.content.type).toBe('text');
+
+    // TargetId remains optional with description preserved
+    const eximMeta = prompts.prompts.find((p) => p.name === 'hestia_diagnose_exim');
+    const targetArg = eximMeta?.arguments?.find((a) => a.name === 'targetId');
+    expect(targetArg?.required).not.toBe(true);
+    expect(targetArg?.description).toContain('Optional target server ID');
+
+    // Native completion/complete on knowledge resource template and prompt targetId
+    const topicCompletion = await client.complete({
+      ref: { type: 'ref/resource', uri: 'hestia://knowledge/{topic}' },
+      argument: { name: 'topic', value: 'OVER' },
+    });
+    expect(topicCompletion.completion.values).toEqual(['overlay-vps-notes']);
+
+    const coreTopicCompletion = await client.complete({
+      ref: { type: 'ref/resource', uri: 'hestia://knowledge/{topic}' },
+      argument: { name: 'topic', value: '12-' },
+    });
+    expect(coreTopicCompletion.completion.values).toContain('12-hestia-cli-reference');
+
+    const ctrlTopicCompletion = await client.complete({
+      ref: { type: 'ref/resource', uri: 'hestia://knowledge/{topic}' },
+      argument: { name: 'topic', value: '01\n' },
+    });
+    expect(ctrlTopicCompletion.completion.values).toEqual([]);
+
+    const targetCompletion = await client.complete({
+      ref: { type: 'ref/prompt', name: 'hestia_diagnose_exim' },
+      argument: { name: 'targetId', value: 'def' },
+    });
+    expect(targetCompletion.completion.values).toEqual(['default']);
   });
 });

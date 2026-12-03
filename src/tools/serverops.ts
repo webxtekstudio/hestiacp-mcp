@@ -8,8 +8,9 @@ import { redactError, redactText } from '../security/redact.js';
 import { validateArgValue } from '../security/validators.js';
 import type { ExecutionResult, HestiaTransport } from '../transport/types.js';
 import type { HestiaExecutor } from './executor.js';
+import { reportToolProgress } from './mcp-context.js';
 
-export const SERVEROPS_TOOL_COUNT = 7;
+export const SERVEROPS_TOOL_COUNT = 10;
 
 const SERVEROPS_READ_ANNOTATIONS: ToolAnnotations = {
   readOnlyHint: true,
@@ -26,8 +27,11 @@ const HARDCODED_DNSBL_ZONES = [
   'b.barracudacentral.org',
 ] as const;
 const VHOST_PROBE_CONCURRENCY = 3;
+const VHOST_BATCH_SIZE = 8;
 const FLEET_MATRIX_CONCURRENCY = 4;
 const SECONDS_PER_DAY = 86_400;
+const OPS_SNAPSHOT_MAX_BYTES = 131_072;
+const OPS_DIFF_MAX_BYTES = 262_144;
 
 const targetIdField = z
   .string()
@@ -671,9 +675,871 @@ function parseMariaDbHealth(rawStdout: string, secrets: readonly string[]) {
   };
 }
 
+function hasForbiddenJsonKey(value: unknown, seen = new Set<object>()): boolean {
+  if (value === null || typeof value !== 'object') {
+    return false;
+  }
+  if (seen.has(value)) {
+    return false;
+  }
+  seen.add(value);
+  if (Array.isArray(value)) {
+    return value.some((item) => hasForbiddenJsonKey(item, seen));
+  }
+  for (const key of Object.getOwnPropertyNames(value)) {
+    if (FORBIDDEN_JSON_KEYS.has(key)) {
+      return true;
+    }
+    const prop = (value as Record<string, unknown>)[key];
+    if (hasForbiddenJsonKey(prop, seen)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function safeJsonParseStrict(
+  rawText: string,
+): { readonly ok: true; readonly value: unknown } | { readonly ok: false } {
+  const trimmed = rawText.trim();
+  if (trimmed.length === 0) {
+    return { ok: false };
+  }
+  try {
+    const parsed: unknown = JSON.parse(trimmed, (key, value: unknown) => {
+      if (FORBIDDEN_JSON_KEYS.has(key)) {
+        throw new Error(`Forbidden JSON key "${key}"`);
+      }
+      return value;
+    });
+    return { ok: true, value: parsed };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function rejectForbiddenObjectKeys<T extends z.ZodTypeAny>(schema: T) {
+  return z.preprocess((val) => {
+    if (val !== null && typeof val === 'object' && hasForbiddenJsonKey(val)) {
+      return Symbol.for('hestia.forbidden_json_key');
+    }
+    return val;
+  }, schema);
+}
+
+const safeSnapshotKeySchema = z
+  .string()
+  .min(1)
+  .max(128)
+  .refine((key) => !FORBIDDEN_JSON_KEYS.has(key), {
+    message: 'Forbidden object property key.',
+  });
+
+export const OpsSnapshotSchema = rejectForbiddenObjectKeys(
+  z
+    .object({
+      schemaVersion: z.literal(1),
+      capturedAt: z.string().min(1).max(64),
+      targetId: z.string().min(1).max(64),
+      scope: z.enum(['ssh-full', 'api-partial']),
+      hestiaVersion: z.string().max(32).nullable(),
+      services: z.record(safeSnapshotKeySchema, z.enum(['running', 'stopped', 'unknown'])),
+      listeningSockets: z.array(
+        z
+          .object({
+            proto: z.string().max(16),
+            localAddress: z.string().max(128),
+            port: z.number().int().min(0).max(65535),
+          })
+          .strict(),
+      ),
+      sshd: z.record(safeSnapshotKeySchema, z.string().max(128)),
+      sysctl: z.record(safeSnapshotKeySchema, z.string().max(128)),
+      fail2banJails: z.record(safeSnapshotKeySchema, z.number().int().min(0)),
+      crowdsecBouncers: z.array(
+        z
+          .object({
+            name: z.string().max(128),
+            type: z.string().max(64),
+            valid: z.boolean(),
+          })
+          .strict(),
+      ),
+      domains: z.array(
+        z
+          .object({
+            user: z.string().max(64),
+            domain: z.string().max(255),
+            ssl: z.boolean(),
+            sslForce: z.boolean(),
+            backend: z.string().max(128),
+            suspended: z.boolean(),
+          })
+          .strict(),
+      ),
+      apt: z
+        .object({
+          pendingUpgrades: z.number().int().min(0).nullable(),
+          securityUpgrades: z.number().int().min(0).nullable(),
+        })
+        .strict(),
+      rebootRequired: z.boolean().nullable(),
+      truncated: z.boolean().optional(),
+    })
+    .strict(),
+);
+
+export type OpsSnapshot = z.infer<typeof OpsSnapshotSchema>;
+
+type ScorecardPillarId =
+  | 'services'
+  | 'resources'
+  | 'ssh_kernel'
+  | 'firewall_ids'
+  | 'mail_health'
+  | 'patch_posture';
+
+type ScorecardSeverity = 'critical' | 'warn' | 'info';
+
+interface ScorecardFindingTemplate {
+  readonly pillar: ScorecardPillarId;
+  readonly severity: ScorecardSeverity;
+  readonly title: string;
+  readonly remediation: string;
+}
+
+const SCORECARD_FINDINGS_CATALOG = {
+  SERVICES_STOPPED: {
+    pillar: 'services',
+    severity: 'critical',
+    title: 'One or more HestiaCP managed services are not running.',
+    remediation: 'Inspect service status with `v-list-sys-services json` and restart stopped daemons via HestiaCP service controls.',
+  },
+  SERVICES_UNAVAILABLE: {
+    pillar: 'services',
+    severity: 'warn',
+    title: 'Unable to enumerate HestiaCP managed service states.',
+    remediation: 'Verify HestiaCP CLI permissions and run `v-list-sys-services json` on the target host.',
+  },
+  MARIADB_UNREACHABLE: {
+    pillar: 'services',
+    severity: 'critical',
+    title: 'MariaDB/MySQL daemon did not respond to ping.',
+    remediation: 'Check `hestia_mariadb_health` and inspect `/var/log/mysql/error.log` before restarting the database service.',
+  },
+  DISK_CRITICAL: {
+    pillar: 'resources',
+    severity: 'critical',
+    title: 'Root filesystem disk utilization is critically high (>= 95%).',
+    remediation: 'Free disk space under `/var/log` and backup staging directories; inspect usage with `hestia_deep_host_diagnostics`.',
+  },
+  DISK_HIGH: {
+    pillar: 'resources',
+    severity: 'warn',
+    title: 'Root filesystem disk utilization is elevated (>= 85%).',
+    remediation: 'Review log rotation and domain backups to keep root filesystem usage below 85%.',
+  },
+  MEMORY_LOW: {
+    pillar: 'resources',
+    severity: 'warn',
+    title: 'Available host memory is below 10% of total RAM.',
+    remediation: 'Inspect PHP-FPM worker counts and database buffer settings to reduce memory pressure.',
+  },
+  SYSTEMD_FAILED_UNITS: {
+    pillar: 'resources',
+    severity: 'warn',
+    title: 'One or more systemd service units are in failed state.',
+    remediation: 'Run `hestia_health_snapshot` or `systemctl --failed` over SSH to inspect failed units.',
+  },
+  REBOOT_REQUIRED: {
+    pillar: 'resources',
+    severity: 'info',
+    title: 'Host indicates a pending reboot is required for kernel or library updates.',
+    remediation: 'Schedule a maintenance window and perform a controlled host reboot when ready.',
+  },
+  SSHD_ROOT_LOGIN: {
+    pillar: 'ssh_kernel',
+    severity: 'critical',
+    title: 'OpenSSH permits password/unrestricted root login (`PermitRootLogin yes`).',
+    remediation: 'Set `PermitRootLogin prohibit-password` or `no` in `/etc/ssh/sshd_config` and validate with `sshd -t`.',
+  },
+  SSHD_PASSWORD_AUTH: {
+    pillar: 'ssh_kernel',
+    severity: 'warn',
+    title: 'OpenSSH allows password authentication (`PasswordAuthentication yes`).',
+    remediation: 'Prefer SSH key-based authentication and set `PasswordAuthentication no` in `/etc/ssh/sshd_config`.',
+  },
+  SSHD_MAX_AUTH_TRIES: {
+    pillar: 'ssh_kernel',
+    severity: 'warn',
+    title: 'OpenSSH `MaxAuthTries` exceeds recommended hardening limit (> 6).',
+    remediation: 'Lower `MaxAuthTries` to 3-6 in `/etc/ssh/sshd_config` and reload `sshd`.',
+  },
+  SYSCTL_SYNCOOKIES: {
+    pillar: 'ssh_kernel',
+    severity: 'warn',
+    title: 'Kernel TCP SYN cookies (`net.ipv4.tcp_syncookies`) are not enabled.',
+    remediation: 'Enable `net.ipv4.tcp_syncookies = 1` in sysctl configuration.',
+  },
+  SYSCTL_RP_FILTER: {
+    pillar: 'ssh_kernel',
+    severity: 'warn',
+    title: 'Kernel reverse-path filtering (`net.ipv4.conf.all.rp_filter`) is disabled.',
+    remediation: 'Set `net.ipv4.conf.all.rp_filter = 1` in sysctl configuration.',
+  },
+  SYSCTL_SUID_DUMPABLE: {
+    pillar: 'ssh_kernel',
+    severity: 'warn',
+    title: 'Kernel SUID core dumps (`fs.suid_dumpable`) are not disabled.',
+    remediation: 'Set `fs.suid_dumpable = 0` in sysctl configuration.',
+  },
+  IPV6_GUARD_ABSENT: {
+    pillar: 'ssh_kernel',
+    severity: 'info',
+    title: 'IPv6 nftables guard table (`hestia_ipv6_guard`) was not detected.',
+    remediation: 'Review host IPv6 firewall policy or toolkit hardening rules if IPv6 is enabled.',
+  },
+  EXPOSED_INTERNAL_PORTS: {
+    pillar: 'firewall_ids',
+    severity: 'critical',
+    title: 'Sensitive internal database/cache port(s) are bound to wildcard addresses.',
+    remediation: 'Bind internal services (MariaDB, Redis, Memcached, Postgres) to `127.0.0.1` or block external access via firewall.',
+  },
+  FAIL2BAN_UNAVAILABLE: {
+    pillar: 'firewall_ids',
+    severity: 'warn',
+    title: 'Fail2Ban daemon is unavailable or did not respond.',
+    remediation: 'Verify `fail2ban` service status and jail configuration using `hestia_fail2ban_jails`.',
+  },
+  CROWDSEC_NO_BOUNCERS: {
+    pillar: 'firewall_ids',
+    severity: 'warn',
+    title: 'CrowdSec is installed but no valid firewall bouncer is registered.',
+    remediation: 'Check CrowdSec bouncer registration and service state via `hestia_crowdsec_status`.',
+  },
+  EXIM_PANICLOG_NONEMPTY: {
+    pillar: 'mail_health',
+    severity: 'critical',
+    title: 'Exim paniclog is non-empty.',
+    remediation: 'Inspect `/var/log/exim4/paniclog` via `hestia_mail_deliverability_audit` and resolve MTA configuration errors.',
+  },
+  EXIM_QUEUE_CRITICAL: {
+    pillar: 'mail_health',
+    severity: 'critical',
+    title: 'Exim mail queue depth is critically high (>= 100 messages).',
+    remediation: 'Inspect queued messages with `hestia_exim_queue_status` to check for spam or relay failures.',
+  },
+  EXIM_QUEUE_ELEVATED: {
+    pillar: 'mail_health',
+    severity: 'warn',
+    title: 'Exim mail queue depth is elevated (>= 20 messages).',
+    remediation: 'Monitor queue delivery via `hestia_exim_queue_status` and verify mail DNS/RBL posture.',
+  },
+  APT_SECURITY_UPDATES: {
+    pillar: 'patch_posture',
+    severity: 'warn',
+    title: 'Pending APT security upgrades are available on the host.',
+    remediation: 'Review pending security patches and apply OS updates during a maintenance window.',
+  },
+  APT_PENDING_UPDATES: {
+    pillar: 'patch_posture',
+    severity: 'info',
+    title: 'Multiple non-security APT package updates are pending (>= 20).',
+    remediation: 'Review pending package upgrades and schedule routine OS patching.',
+  },
+  HESTIA_VERSION_DRIFT: {
+    pillar: 'patch_posture',
+    severity: 'warn',
+    title: 'Detected HestiaCP version differs from configured expectedVersion.',
+    remediation: 'Verify the target HestiaCP release and align target `expectedVersion` configuration.',
+  },
+} as const satisfies Record<string, ScorecardFindingTemplate>;
+
+type ScorecardFindingId = keyof typeof SCORECARD_FINDINGS_CATALOG;
+
+interface ScorecardFinding {
+  readonly id: ScorecardFindingId;
+  readonly pillar: ScorecardPillarId;
+  readonly severity: ScorecardSeverity;
+  readonly title: string;
+  readonly remediation: string;
+  readonly count?: number;
+}
+
+interface ScorecardPillarResult {
+  readonly status: 'evaluated' | 'skipped_ssh_required';
+  readonly score: number | null;
+  readonly maxScore: number;
+  readonly details: Record<string, number | boolean | null>;
+}
+
+function parseSshdKv(lines: readonly string[], secrets: readonly string[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const rawLine of lines) {
+    const line = redactText(rawLine.trim(), secrets);
+    if (!line) continue;
+    const idx = line.search(/\s+/);
+    if (idx > 0) {
+      out[line.slice(0, idx).toLowerCase()] = line.slice(idx).trim();
+    }
+  }
+  return out;
+}
+
+function parseSysctlKv(lines: readonly string[], secrets: readonly string[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const rawLine of lines) {
+    const line = redactText(rawLine.trim(), secrets);
+    const eqIndex = line.indexOf('=');
+    if (eqIndex > 0) {
+      out[line.slice(0, eqIndex).trim()] = line.slice(eqIndex + 1).trim();
+    }
+  }
+  return out;
+}
+
+function parseSocketsList(
+  lines: readonly string[],
+  secrets: readonly string[],
+): Array<{ proto: string; localAddress: string; port: number }> {
+  const sockets: Array<{ proto: string; localAddress: string; port: number }> = [];
+  const seen = new Set<string>();
+  for (const rawLine of lines) {
+    const line = redactText(rawLine.trim(), secrets);
+    if (!line || /^Netid\b/i.test(line)) continue;
+    const cols = line.split(/\s+/);
+    if (cols.length < 5) continue;
+    const proto = (cols[0] ?? '').slice(0, 16);
+    const localAddrPort = cols[4] ?? '';
+    const lastColon = localAddrPort.lastIndexOf(':');
+    if (lastColon <= 0) continue;
+    const hostPart = localAddrPort.slice(0, lastColon).slice(0, 128);
+    const portPart = localAddrPort.slice(lastColon + 1);
+    if (!/^\d+$/.test(portPart)) continue;
+    const port = Number.parseInt(portPart, 10);
+    if (port < 0 || port > 65535) continue;
+    const key = `${proto}|${hostPart}|${port}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    sockets.push({ proto, localAddress: hostPart, port });
+  }
+  sockets.sort(
+    (a, b) =>
+      a.port - b.port ||
+      a.proto.localeCompare(b.proto) ||
+      a.localAddress.localeCompare(b.localAddress),
+  );
+  return sockets;
+}
+
+function parseKeyValueLines(lines: readonly string[], secrets: readonly string[]): Record<string, string> {
+  const result: Record<string, string> = {};
+  for (const rawLine of lines) {
+    const line = redactText(rawLine.trim(), secrets);
+    if (!line) continue;
+    const eqIndex = line.indexOf('=');
+    if (eqIndex <= 0) continue;
+    const key = line.slice(0, eqIndex).trim();
+    const value = line.slice(eqIndex + 1).trim();
+    if (key.length > 0) {
+      result[key] = value;
+    }
+  }
+  return result;
+}
+
+function parseServicesStatusMap(
+  rawLines: readonly string[],
+  secrets: readonly string[],
+): Record<string, 'running' | 'stopped' | 'unknown'> | null {
+  const joined = rawLines.join('\n').trim();
+  if (!joined) return null;
+  const parsed = safeJsonParse(joined);
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return null;
+  }
+  const clean = redactJsonValue(parsed, secrets) as Record<string, unknown>;
+  const out: Record<string, 'running' | 'stopped' | 'unknown'> = {};
+  for (const svcName of Object.keys(clean).sort()) {
+    if (FORBIDDEN_JSON_KEYS.has(svcName) || svcName.length === 0) continue;
+    const entry = clean[svcName];
+    const state =
+      entry !== null && typeof entry === 'object'
+        ? String((entry as Record<string, unknown>)['STATE'] ?? '').toLowerCase()
+        : '';
+    out[svcName.slice(0, 64)] =
+      state === 'running' ? 'running' : state === 'stopped' ? 'stopped' : 'unknown';
+  }
+  return out;
+}
+
+function parseCrowdsecBouncersList(
+  rawLines: readonly string[],
+  secrets: readonly string[],
+): Array<{ name: string; type: string; valid: boolean }> {
+  const joined = rawLines.join('\n').trim();
+  if (!joined || joined.includes('CROWDSEC_NOT_INSTALLED')) {
+    return [];
+  }
+  const parsed = safeJsonParse(joined);
+  if (!Array.isArray(parsed)) {
+    return [];
+  }
+  const out: Array<{ name: string; type: string; valid: boolean }> = [];
+  for (const item of parsed) {
+    if (item === null || typeof item !== 'object') continue;
+    const rec = redactJsonValue(item, secrets) as Record<string, unknown>;
+    const name = String(rec['name'] ?? 'bouncer').slice(0, 128);
+    const type = String(rec['type'] ?? 'unknown').slice(0, 64);
+    const valid = Boolean(rec['valid']);
+    out.push({ name, type, valid });
+  }
+  out.sort((a, b) => a.name.localeCompare(b.name));
+  return out;
+}
+
+function parseSnapshotDomainsSection(
+  rawLines: readonly string[],
+  secrets: readonly string[],
+): Array<{
+  user: string;
+  domain: string;
+  ssl: boolean;
+  sslForce: boolean;
+  backend: string;
+  suspended: boolean;
+}> {
+  const domains: Array<{
+    user: string;
+    domain: string;
+    ssl: boolean;
+    sslForce: boolean;
+    backend: string;
+    suspended: boolean;
+  }> = [];
+  let currentUser: string | undefined;
+  let buffer: string[] = [];
+
+  const flushUser = () => {
+    if (!currentUser || buffer.length === 0) {
+      buffer = [];
+      return;
+    }
+    const parsed = safeJsonParse(buffer.join('\n'));
+    buffer = [];
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return;
+    }
+    const clean = redactJsonValue(parsed, secrets) as Record<string, unknown>;
+    for (const [domainName, rawEntry] of Object.entries(clean)) {
+      if (FORBIDDEN_JSON_KEYS.has(domainName) || domainName.length === 0) continue;
+      const entry =
+        rawEntry !== null && typeof rawEntry === 'object'
+          ? (rawEntry as Record<string, unknown>)
+          : {};
+      domains.push({
+        user: currentUser.slice(0, 64),
+        domain: domainName.slice(0, 255),
+        ssl: String(entry['SSL'] ?? '').toLowerCase() === 'yes',
+        sslForce: String(entry['SSL_FORCE'] ?? '').toLowerCase() === 'yes',
+        backend: String(entry['BACKEND'] ?? entry['TPL'] ?? '').slice(0, 128),
+        suspended: String(entry['SUSPENDED'] ?? '').toLowerCase() === 'yes',
+      });
+    }
+  };
+
+  for (const rawLine of rawLines) {
+    const trimmed = rawLine.trim();
+    if (trimmed.startsWith('__USER__=')) {
+      flushUser();
+      currentUser = redactText(trimmed.slice('__USER__='.length).trim(), secrets);
+      continue;
+    }
+    if (currentUser) {
+      buffer.push(rawLine);
+    }
+  }
+  flushUser();
+  domains.sort((a, b) => a.user.localeCompare(b.user) || a.domain.localeCompare(b.domain));
+  return domains;
+}
+
+function fitSnapshotToByteLimit(snapshot: OpsSnapshot): OpsSnapshot {
+  let current: OpsSnapshot = snapshot;
+  if (Buffer.byteLength(JSON.stringify(current), 'utf8') <= OPS_SNAPSHOT_MAX_BYTES) {
+    return current;
+  }
+
+  let domains = [...current.domains];
+  let sockets = [...current.listeningSockets];
+  while (
+    Buffer.byteLength(
+      JSON.stringify({ ...current, domains, listeningSockets: sockets, truncated: true }),
+      'utf8',
+    ) > OPS_SNAPSHOT_MAX_BYTES &&
+    (domains.length > 0 || sockets.length > 0)
+  ) {
+    if (domains.length > 0) {
+      domains = domains.slice(0, Math.floor(domains.length / 2));
+    } else if (sockets.length > 0) {
+      sockets = sockets.slice(0, Math.floor(sockets.length / 2));
+    }
+  }
+  current = {
+    ...current,
+    domains,
+    listeningSockets: sockets,
+    truncated: true,
+  };
+  return current;
+}
+
+interface OpsDiffChange {
+  readonly category:
+    | 'version'
+    | 'service'
+    | 'socket'
+    | 'sshd'
+    | 'sysctl'
+    | 'fail2ban'
+    | 'crowdsec'
+    | 'domain'
+    | 'apt'
+    | 'reboot';
+  readonly key: string;
+  readonly severity: 'critical' | 'warn' | 'info';
+  readonly regression: boolean;
+  readonly before: unknown;
+  readonly after: unknown;
+  readonly message: string;
+}
+
+function computeOpsDiff(before: OpsSnapshot, after: OpsSnapshot): {
+  readonly summary: {
+    readonly totalChanges: number;
+    readonly criticalCount: number;
+    readonly warnCount: number;
+    readonly infoCount: number;
+    readonly regressionsCount: number;
+  };
+  readonly regressions: readonly OpsDiffChange[];
+  readonly changes: readonly OpsDiffChange[];
+} {
+  const changes: OpsDiffChange[] = [];
+
+  if (before.hestiaVersion !== after.hestiaVersion) {
+    changes.push({
+      category: 'version',
+      key: 'hestiaVersion',
+      severity: 'info',
+      regression: false,
+      before: before.hestiaVersion,
+      after: after.hestiaVersion,
+      message: `HestiaCP version changed from ${String(before.hestiaVersion)} to ${String(after.hestiaVersion)}.`,
+    });
+  }
+
+  const allServices = new Set([
+    ...Object.keys(before.services),
+    ...Object.keys(after.services),
+  ]);
+  for (const svc of [...allServices].sort()) {
+    const bState = before.services[svc];
+    const aState = after.services[svc];
+    if (bState === aState) continue;
+    if (bState === 'running' && (aState === 'stopped' || aState === 'unknown')) {
+      changes.push({
+        category: 'service',
+        key: svc,
+        severity: 'critical',
+        regression: true,
+        before: bState,
+        after: aState,
+        message: `Service "${svc}" transitioned from running to ${aState}.`,
+      });
+    } else if (bState === 'running' && aState === undefined) {
+      changes.push({
+        category: 'service',
+        key: svc,
+        severity: 'warn',
+        regression: true,
+        before: bState,
+        after: null,
+        message: `Running service "${svc}" is no longer present.`,
+      });
+    } else {
+      changes.push({
+        category: 'service',
+        key: svc,
+        severity: 'info',
+        regression: false,
+        before: bState ?? null,
+        after: aState ?? null,
+        message: `Service "${svc}" state changed from ${String(bState ?? 'absent')} to ${String(aState ?? 'absent')}.`,
+      });
+    }
+  }
+
+  const socketKey = (s: { proto: string; localAddress: string; port: number }) =>
+    `${s.proto}|${s.localAddress}|${s.port}`;
+  const beforeSockets = new Map(before.listeningSockets.map((s) => [socketKey(s), s]));
+  const afterSockets = new Map(after.listeningSockets.map((s) => [socketKey(s), s]));
+  for (const [key, s] of [...afterSockets.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+    if (beforeSockets.has(key)) continue;
+    const isWildcard =
+      s.localAddress === '0.0.0.0' ||
+      s.localAddress === '[::]' ||
+      s.localAddress === '::' ||
+      s.localAddress === '*';
+    const isSensitive = isWildcard && INTERNAL_SENSITIVE_PORTS.has(s.port);
+    changes.push({
+      category: 'socket',
+      key,
+      severity: isSensitive ? 'critical' : 'warn',
+      regression: true,
+      before: null,
+      after: key,
+      message: isSensitive
+        ? `New wildcard listener on sensitive internal port ${s.port} (${s.proto} ${s.localAddress}).`
+        : `New listening socket opened (${s.proto} ${s.localAddress}:${s.port}).`,
+    });
+  }
+  for (const [key] of [...beforeSockets.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+    if (!afterSockets.has(key)) {
+      changes.push({
+        category: 'socket',
+        key,
+        severity: 'info',
+        regression: false,
+        before: key,
+        after: null,
+        message: `Listening socket closed (${key}).`,
+      });
+    }
+  }
+
+  const allSshdKeys = new Set([...Object.keys(before.sshd), ...Object.keys(after.sshd)]);
+  for (const key of [...allSshdKeys].sort()) {
+    const bVal = before.sshd[key];
+    const aVal = after.sshd[key];
+    if (bVal === aVal) continue;
+    const isCriticalRegression =
+      (key === 'permitrootlogin' && aVal?.toLowerCase() === 'yes' && bVal?.toLowerCase() !== 'yes') ||
+      (key === 'passwordauthentication' &&
+        aVal?.toLowerCase() === 'yes' &&
+        bVal?.toLowerCase() !== 'yes');
+    changes.push({
+      category: 'sshd',
+      key,
+      severity: isCriticalRegression ? 'critical' : 'warn',
+      regression: isCriticalRegression || aVal === undefined,
+      before: bVal ?? null,
+      after: aVal ?? null,
+      message: `SSHD "${key}" changed from ${String(bVal ?? 'unset')} to ${String(aVal ?? 'unset')}.`,
+    });
+  }
+
+  const allSysctlKeys = new Set([...Object.keys(before.sysctl), ...Object.keys(after.sysctl)]);
+  for (const key of [...allSysctlKeys].sort()) {
+    const bVal = before.sysctl[key];
+    const aVal = after.sysctl[key];
+    if (bVal === aVal) continue;
+    const weakened =
+      (key === 'net.ipv4.tcp_syncookies' && bVal === '1' && aVal !== '1') ||
+      (key === 'net.ipv4.conf.all.rp_filter' && bVal === '1' && aVal === '0') ||
+      (key === 'fs.suid_dumpable' && bVal === '0' && aVal !== '0');
+    changes.push({
+      category: 'sysctl',
+      key,
+      severity: weakened ? 'critical' : 'warn',
+      regression: weakened,
+      before: bVal ?? null,
+      after: aVal ?? null,
+      message: `Sysctl "${key}" changed from ${String(bVal ?? 'unset')} to ${String(aVal ?? 'unset')}.`,
+    });
+  }
+
+  const allJails = new Set([
+    ...Object.keys(before.fail2banJails),
+    ...Object.keys(after.fail2banJails),
+  ]);
+  for (const jail of [...allJails].sort()) {
+    const bCnt = before.fail2banJails[jail];
+    const aCnt = after.fail2banJails[jail];
+    if (bCnt === aCnt) continue;
+    const removed = bCnt !== undefined && aCnt === undefined;
+    changes.push({
+      category: 'fail2ban',
+      key: jail,
+      severity: removed ? 'warn' : 'info',
+      regression: removed,
+      before: bCnt ?? null,
+      after: aCnt ?? null,
+      message: removed
+        ? `Fail2Ban jail "${jail}" is no longer active.`
+        : `Fail2Ban jail "${jail}" ban count changed from ${String(bCnt ?? 'none')} to ${String(aCnt ?? 'none')}.`,
+    });
+  }
+
+  const beforeBouncers = new Map(before.crowdsecBouncers.map((b) => [b.name, b]));
+  const afterBouncers = new Map(after.crowdsecBouncers.map((b) => [b.name, b]));
+  for (const name of [...new Set([...beforeBouncers.keys(), ...afterBouncers.keys()])].sort()) {
+    const bObj = beforeBouncers.get(name);
+    const aObj = afterBouncers.get(name);
+    if (bObj?.valid === aObj?.valid && bObj?.type === aObj?.type) continue;
+    const lostValidity = Boolean(bObj?.valid && (!aObj || !aObj.valid));
+    changes.push({
+      category: 'crowdsec',
+      key: name,
+      severity: lostValidity ? 'critical' : 'info',
+      regression: lostValidity,
+      before: bObj ?? null,
+      after: aObj ?? null,
+      message: lostValidity
+        ? `CrowdSec bouncer "${name}" is no longer valid/present.`
+        : `CrowdSec bouncer "${name}" status updated.`,
+    });
+  }
+
+  const domainKey = (d: { user: string; domain: string }) => `${d.user}/${d.domain}`;
+  const beforeDomains = new Map(before.domains.map((d) => [domainKey(d), d]));
+  const afterDomains = new Map(after.domains.map((d) => [domainKey(d), d]));
+  for (const key of [...new Set([...beforeDomains.keys(), ...afterDomains.keys()])].sort()) {
+    const bDom = beforeDomains.get(key);
+    const aDom = afterDomains.get(key);
+    if (!bDom && aDom) {
+      changes.push({
+        category: 'domain',
+        key,
+        severity: 'info',
+        regression: false,
+        before: null,
+        after: aDom,
+        message: `Web domain "${key}" was added.`,
+      });
+      continue;
+    }
+    if (bDom && !aDom) {
+      changes.push({
+        category: 'domain',
+        key,
+        severity: 'warn',
+        regression: true,
+        before: bDom,
+        after: null,
+        message: `Web domain "${key}" was removed.`,
+      });
+      continue;
+    }
+    if (bDom && aDom) {
+      if (bDom.ssl && !aDom.ssl) {
+        changes.push({
+          category: 'domain',
+          key: `${key}:ssl`,
+          severity: 'critical',
+          regression: true,
+          before: bDom.ssl,
+          after: aDom.ssl,
+          message: `SSL was disabled on web domain "${key}".`,
+        });
+      } else if (bDom.sslForce && !aDom.sslForce) {
+        changes.push({
+          category: 'domain',
+          key: `${key}:sslForce`,
+          severity: 'warn',
+          regression: true,
+          before: bDom.sslForce,
+          after: aDom.sslForce,
+          message: `Force-HTTPS was disabled on web domain "${key}".`,
+        });
+      }
+      if (!bDom.suspended && aDom.suspended) {
+        changes.push({
+          category: 'domain',
+          key: `${key}:suspended`,
+          severity: 'warn',
+          regression: true,
+          before: bDom.suspended,
+          after: aDom.suspended,
+          message: `Web domain "${key}" became suspended.`,
+        });
+      }
+      if (bDom.backend !== aDom.backend) {
+        changes.push({
+          category: 'domain',
+          key: `${key}:backend`,
+          severity: 'info',
+          regression: false,
+          before: bDom.backend,
+          after: aDom.backend,
+          message: `Web domain "${key}" backend changed from "${bDom.backend}" to "${aDom.backend}".`,
+        });
+      }
+    }
+  }
+
+  if (
+    before.apt.securityUpgrades !== after.apt.securityUpgrades &&
+    after.apt.securityUpgrades !== null &&
+    (before.apt.securityUpgrades === null || after.apt.securityUpgrades > before.apt.securityUpgrades)
+  ) {
+    changes.push({
+      category: 'apt',
+      key: 'securityUpgrades',
+      severity: 'warn',
+      regression: true,
+      before: before.apt.securityUpgrades,
+      after: after.apt.securityUpgrades,
+      message: `Pending APT security upgrades increased from ${String(before.apt.securityUpgrades)} to ${String(after.apt.securityUpgrades)}.`,
+    });
+  } else if (before.apt.pendingUpgrades !== after.apt.pendingUpgrades) {
+    changes.push({
+      category: 'apt',
+      key: 'pendingUpgrades',
+      severity: 'info',
+      regression: false,
+      before: before.apt.pendingUpgrades,
+      after: after.apt.pendingUpgrades,
+      message: `Pending APT upgrades changed from ${String(before.apt.pendingUpgrades)} to ${String(after.apt.pendingUpgrades)}.`,
+    });
+  }
+
+  if (before.rebootRequired !== after.rebootRequired) {
+    const becameRequired = after.rebootRequired === true;
+    changes.push({
+      category: 'reboot',
+      key: 'rebootRequired',
+      severity: becameRequired ? 'warn' : 'info',
+      regression: becameRequired,
+      before: before.rebootRequired,
+      after: after.rebootRequired,
+      message: becameRequired
+        ? 'Host now reports a pending reboot is required.'
+        : `Host reboot-required state changed from ${String(before.rebootRequired)} to ${String(after.rebootRequired)}.`,
+    });
+  }
+
+  const regressions = changes.filter((c) => c.regression);
+  const criticalCount = changes.filter((c) => c.severity === 'critical').length;
+  const warnCount = changes.filter((c) => c.severity === 'warn').length;
+  const infoCount = changes.filter((c) => c.severity === 'info').length;
+
+  return {
+    summary: {
+      totalChanges: changes.length,
+      criticalCount,
+      warnCount,
+      infoCount,
+      regressionsCount: regressions.length,
+    },
+    regressions,
+    changes,
+  };
+}
+
 /**
  * Registers deep SRE, threat-hunting, mail deliverability, vhost HTTP probing,
- * database health, fleet matrix, and audit log inspection tools.
+ * database health, fleet matrix, scorecard, ops snapshot/diff, and audit log inspection tools.
  */
 export function registerServerOpsTools(
   server: McpServer,
@@ -852,7 +1718,7 @@ export function registerServerOpsTools(
       }),
       annotations: SERVEROPS_READ_ANNOTATIONS,
     },
-    async ({ domain, checkRbl, ip, targetId }) => {
+    async ({ domain, checkRbl, ip, targetId }, ctx) => {
       let validatedDomain: string | undefined;
       if (domain !== undefined) {
         const domainCheck = validateArgValue('domain', domain);
@@ -888,6 +1754,13 @@ export function registerServerOpsTools(
       }
 
       try {
+        await reportToolProgress(
+          ctx,
+          0,
+          2,
+          'Checking host mail queue, paniclog, and ClamAV freshness',
+          secrets,
+        );
         const hostCheck = await transport.runStaticHealthCheck({
           targetId: target.id,
           checkId: 'mail_deliverability_host',
@@ -920,6 +1793,15 @@ export function registerServerOpsTools(
           hostIps[0];
 
         const targetIpv4 = effectiveCheckRbl ? (ip ?? detectedHostIpv4) : undefined;
+        await reportToolProgress(
+          ctx,
+          1,
+          2,
+          validatedDomain || targetIpv4
+            ? 'Checking mail DNS records and RBL status'
+            : 'Completed mail deliverability check',
+          secrets,
+        );
 
         let dnsSummary: {
           readonly domain: string;
@@ -1038,6 +1920,8 @@ export function registerServerOpsTools(
           lines.push(wrapUntrustedOutput('mail_dns_deliverability', dnsRawOutput));
         }
 
+        await reportToolProgress(ctx, 2, 2, 'Completed mail deliverability audit', secrets);
+
         return {
           content: [{ type: 'text', text: lines.join('\n\n') }],
           structuredContent: {
@@ -1095,7 +1979,7 @@ export function registerServerOpsTools(
       }),
       annotations: SERVEROPS_READ_ANNOTATIONS,
     },
-    async ({ domain, user, maxDomains, targetId }) => {
+    async ({ domain, user, maxDomains, targetId }, ctx) => {
       let validatedDomain: string | undefined;
       if (domain !== undefined) {
         const domainCheck = validateArgValue('domain', domain);
@@ -1128,7 +2012,10 @@ export function registerServerOpsTools(
       }
 
       const { target, transport, detectedVersion, versionDriftWarning, secrets } = resolved;
-      if (transport.kind !== 'ssh' || !transport.probeVhostHttp) {
+      if (
+        transport.kind !== 'ssh' ||
+        (!transport.probeVhostHttpBatch && !transport.probeVhostHttp)
+      ) {
         return sshRequiredResult(
           target.id,
           'Loopback vhost HTTP probing requires an SSH target transport.',
@@ -1209,64 +2096,165 @@ export function registerServerOpsTools(
         domainsToProbe = collected.slice(0, effectiveMaxDomains);
       }
 
-      const results = await runWithConcurrency(
-        domainsToProbe,
-        VHOST_PROBE_CONCURRENCY,
-        async (targetDomain) => {
+      interface VhostProbeEntry {
+        readonly domain: string;
+        readonly healthy: boolean;
+        readonly httpCode: number;
+        readonly latencyMs: number | null;
+        readonly hasFatalError: boolean;
+        readonly hasDbConnectionError: boolean;
+        readonly cmsErrorMarkers: readonly string[];
+        readonly error?: string;
+      }
+
+      const toProbeEntry = (
+        targetDomain: string,
+        rawOk: boolean,
+        parsed: Record<string, unknown> | undefined,
+        stderrNote: string,
+      ): VhostProbeEntry => {
+        const httpCode = typeof parsed?.['httpCode'] === 'number' ? parsed['httpCode'] : 0;
+        const latencyMs =
+          typeof parsed?.['latencyMs'] === 'number' ? parsed['latencyMs'] : null;
+        const hasFatalError = parsed?.['hasFatalError'] === true;
+        const hasDbConnectionError = parsed?.['hasDbConnectionError'] === true;
+        const missingMarker = parsed?.['missingMarker'] === true;
+        const cmsErrorMarkers = Array.isArray(parsed?.['cmsErrorMarkers'])
+          ? parsed['cmsErrorMarkers'].map((m) => String(m))
+          : [];
+
+        const healthy =
+          rawOk &&
+          !missingMarker &&
+          httpCode >= 200 &&
+          httpCode < 400 &&
+          !hasFatalError &&
+          !hasDbConnectionError;
+
+        return {
+          domain: targetDomain,
+          healthy,
+          httpCode,
+          latencyMs,
+          hasFatalError,
+          hasDbConnectionError,
+          cmsErrorMarkers,
+          ...((!rawOk || missingMarker) && stderrNote.length > 0 ? { error: stderrNote } : {}),
+        };
+      };
+
+      let results: VhostProbeEntry[];
+      if (transport.probeVhostHttpBatch) {
+        const chunks: string[][] = [];
+        for (let i = 0; i < domainsToProbe.length; i += VHOST_BATCH_SIZE) {
+          chunks.push(domainsToProbe.slice(i, i + VHOST_BATCH_SIZE));
+        }
+        results = [];
+        if (chunks.length > 0) {
+          await reportToolProgress(
+            ctx,
+            0,
+            chunks.length,
+            `Probing ${domainsToProbe.length} vhost(s) across ${chunks.length} batch(es)`,
+            secrets,
+          );
+        }
+        for (let chunkIdx = 0; chunkIdx < chunks.length; chunkIdx += 1) {
+          const chunk = chunks[chunkIdx]!;
           try {
-            const probeRes = await transport.probeVhostHttp!({
+            const batchRes = await transport.probeVhostHttpBatch({
               targetId: target.id,
-              domain: targetDomain,
+              domains: chunk,
               timeoutMs: target.policy.timeoutMs,
-              maxOutputBytes: 8192,
+              maxOutputBytes: Math.max(target.policy.maxOutputBytes, chunk.length * 70_000),
             });
-            const parsed =
-              probeRes.parsedJson !== null && typeof probeRes.parsedJson === 'object'
-                ? (probeRes.parsedJson as Record<string, unknown>)
-                : (safeJsonParse(probeRes.stdout) as Record<string, unknown> | undefined);
-
-            const httpCode =
-              typeof parsed?.['httpCode'] === 'number' ? parsed['httpCode'] : 0;
-            const latencyMs =
-              typeof parsed?.['latencyMs'] === 'number' ? parsed['latencyMs'] : null;
-            const hasFatalError = parsed?.['hasFatalError'] === true;
-            const hasDbConnectionError = parsed?.['hasDbConnectionError'] === true;
-            const cmsErrorMarkers = Array.isArray(parsed?.['cmsErrorMarkers'])
-              ? parsed['cmsErrorMarkers'].map((m) => String(m))
+            const batchParsed =
+              batchRes.parsedJson !== null && typeof batchRes.parsedJson === 'object'
+                ? (batchRes.parsedJson as Record<string, unknown>)
+                : (safeJsonParse(batchRes.stdout) as Record<string, unknown> | undefined);
+            const rawList = Array.isArray(batchParsed?.['results'])
+              ? (batchParsed['results'] as Array<Record<string, unknown>>)
               : [];
-
-            const healthy =
-              probeRes.ok &&
-              httpCode >= 200 &&
-              httpCode < 400 &&
-              !hasFatalError &&
-              !hasDbConnectionError;
-
-            const stderrNote = redactText(probeRes.stderr, secrets).trim();
-            return {
-              domain: targetDomain,
-              healthy,
-              httpCode,
-              latencyMs,
-              hasFatalError,
-              hasDbConnectionError,
-              cmsErrorMarkers,
-              ...(!probeRes.ok && stderrNote.length > 0 ? { error: stderrNote } : {}),
-            };
+            const stderrNote = redactText(batchRes.stderr, secrets).trim();
+            for (const targetDomain of chunk) {
+              const matched = rawList.find((item) => item?.['domain'] === targetDomain);
+              results.push(toProbeEntry(targetDomain, batchRes.ok, matched, stderrNote));
+            }
           } catch (error) {
-            return {
-              domain: targetDomain,
-              healthy: false,
-              httpCode: 0,
-              latencyMs: null,
-              hasFatalError: false,
-              hasDbConnectionError: false,
-              cmsErrorMarkers: [] as string[],
-              error: redactError(error, secrets),
-            };
+            const errMsg = redactError(error, secrets);
+            for (const targetDomain of chunk) {
+              results.push({
+                domain: targetDomain,
+                healthy: false,
+                httpCode: 0,
+                latencyMs: null,
+                hasFatalError: false,
+                hasDbConnectionError: false,
+                cmsErrorMarkers: [],
+                error: errMsg,
+              });
+            }
           }
-        },
-      );
+          await reportToolProgress(
+            ctx,
+            chunkIdx + 1,
+            chunks.length,
+            `Completed vhost probe batch ${chunkIdx + 1}/${chunks.length}`,
+            secrets,
+          );
+        }
+      } else {
+        let probedDone = 0;
+        if (domainsToProbe.length > 0) {
+          await reportToolProgress(
+            ctx,
+            0,
+            domainsToProbe.length,
+            `Probing ${domainsToProbe.length} vhost(s)`,
+            secrets,
+          );
+        }
+        results = await runWithConcurrency(
+          domainsToProbe,
+          VHOST_PROBE_CONCURRENCY,
+          async (targetDomain): Promise<VhostProbeEntry> => {
+            try {
+              const probeRes = await transport.probeVhostHttp!({
+                targetId: target.id,
+                domain: targetDomain,
+                timeoutMs: target.policy.timeoutMs,
+                maxOutputBytes: 8192,
+              });
+              const parsed =
+                probeRes.parsedJson !== null && typeof probeRes.parsedJson === 'object'
+                  ? (probeRes.parsedJson as Record<string, unknown>)
+                  : (safeJsonParse(probeRes.stdout) as Record<string, unknown> | undefined);
+              const stderrNote = redactText(probeRes.stderr, secrets).trim();
+              return toProbeEntry(targetDomain, probeRes.ok, parsed, stderrNote);
+            } catch (error) {
+              return {
+                domain: targetDomain,
+                healthy: false,
+                httpCode: 0,
+                latencyMs: null,
+                hasFatalError: false,
+                hasDbConnectionError: false,
+                cmsErrorMarkers: [],
+                error: redactError(error, secrets),
+              };
+            } finally {
+              probedDone += 1;
+              await reportToolProgress(
+                ctx,
+                probedDone,
+                domainsToProbe.length,
+                `Probed ${probedDone}/${domainsToProbe.length} vhost(s)`,
+                secrets,
+              );
+            }
+          },
+        );
+      }
 
       const probedCount = results.length;
       const healthyCount = results.filter((r) => r.healthy).length;
@@ -1397,7 +2385,7 @@ export function registerServerOpsTools(
       }),
       annotations: SERVEROPS_READ_ANNOTATIONS,
     },
-    async ({ targetIds }) => {
+    async ({ targetIds }, ctx) => {
       const requestedRaw = targetIds ?? registry.listTargetIds();
       const dedupedIds: string[] = [];
       const seen = new Set<string>();
@@ -1408,6 +2396,17 @@ export function registerServerOpsTools(
           dedupedIds.push(trimmed);
         }
         if (dedupedIds.length >= 20) break;
+      }
+
+      const totalTargetsCount = dedupedIds.length;
+      let completedTargetsCount = 0;
+      if (totalTargetsCount > 0) {
+        await reportToolProgress(
+          ctx,
+          0,
+          totalTargetsCount,
+          `Probing ${totalTargetsCount} fleet target(s)`,
+        );
       }
 
       const targets = await runWithConcurrency(
@@ -1443,97 +2442,142 @@ export function registerServerOpsTools(
             resolvedSecrets = secrets;
             const errors: string[] = [];
 
+            let effectiveVersion = detectedVersion;
             let servicesTotal: number | null = null;
             let servicesRunning: number | null = null;
             const stoppedServices: string[] = [];
             let servicesOk = false;
-
-            try {
-              const svcRes = await executeCatalogRead({
-                transport,
-                target,
-                commandName: 'v-list-sys-services',
-                args: ['json'],
-              });
-              const svcMap = svcRes.ok ? extractParsedRecord(svcRes, secrets) : undefined;
-              if (svcRes.ok && svcMap) {
-                servicesOk = true;
-                const entries = Object.entries(svcMap);
-                servicesTotal = entries.length;
-                let running = 0;
-                for (const [svcName, svcData] of entries) {
-                  const state =
-                    svcData !== null && typeof svcData === 'object'
-                      ? String((svcData as Record<string, unknown>)['STATE'] ?? '').toLowerCase()
-                      : '';
-                  if (state === 'running') {
-                    running += 1;
-                  } else {
-                    stoppedServices.push(svcName);
-                  }
-                }
-                servicesRunning = running;
-              } else {
-                errors.push(
-                  redactText(
-                    svcRes.stderr.trim() || `v-list-sys-services exited ${svcRes.exitCode}`,
-                    secrets,
-                  ),
-                );
-              }
-            } catch (error) {
-              errors.push(redactError(error, secrets));
-            }
-
             let activeBansCount: number | null = null;
             let bansOk = false;
-            try {
-              const bansRes = await executeCatalogRead({
-                transport,
-                target,
-                commandName: 'v-list-firewall-ban',
-                args: ['json'],
-              });
-              if (bansRes.ok) {
-                const rawParsed =
-                  bansRes.parsedJson !== undefined
-                    ? bansRes.parsedJson
-                    : safeJsonParse(bansRes.stdout);
-                if (Array.isArray(rawParsed)) {
-                  activeBansCount = rawParsed.length;
-                  bansOk = true;
-                } else if (rawParsed !== null && typeof rawParsed === 'object') {
-                  activeBansCount = Object.keys(rawParsed as Record<string, unknown>).filter(
-                    (k) => k.trim().length > 0 && !FORBIDDEN_JSON_KEYS.has(k),
-                  ).length;
-                  bansOk = true;
-                } else if (bansRes.stdout.trim().length === 0) {
-                  activeBansCount = 0;
+
+            const processServicesMap = (svcMap: Record<string, unknown>) => {
+              servicesOk = true;
+              const entries = Object.entries(svcMap);
+              servicesTotal = entries.length;
+              let running = 0;
+              for (const [svcName, svcData] of entries) {
+                const state =
+                  svcData !== null && typeof svcData === 'object'
+                    ? String((svcData as Record<string, unknown>)['STATE'] ?? '').toLowerCase()
+                    : '';
+                if (state === 'running') {
+                  running += 1;
+                } else {
+                  stoppedServices.push(svcName);
+                }
+              }
+              servicesRunning = running;
+            };
+
+            if (transport.kind === 'ssh' && transport.probeFleetHostSummary) {
+              try {
+                const batchRes = await transport.probeFleetHostSummary({
+                  targetId: target.id,
+                  timeoutMs: target.policy.timeoutMs,
+                  maxOutputBytes: target.policy.maxOutputBytes,
+                });
+                const summary =
+                  batchRes.parsedJson !== null && typeof batchRes.parsedJson === 'object'
+                    ? (batchRes.parsedJson as Record<string, unknown>)
+                    : (safeJsonParse(batchRes.stdout) as Record<string, unknown> | undefined);
+                if (typeof summary?.['detectedVersion'] === 'string' && !effectiveVersion) {
+                  effectiveVersion = summary['detectedVersion'];
+                }
+                const svcObj = summary?.['services'];
+                if (
+                  summary?.['servicesOk'] === true &&
+                  svcObj !== null &&
+                  typeof svcObj === 'object' &&
+                  !Array.isArray(svcObj)
+                ) {
+                  const cleanSvc = redactJsonValue(svcObj, secrets) as Record<string, unknown>;
+                  processServicesMap(cleanSvc);
+                } else if (!batchRes.ok) {
+                  errors.push(
+                    redactText(
+                      batchRes.stderr.trim() || `fleet summary exited ${batchRes.exitCode}`,
+                      secrets,
+                    ),
+                  );
+                }
+                if (summary?.['bansOk'] === true && typeof summary?.['activeBansCount'] === 'number') {
+                  activeBansCount = summary['activeBansCount'];
                   bansOk = true;
                 }
-              } else {
-                errors.push(
-                  redactText(
-                    bansRes.stderr.trim() || `v-list-firewall-ban exited ${bansRes.exitCode}`,
-                    secrets,
-                  ),
-                );
+              } catch (error) {
+                errors.push(redactError(error, secrets));
               }
-            } catch (error) {
-              errors.push(redactError(error, secrets));
+            } else {
+              try {
+                const svcRes = await executeCatalogRead({
+                  transport,
+                  target,
+                  commandName: 'v-list-sys-services',
+                  args: ['json'],
+                });
+                const svcMap = svcRes.ok ? extractParsedRecord(svcRes, secrets) : undefined;
+                if (svcRes.ok && svcMap) {
+                  processServicesMap(svcMap);
+                } else {
+                  errors.push(
+                    redactText(
+                      svcRes.stderr.trim() || `v-list-sys-services exited ${svcRes.exitCode}`,
+                      secrets,
+                    ),
+                  );
+                }
+              } catch (error) {
+                errors.push(redactError(error, secrets));
+              }
+
+              try {
+                const bansRes = await executeCatalogRead({
+                  transport,
+                  target,
+                  commandName: 'v-list-firewall-ban',
+                  args: ['json'],
+                });
+                if (bansRes.ok) {
+                  const rawParsed =
+                    bansRes.parsedJson !== undefined
+                      ? bansRes.parsedJson
+                      : safeJsonParse(bansRes.stdout);
+                  if (Array.isArray(rawParsed)) {
+                    activeBansCount = rawParsed.length;
+                    bansOk = true;
+                  } else if (rawParsed !== null && typeof rawParsed === 'object') {
+                    activeBansCount = Object.keys(rawParsed as Record<string, unknown>).filter(
+                      (k) => k.trim().length > 0 && !FORBIDDEN_JSON_KEYS.has(k),
+                    ).length;
+                    bansOk = true;
+                  } else if (bansRes.stdout.trim().length === 0) {
+                    activeBansCount = 0;
+                    bansOk = true;
+                  }
+                } else {
+                  errors.push(
+                    redactText(
+                      bansRes.stderr.trim() || `v-list-firewall-ban exited ${bansRes.exitCode}`,
+                      secrets,
+                    ),
+                  );
+                }
+              } catch (error) {
+                errors.push(redactError(error, secrets));
+              }
             }
 
-            const reachable = servicesOk || bansOk || detectedVersion !== null;
+            const reachable = servicesOk || bansOk || effectiveVersion !== null;
             const versionDrift = Boolean(
               versionDriftWarning ||
-                (detectedVersion !== null && detectedVersion !== target.expectedVersion),
+                (effectiveVersion !== null && effectiveVersion !== target.expectedVersion),
             );
 
             return {
               targetId: target.id,
               reachable,
               transport: transport.kind,
-              detectedVersion,
+              detectedVersion: effectiveVersion,
               expectedVersion: target.expectedVersion,
               versionDrift,
               ...(versionDriftWarning ? { versionDriftWarning } : {}),
@@ -1557,9 +2601,22 @@ export function registerServerOpsTools(
               activeBansCount: null,
               error: redactError(error, resolvedSecrets),
             };
+          } finally {
+            completedTargetsCount += 1;
+            await reportToolProgress(
+              ctx,
+              completedTargetsCount,
+              totalTargetsCount,
+              `Probed ${completedTargetsCount}/${totalTargetsCount} fleet target(s)`,
+              resolvedSecrets,
+            );
           }
         },
       );
+
+      if (totalTargetsCount === 0) {
+        await reportToolProgress(ctx, 1, 1, 'Completed fleet health matrix (0 targets)');
+      }
 
       const totalTargets = targets.length;
       const reachableCount = targets.filter((t) => t.reachable).length;
@@ -1648,6 +2705,769 @@ export function registerServerOpsTools(
           ...(targetId ? { targetId: targetId.trim() } : {}),
           ...(decision ? { decision } : {}),
           events: filtered,
+        },
+      };
+    },
+  );
+
+  async function captureOpsSnapshot(
+    targetId: string | undefined,
+    toolName: string,
+  ): Promise<
+    | {
+        readonly ok: true;
+        readonly snapshot: OpsSnapshot;
+        readonly detectedVersion: string | null;
+        readonly versionDriftWarning: string | undefined;
+      }
+    | { readonly ok: false; readonly errorResult: CallToolResult }
+  > {
+    const resolved = await executor.resolveTargetTransport(targetId, toolName);
+    if (!resolved.ok) {
+      return { ok: false, errorResult: resolved.errorResult };
+    }
+
+    const { target, transport, detectedVersion, versionDriftWarning, secrets } = resolved;
+    const capturedAt = new Date().toISOString();
+
+    if (transport.kind === 'ssh' && transport.runStaticHealthCheck) {
+      try {
+        const res = await transport.runStaticHealthCheck({
+          targetId: target.id,
+          checkId: 'ops_snapshot_probe',
+          timeoutMs: target.policy.timeoutMs,
+          maxOutputBytes: Math.min(target.policy.maxOutputBytes, OPS_SNAPSHOT_MAX_BYTES),
+        });
+        const redactedStdout = redactText(res.stdout, secrets);
+        const sections = parseMarkerSections(redactedStdout);
+
+        const verLine = (sections['VERSION'] ?? []).join('\n');
+        const verMatch = verLine.match(
+          /VERSION=['"]?([0-9]+\.[0-9]+\.[0-9]+[a-zA-Z0-9._-]*)['"]?/,
+        );
+        const hestiaVersion = verMatch?.[1] ?? detectedVersion;
+
+        const services = parseServicesStatusMap(sections['SERVICES'] ?? [], secrets) ?? {};
+        const listeningSockets = parseSocketsList(sections['SOCKETS'] ?? [], secrets);
+        const sshd = parseSshdKv(sections['SSHD'] ?? [], secrets);
+        const sysctl = parseSysctlKv(sections['SYSCTL'] ?? [], secrets);
+
+        const fail2banJails: Record<string, number> = {};
+        const f2bKv = parseKeyValueLines(sections['FAIL2BAN_COUNTS'] ?? [], secrets);
+        for (const [jail, val] of Object.entries(f2bKv)) {
+          if (FORBIDDEN_JSON_KEYS.has(jail)) continue;
+          const cnt = parseOptionalInt(val);
+          if (cnt !== null && cnt >= 0) {
+            fail2banJails[jail.slice(0, 64)] = cnt;
+          }
+        }
+
+        const crowdsecBouncers = parseCrowdsecBouncersList(
+          sections['CROWDSEC_BOUNCERS'] ?? [],
+          secrets,
+        );
+        const domains = parseSnapshotDomainsSection(sections['DOMAINS'] ?? [], secrets);
+
+        const aptKv = parseKeyValueLines(sections['APT'] ?? [], secrets);
+        const pendingUpgrades = parseOptionalInt(aptKv['pending']);
+        const securityUpgrades = parseOptionalInt(aptKv['security']);
+
+        const rebootLine = (sections['REBOOT'] ?? []).join('\n');
+        const rebootRequired = rebootLine.includes('REBOOT_REQUIRED=yes')
+          ? true
+          : rebootLine.includes('REBOOT_REQUIRED=no')
+            ? false
+            : null;
+
+        const snapshot = fitSnapshotToByteLimit({
+          schemaVersion: 1,
+          capturedAt,
+          targetId: target.id,
+          scope: 'ssh-full',
+          hestiaVersion,
+          services,
+          listeningSockets,
+          sshd,
+          sysctl,
+          fail2banJails,
+          crowdsecBouncers,
+          domains,
+          apt: {
+            pendingUpgrades: pendingUpgrades !== null && pendingUpgrades >= 0 ? pendingUpgrades : null,
+            securityUpgrades:
+              securityUpgrades !== null && securityUpgrades >= 0 ? securityUpgrades : null,
+          },
+          rebootRequired,
+          ...(res.truncated ? { truncated: true } : {}),
+        });
+
+        return { ok: true, snapshot, detectedVersion, versionDriftWarning };
+      } catch (error) {
+        return { ok: false, errorResult: transportErrorResult(target.id, error, secrets) };
+      }
+    }
+
+    // API partial fallback
+    try {
+      const services: Record<string, 'running' | 'stopped' | 'unknown'> = {};
+      try {
+        const svcRes = await executeCatalogRead({
+          transport,
+          target,
+          commandName: 'v-list-sys-services',
+          args: ['json'],
+        });
+        const svcMap = svcRes.ok ? extractParsedRecord(svcRes, secrets) : undefined;
+        if (svcMap) {
+          for (const svcName of Object.keys(svcMap).sort()) {
+            if (FORBIDDEN_JSON_KEYS.has(svcName) || svcName.length === 0) continue;
+            const entry = svcMap[svcName];
+            const state =
+              entry !== null && typeof entry === 'object'
+                ? String((entry as Record<string, unknown>)['STATE'] ?? '').toLowerCase()
+                : '';
+            services[svcName.slice(0, 64)] =
+              state === 'running' ? 'running' : state === 'stopped' ? 'stopped' : 'unknown';
+          }
+        }
+      } catch {
+        // Best effort in api-partial mode.
+      }
+
+      const domains: Array<{
+        user: string;
+        domain: string;
+        ssl: boolean;
+        sslForce: boolean;
+        backend: string;
+        suspended: boolean;
+      }> = [];
+      try {
+        const usersRes = await executeCatalogRead({
+          transport,
+          target,
+          commandName: 'v-list-users',
+          args: ['json'],
+        });
+        const usersMap = usersRes.ok ? extractParsedRecord(usersRes, secrets) : undefined;
+        const users = usersMap
+          ? Object.keys(usersMap)
+              .filter((u) => validateArgValue('user', u).ok)
+              .slice(0, 20)
+          : [];
+        for (const account of users) {
+          const webRes = await executeCatalogRead({
+            transport,
+            target,
+            commandName: 'v-list-web-domains',
+            args: [account, 'json'],
+          });
+          const webMap = webRes.ok ? extractParsedRecord(webRes, secrets) : undefined;
+          if (!webMap) continue;
+          for (const [domainName, rawEntry] of Object.entries(webMap)) {
+            if (FORBIDDEN_JSON_KEYS.has(domainName) || domainName.length === 0) continue;
+            const entry =
+              rawEntry !== null && typeof rawEntry === 'object'
+                ? (rawEntry as Record<string, unknown>)
+                : {};
+            domains.push({
+              user: account.slice(0, 64),
+              domain: domainName.slice(0, 255),
+              ssl: String(entry['SSL'] ?? '').toLowerCase() === 'yes',
+              sslForce: String(entry['SSL_FORCE'] ?? '').toLowerCase() === 'yes',
+              backend: String(entry['BACKEND'] ?? entry['TPL'] ?? '').slice(0, 128),
+              suspended: String(entry['SUSPENDED'] ?? '').toLowerCase() === 'yes',
+            });
+          }
+        }
+        domains.sort((a, b) => a.user.localeCompare(b.user) || a.domain.localeCompare(b.domain));
+      } catch {
+        // Best effort in api-partial mode.
+      }
+
+      const snapshot = fitSnapshotToByteLimit({
+        schemaVersion: 1,
+        capturedAt,
+        targetId: target.id,
+        scope: 'api-partial',
+        hestiaVersion: detectedVersion,
+        services,
+        listeningSockets: [],
+        sshd: {},
+        sysctl: {},
+        fail2banJails: {},
+        crowdsecBouncers: [],
+        domains,
+        apt: { pendingUpgrades: null, securityUpgrades: null },
+        rebootRequired: null,
+      });
+
+      return { ok: true, snapshot, detectedVersion, versionDriftWarning };
+    } catch (error) {
+      return { ok: false, errorResult: transportErrorResult(target.id, error, secrets) };
+    }
+  }
+
+  server.registerTool(
+    'hestia_host_scorecard',
+    {
+      title: 'Host Security & Reliability Scorecard',
+      description:
+        'Compute a deterministic 0-100 posture score and grade across 6 pillars (services, resources, ssh_kernel, firewall_ids, mail_health, patch_posture) using batched SSH probes or graceful api-partial fallback with strictly static remediations.',
+      inputSchema: z.object({
+        targetId: targetIdField,
+      }),
+      annotations: SERVEROPS_READ_ANNOTATIONS,
+    },
+    async ({ targetId }, ctx) => {
+      const resolved = await executor.resolveTargetTransport(targetId, 'hestia_host_scorecard');
+      if (!resolved.ok) {
+        return resolved.errorResult;
+      }
+
+      const { target, transport, detectedVersion, versionDriftWarning, secrets } = resolved;
+      const findings: ScorecardFinding[] = [];
+      const addFinding = (id: ScorecardFindingId, count?: number) => {
+        const tpl = SCORECARD_FINDINGS_CATALOG[id];
+        findings.push({
+          id,
+          pillar: tpl.pillar,
+          severity: tpl.severity,
+          title: tpl.title,
+          remediation: tpl.remediation,
+          ...(count !== undefined ? { count } : {}),
+        });
+      };
+
+      const pillars: Record<ScorecardPillarId, ScorecardPillarResult> = {
+        services: { status: 'skipped_ssh_required', score: null, maxScore: 20, details: {} },
+        resources: { status: 'skipped_ssh_required', score: null, maxScore: 20, details: {} },
+        ssh_kernel: { status: 'skipped_ssh_required', score: null, maxScore: 20, details: {} },
+        firewall_ids: { status: 'skipped_ssh_required', score: null, maxScore: 15, details: {} },
+        mail_health: { status: 'skipped_ssh_required', score: null, maxScore: 10, details: {} },
+        patch_posture: { status: 'skipped_ssh_required', score: null, maxScore: 15, details: {} },
+      };
+
+      let scope: 'ssh-full' | 'api-partial';
+      let effectiveVersion = detectedVersion;
+
+      try {
+        await reportToolProgress(ctx, 0, 2, 'Collecting host scorecard signals', secrets);
+
+        if (transport.kind === 'ssh' && transport.runStaticHealthCheck) {
+          scope = 'ssh-full';
+          const res = await transport.runStaticHealthCheck({
+            targetId: target.id,
+            checkId: 'host_scorecard_probe',
+            timeoutMs: target.policy.timeoutMs,
+            maxOutputBytes: Math.min(target.policy.maxOutputBytes, 131_072),
+          });
+          const redactedStdout = redactText(res.stdout, secrets);
+          const sections = parseMarkerSections(redactedStdout);
+
+          await reportToolProgress(ctx, 1, 2, 'Scoring host posture pillars', secrets);
+
+          const verLine = (sections['VERSION'] ?? []).join('\n');
+          const verMatch = verLine.match(
+            /VERSION=['"]?([0-9]+\.[0-9]+\.[0-9]+[a-zA-Z0-9._-]*)['"]?/,
+          );
+          if (verMatch?.[1] && !effectiveVersion) {
+            effectiveVersion = verMatch[1];
+          }
+
+          // 1. Services (max 20)
+          const svcMap = parseServicesStatusMap(sections['SERVICES'] ?? [], secrets);
+          const mariadbAlive = (sections['MARIADB'] ?? []).some((l) => /alive/i.test(l));
+          let svcScore = 20;
+          let stoppedCount = 0;
+          let svcTotal = 0;
+          if (svcMap) {
+            const entries = Object.values(svcMap);
+            svcTotal = entries.length;
+            stoppedCount = entries.filter((s) => s !== 'running').length;
+            if (stoppedCount > 0) {
+              svcScore -= Math.min(15, stoppedCount * 5);
+              addFinding('SERVICES_STOPPED', stoppedCount);
+            }
+          } else {
+            svcScore -= 10;
+            addFinding('SERVICES_UNAVAILABLE');
+          }
+          if (!mariadbAlive) {
+            svcScore -= 10;
+            addFinding('MARIADB_UNREACHABLE');
+          }
+          pillars.services = {
+            status: 'evaluated',
+            score: Math.max(0, svcScore),
+            maxScore: 20,
+            details: {
+              servicesTotal: svcTotal,
+              stoppedCount,
+              mariadbAlive,
+            },
+          };
+
+          // 2. Resources (max 20)
+          let resScore = 20;
+          let diskPct: number | null = null;
+          const dfLine = (sections['RESOURCES'] ?? []).find(
+            (l) => l.trim().length > 0 && !/^Filesystem\b/i.test(l.trim()),
+          );
+          if (dfLine) {
+            const pctMatch = dfLine.match(/(\d+)%/);
+            if (pctMatch?.[1]) {
+              diskPct = Number.parseInt(pctMatch[1], 10);
+              if (diskPct >= 95) {
+                resScore -= 15;
+                addFinding('DISK_CRITICAL', diskPct);
+              } else if (diskPct >= 85) {
+                resScore -= 8;
+                addFinding('DISK_HIGH', diskPct);
+              }
+            }
+          }
+          let memAvailPct: number | null = null;
+          const memRow = (sections['MEMORY'] ?? []).find((l) => /^Mem:/i.test(l.trim()));
+          if (memRow) {
+            const cols = memRow.trim().split(/\s+/);
+            const totalMb = Number(cols[1]);
+            const availMb = Number(cols[6] ?? cols[3]);
+            if (Number.isFinite(totalMb) && totalMb > 0 && Number.isFinite(availMb)) {
+              memAvailPct = Math.round((availMb / totalMb) * 100);
+              if (memAvailPct < 10) {
+                resScore -= 8;
+                addFinding('MEMORY_LOW', memAvailPct);
+              }
+            }
+          }
+          const failedUnitsCount = (sections['FAILED_UNITS'] ?? []).filter(
+            (l) => l.trim().length > 0,
+          ).length;
+          if (failedUnitsCount > 0) {
+            resScore -= Math.min(10, failedUnitsCount * 5);
+            addFinding('SYSTEMD_FAILED_UNITS', failedUnitsCount);
+          }
+          const rebootRequired = (sections['REBOOT'] ?? []).some((l) =>
+            l.includes('REBOOT_REQUIRED=yes'),
+          );
+          if (rebootRequired) {
+            resScore -= 3;
+            addFinding('REBOOT_REQUIRED');
+          }
+          pillars.resources = {
+            status: 'evaluated',
+            score: Math.max(0, resScore),
+            maxScore: 20,
+            details: {
+              diskUsePct: diskPct,
+              memoryAvailablePct: memAvailPct,
+              failedUnitsCount,
+              rebootRequired,
+            },
+          };
+
+          // 3. SSH & Kernel Hardening (max 20)
+          let sshScore = 20;
+          const sshd = parseSshdKv(sections['SSHD'] ?? [], secrets);
+          const sysctl = parseSysctlKv(sections['SYSCTL'] ?? [], secrets);
+          const ipv6GuardPresent = (sections['IPV6_GUARD'] ?? []).some((l) =>
+            l.includes('hestia_ipv6_guard'),
+          );
+          if (sshd['permitrootlogin']?.toLowerCase() === 'yes') {
+            sshScore -= 8;
+            addFinding('SSHD_ROOT_LOGIN');
+          }
+          if (sshd['passwordauthentication']?.toLowerCase() === 'yes') {
+            sshScore -= 6;
+            addFinding('SSHD_PASSWORD_AUTH');
+          }
+          const maxAuthTries = parseOptionalInt(sshd['maxauthtries']);
+          if (maxAuthTries !== null && maxAuthTries > 6) {
+            sshScore -= 3;
+            addFinding('SSHD_MAX_AUTH_TRIES', maxAuthTries);
+          }
+          if (sysctl['net.ipv4.tcp_syncookies'] !== undefined && sysctl['net.ipv4.tcp_syncookies'] !== '1') {
+            sshScore -= 4;
+            addFinding('SYSCTL_SYNCOOKIES');
+          }
+          if (sysctl['net.ipv4.conf.all.rp_filter'] === '0') {
+            sshScore -= 3;
+            addFinding('SYSCTL_RP_FILTER');
+          }
+          if (sysctl['fs.suid_dumpable'] !== undefined && sysctl['fs.suid_dumpable'] !== '0') {
+            sshScore -= 3;
+            addFinding('SYSCTL_SUID_DUMPABLE');
+          }
+          if (!ipv6GuardPresent) {
+            sshScore -= 3;
+            addFinding('IPV6_GUARD_ABSENT');
+          }
+          pillars.ssh_kernel = {
+            status: 'evaluated',
+            score: Math.max(0, sshScore),
+            maxScore: 20,
+            details: {
+              sshdCollectedCount: Object.keys(sshd).length,
+              sysctlCollectedCount: Object.keys(sysctl).length,
+              ipv6GuardPresent,
+            },
+          };
+
+          // 4. Firewall & IDS (max 15)
+          let fwScore = 15;
+          const sockets = parseSocketsList(sections['SOCKETS'] ?? [], secrets);
+          const exposedPorts = sockets.filter((s) => {
+            const wildcard =
+              s.localAddress === '0.0.0.0' ||
+              s.localAddress === '[::]' ||
+              s.localAddress === '::' ||
+              s.localAddress === '*';
+            return wildcard && INTERNAL_SENSITIVE_PORTS.has(s.port);
+          });
+          if (exposedPorts.length > 0) {
+            fwScore -= 10;
+            addFinding('EXPOSED_INTERNAL_PORTS', exposedPorts.length);
+          }
+          const fail2banAvailable = !(sections['FAIL2BAN'] ?? []).some((l) =>
+            l.includes('FAIL2BAN_UNAVAILABLE'),
+          );
+          if (!fail2banAvailable) {
+            fwScore -= 5;
+            addFinding('FAIL2BAN_UNAVAILABLE');
+          }
+          const csRaw = (sections['CROWDSEC'] ?? []).join('\n').trim();
+          const crowdsecInstalled = csRaw.length > 0 && !csRaw.includes('CROWDSEC_NOT_INSTALLED');
+          const csBouncers = parseCrowdsecBouncersList(sections['CROWDSEC'] ?? [], secrets);
+          const validBouncersCount = csBouncers.filter((b) => b.valid).length;
+          if (crowdsecInstalled && validBouncersCount === 0) {
+            fwScore -= 3;
+            addFinding('CROWDSEC_NO_BOUNCERS');
+          }
+          const bansRaw = safeJsonParse((sections['BANS'] ?? []).join('\n'));
+          const activeBansCount = Array.isArray(bansRaw)
+            ? bansRaw.length
+            : bansRaw !== null && typeof bansRaw === 'object'
+              ? Object.keys(bansRaw as Record<string, unknown>).filter(
+                  (k) => !FORBIDDEN_JSON_KEYS.has(k),
+                ).length
+              : 0;
+          pillars.firewall_ids = {
+            status: 'evaluated',
+            score: Math.max(0, fwScore),
+            maxScore: 15,
+            details: {
+              listeningSocketsCount: sockets.length,
+              exposedInternalPortsCount: exposedPorts.length,
+              fail2banAvailable,
+              crowdsecInstalled,
+              validCrowdsecBouncers: validBouncersCount,
+              activeBansCount,
+            },
+          };
+
+          // 5. Mail Health (max 10)
+          let mailScore = 10;
+          const eximKv = parseKeyValueLines(sections['EXIM'] ?? [], secrets);
+          const paniclogBytes = parseOptionalInt(eximKv['paniclog_bytes']) ?? 0;
+          const queueCount = parseOptionalInt(eximKv['queue_count']) ?? 0;
+          if (paniclogBytes > 0) {
+            mailScore -= 6;
+            addFinding('EXIM_PANICLOG_NONEMPTY', paniclogBytes);
+          }
+          if (queueCount >= 100) {
+            mailScore -= 6;
+            addFinding('EXIM_QUEUE_CRITICAL', queueCount);
+          } else if (queueCount >= 20) {
+            mailScore -= 3;
+            addFinding('EXIM_QUEUE_ELEVATED', queueCount);
+          }
+          pillars.mail_health = {
+            status: 'evaluated',
+            score: Math.max(0, mailScore),
+            maxScore: 10,
+            details: {
+              paniclogBytes,
+              queueCount,
+            },
+          };
+
+          // 6. Patch & Version Posture (max 15)
+          let patchScore = 15;
+          const aptKv = parseKeyValueLines(sections['APT'] ?? [], secrets);
+          const aptPending = parseOptionalInt(aptKv['pending']) ?? 0;
+          const aptSecurity = parseOptionalInt(aptKv['security']) ?? 0;
+          const hasVersionDrift = Boolean(
+            versionDriftWarning ||
+              (effectiveVersion !== null && effectiveVersion !== target.expectedVersion),
+          );
+          if (aptSecurity > 0) {
+            patchScore -= Math.min(8, aptSecurity >= 5 ? 8 : 5);
+            addFinding('APT_SECURITY_UPDATES', aptSecurity);
+          }
+          if (aptPending >= 20) {
+            patchScore -= 3;
+            addFinding('APT_PENDING_UPDATES', aptPending);
+          }
+          if (hasVersionDrift) {
+            patchScore -= 4;
+            addFinding('HESTIA_VERSION_DRIFT');
+          }
+          pillars.patch_posture = {
+            status: 'evaluated',
+            score: Math.max(0, patchScore),
+            maxScore: 15,
+            details: {
+              aptPendingUpgrades: aptPending,
+              aptSecurityUpgrades: aptSecurity,
+              versionDrift: hasVersionDrift,
+            },
+          };
+        } else {
+          // Graceful api-partial fallback
+          scope = 'api-partial';
+          await reportToolProgress(ctx, 1, 2, 'Scoring API-accessible service posture', secrets);
+
+          let svcScore = 20;
+          let svcTotal = 0;
+          let stoppedCount = 0;
+          try {
+            const svcRes = await executeCatalogRead({
+              transport,
+              target,
+              commandName: 'v-list-sys-services',
+              args: ['json'],
+            });
+            const svcMap = svcRes.ok ? extractParsedRecord(svcRes, secrets) : undefined;
+            if (svcRes.ok && svcMap) {
+              const entries = Object.values(svcMap);
+              svcTotal = entries.length;
+              for (const svcData of entries) {
+                const state =
+                  svcData !== null && typeof svcData === 'object'
+                    ? String((svcData as Record<string, unknown>)['STATE'] ?? '').toLowerCase()
+                    : '';
+                if (state !== 'running') {
+                  stoppedCount += 1;
+                }
+              }
+              if (stoppedCount > 0) {
+                svcScore -= Math.min(20, stoppedCount * 5);
+                addFinding('SERVICES_STOPPED', stoppedCount);
+              }
+            } else {
+              svcScore -= 10;
+              addFinding('SERVICES_UNAVAILABLE');
+            }
+          } catch {
+            svcScore -= 10;
+            addFinding('SERVICES_UNAVAILABLE');
+          }
+
+          pillars.services = {
+            status: 'evaluated',
+            score: Math.max(0, svcScore),
+            maxScore: 20,
+            details: {
+              servicesTotal: svcTotal,
+              stoppedCount,
+              mariadbAlive: null,
+            },
+          };
+        }
+
+        let totalEarned = 0;
+        let totalPossible = 0;
+        for (const pillar of Object.values(pillars)) {
+          if (pillar.status === 'evaluated' && pillar.score !== null) {
+            totalEarned += pillar.score;
+            totalPossible += pillar.maxScore;
+          }
+        }
+        const score = totalPossible > 0 ? Math.round((totalEarned / totalPossible) * 100) : 0;
+        const grade: 'healthy' | 'degraded' | 'critical' =
+          score >= 80 ? 'healthy' : score >= 50 ? 'degraded' : 'critical';
+
+        await reportToolProgress(ctx, 2, 2, 'Completed host scorecard', secrets);
+
+        const textLines: string[] = [];
+        if (versionDriftWarning) {
+          textLines.push(`[VERSION DRIFT WARNING] ${versionDriftWarning}`);
+        }
+        textLines.push(
+          `Host Scorecard (${target.id}, scope=${scope}): score=${score}/100, grade=${grade}, findings=${findings.length}`,
+        );
+        for (const f of findings) {
+          textLines.push(`- [${f.severity.toUpperCase()}] ${f.id}: ${f.title} Remediation: ${f.remediation}`);
+        }
+
+        return {
+          content: [{ type: 'text', text: textLines.join('\n') }],
+          structuredContent: {
+            ok: true,
+            targetId: target.id,
+            scope,
+            transport: transport.kind,
+            detectedVersion: effectiveVersion,
+            ...(versionDriftWarning ? { versionDriftWarning } : {}),
+            score,
+            grade,
+            pillars,
+            findings,
+          },
+        };
+      } catch (error) {
+        return transportErrorResult(target.id, error, secrets);
+      }
+    },
+  );
+
+  server.registerTool(
+    'hestia_ops_snapshot',
+    {
+      title: 'Capture Baseline Operations Snapshot',
+      description:
+        'Capture a compact, redacted baseline operational digest (<= 128 KiB) covering services, listening sockets (without process cmdlines), sshd/sysctl subset, Fail2Ban ban counts (without IP dumps), CrowdSec bouncers, web domain PHP/SSL summary, APT pending counts, and reboot state.',
+      inputSchema: z.object({
+        targetId: targetIdField,
+      }),
+      annotations: SERVEROPS_READ_ANNOTATIONS,
+    },
+    async ({ targetId }) => {
+      const captured = await captureOpsSnapshot(targetId, 'hestia_ops_snapshot');
+      if (!captured.ok) {
+        return captured.errorResult;
+      }
+
+      const { snapshot, detectedVersion, versionDriftWarning } = captured;
+      const lines: string[] = [];
+      if (versionDriftWarning) {
+        lines.push(`[VERSION DRIFT WARNING] ${versionDriftWarning}`);
+      }
+      lines.push(
+        `Ops Snapshot (${snapshot.targetId}, scope=${snapshot.scope}): services=${Object.keys(snapshot.services).length}, sockets=${snapshot.listeningSockets.length}, domains=${snapshot.domains.length}, rebootRequired=${String(snapshot.rebootRequired)}`,
+      );
+      lines.push(JSON.stringify(snapshot, null, 2));
+
+      return {
+        content: [{ type: 'text', text: lines.join('\n\n') }],
+        structuredContent: {
+          ok: true,
+          targetId: snapshot.targetId,
+          scope: snapshot.scope,
+          detectedVersion,
+          ...(versionDriftWarning ? { versionDriftWarning } : {}),
+          snapshot,
+        },
+      };
+    },
+  );
+
+  server.registerTool(
+    'hestia_ops_diff',
+    {
+      title: 'Diff Baseline Operations Snapshots',
+      description:
+        'Compare a baseline hestia_ops_snapshot against a second snapshot (100% locally with zero network calls) or against a live target capture, classifying changes and regressions as critical, warn, or info.',
+      inputSchema: z.object({
+        before: z
+          .union([OpsSnapshotSchema, z.string()])
+          .describe('Baseline snapshot captured by hestia_ops_snapshot.'),
+        after: z
+          .union([OpsSnapshotSchema, z.string()])
+          .optional()
+          .describe('Optional post-change snapshot; omit to capture live state via targetId.'),
+        targetId: targetIdField,
+      }),
+      annotations: SERVEROPS_READ_ANNOTATIONS,
+    },
+    async ({ before, after, targetId }) => {
+      if (hasForbiddenJsonKey(before) || hasForbiddenJsonKey(after)) {
+        return invalidArgsResult(
+          'Snapshot input contains forbidden object property keys (__proto__, constructor, prototype).',
+        );
+      }
+
+      const serializedSize = Buffer.byteLength(
+        JSON.stringify({ before, ...(after !== undefined ? { after } : {}) }),
+        'utf8',
+      );
+      if (serializedSize > OPS_DIFF_MAX_BYTES) {
+        return invalidArgsResult(
+          `Snapshot diff payload (${serializedSize} bytes) exceeds maximum allowed ${OPS_DIFF_MAX_BYTES} bytes (256 KiB).`,
+        );
+      }
+
+      const parseSnapshotInput = (
+        raw: unknown,
+        label: string,
+      ): { readonly ok: true; readonly snapshot: OpsSnapshot } | { readonly ok: false; readonly reason: string } => {
+        let candidate: unknown = raw;
+        if (typeof raw === 'string') {
+          const parsedJson = safeJsonParseStrict(raw);
+          if (!parsedJson.ok) {
+            return {
+              ok: false,
+              reason: `Invalid ${label} JSON snapshot or forbidden property key detected.`,
+            };
+          }
+          candidate = parsedJson.value;
+        }
+        if (hasForbiddenJsonKey(candidate)) {
+          return {
+            ok: false,
+            reason: `Snapshot "${label}" contains forbidden property keys.`,
+          };
+        }
+        const validated = OpsSnapshotSchema.safeParse(candidate);
+        if (!validated.success) {
+          return {
+            ok: false,
+            reason: `Invalid ${label} snapshot schema: ${validated.error.issues[0]?.message ?? 'validation failed'}`,
+          };
+        }
+        return { ok: true, snapshot: validated.data };
+      };
+
+      const parsedBefore = parseSnapshotInput(before, 'before');
+      if (!parsedBefore.ok) {
+        return invalidArgsResult(parsedBefore.reason);
+      }
+
+      let afterSnapshot: OpsSnapshot;
+      let mode: 'local' | 'live';
+      if (after !== undefined) {
+        const parsedAfter = parseSnapshotInput(after, 'after');
+        if (!parsedAfter.ok) {
+          return invalidArgsResult(parsedAfter.reason);
+        }
+        afterSnapshot = parsedAfter.snapshot;
+        mode = 'local';
+      } else {
+        const captured = await captureOpsSnapshot(targetId, 'hestia_ops_diff');
+        if (!captured.ok) {
+          return captured.errorResult;
+        }
+        afterSnapshot = captured.snapshot;
+        mode = 'live';
+      }
+
+      const diff = computeOpsDiff(parsedBefore.snapshot, afterSnapshot);
+      const lines = [
+        `Ops Diff (${mode}, ${parsedBefore.snapshot.targetId} -> ${afterSnapshot.targetId}): changes=${diff.summary.totalChanges}, regressions=${diff.summary.regressionsCount}, critical=${diff.summary.criticalCount}, warn=${diff.summary.warnCount}, info=${diff.summary.infoCount}`,
+      ];
+      for (const ch of diff.changes) {
+        lines.push(`- [${ch.severity.toUpperCase()}${ch.regression ? '/REGRESSION' : ''}] ${ch.message}`);
+      }
+
+      return {
+        content: [{ type: 'text', text: lines.join('\n') }],
+        structuredContent: {
+          ok: true,
+          mode,
+          beforeTargetId: parsedBefore.snapshot.targetId,
+          afterTargetId: afterSnapshot.targetId,
+          ...diff,
         },
       };
     },

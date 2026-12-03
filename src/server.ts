@@ -38,10 +38,10 @@ export function createHestiaMcpServer(options: CreateHestiaMcpServerOptions): Mc
   const server = new McpServer(
     {
       name: 'hestiacp-mcp',
-      version: options.serverVersion ?? '0.7.1',
+      version: options.serverVersion ?? '0.8.0',
     },
     {
-      maxToolInputElements: options.maxToolInputElements ?? 256,
+      maxToolInputElements: options.maxToolInputElements ?? 32_768,
       capabilities: {
         tools: {
           listChanged: false,
@@ -106,7 +106,7 @@ export function createHestiaMcpServer(options: CreateHestiaMcpServerOptions): Mc
     registerOverlayTools(server, options.registry, executor);
   }
   registerResources(server, options.registry, knowledge, executor);
-  registerPrompts(server);
+  registerPrompts(server, options.registry);
 
   const previousOnClose = server.server.onclose;
   server.server.onclose = () => {

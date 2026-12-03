@@ -9,8 +9,8 @@ All examples use documentation placeholders (`example.com`, `192.0.2.x`, `203.0.
 - `servers.example.json`: Multi-target profile configuration (`HESTIACP_SERVERS_FILE`) combining an SSH `sudo` production target (read-only by default) and an API staging target using environment-variable secret indirection (`accessKeyEnv` / `secretKeyEnv`).
 - `overlay/commands.example.json`: Custom admin overlay command definitions (`HESTIACP_OVERLAY_DIR/commands.json`) pointing to dedicated scripts outside `/usr/local/hestia/bin/`.
 - `overlay/status-files.example.json`: Custom read-only status file definitions (`HESTIACP_OVERLAY_DIR/status-files.json`).
-- `sudoers.hestiacp-mcp.example`: Least-privilege `/etc/sudoers.d/hestiacp-mcp` drop-in for SSH `sudo` mode covering core `v-list-*` commands, Exim queue inspection, socket/MariaDB/journal checks, and post-upgrade service syntax checks.
-- `mcp-clients.example.json`: Copy-ready MCP client configuration snippets (`stdio` transport) including `HESTIACP_TOOLSETS` and `HESTIACP_AUDIT_LOG` examples.
+- `sudoers.hestiacp-mcp.example`: Least-privilege `/etc/sudoers.d/hestiacp-mcp` drop-in for SSH `sudo` mode covering core `v-list-*` commands, Exim queue inspection, socket/MariaDB/journal checks, Debian 12/HestiaCP 1.10.10 scorecard and snapshot probes (`sshd -T`, `sysctl`, `nft`, `stat`, `ss -tuln`), and post-upgrade service syntax checks.
+- `mcp-clients.example.json`: Copy-ready MCP client configuration snippets (`stdio` transport) including `HESTIACP_TOOLSETS` and `HESTIACP_AUDIT_LOG` examples (or generate one via `hestiacp-mcp init`).
 - `systemd/hestiacp-mcp.service.example`: Hardened `systemd` service unit template with `ProtectSystem=strict`, `ProtectHome=true`, `NoNewPrivileges=true`, `PrivateTmp=true`, empty `CapabilityBoundingSet`, dedicated `hestia-mcp` service user, `HESTIACP_TOOLSETS`, and `HESTIACP_AUDIT_LOG`.
 
 ## Security Reminders

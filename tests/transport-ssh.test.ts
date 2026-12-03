@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { getCommand } from '../src/catalog/query.js';
-import type { SshTargetConfig } from '../src/config/env.js';
+import { loadEnvConfig, type SshTargetConfig } from '../src/config/env.js';
 import { REDACTED_MARKER, redactText } from '../src/security/redact.js';
 import {
   DIAGNOSTIC_LOG_IDS,
@@ -207,12 +207,12 @@ describe('transport/ssh-transport', () => {
     ).rejects.toThrow(/Unsafe JSON|__proto__/i);
   });
 
-  it('executes all 22 static 0-arg health checks and detects version', async () => {
+  it('executes all 24 static 0-arg health checks and detects version', async () => {
     const executedCommands: string[] = [];
     const runner: SshCommandRunner = async (_file, args) => {
       const cmd = args[args.length - 1] ?? '';
       executedCommands.push(cmd);
-      if (cmd.includes('hestia.conf')) {
+      if (cmd.includes('hestia.conf') && !cmd.includes('---SERVICES---')) {
         return { exitCode: 0, stdout: "VERSION='1.10.10'\n", stderr: '' };
       }
       return { exitCode: 0, stdout: 'ok', stderr: '' };
@@ -231,7 +231,7 @@ describe('transport/ssh-transport', () => {
       expect(result.checkId).toBe(checkId);
     }
 
-    expect(executedCommands).toHaveLength(22);
+    expect(executedCommands).toHaveLength(24);
     expect(executedCommands[0]).toBe('sudo -n nginx -t');
     expect(executedCommands[5]).toBe("grep -E '^VERSION=' /usr/local/hestia/conf/hestia.conf");
     expect(executedCommands[6]).toBe('ls -1 /usr/local/hestia/bin');
@@ -260,6 +260,12 @@ describe('transport/ssh-transport', () => {
     expect(executedCommands[20]).toContain('---HOST_IPS---');
     expect(executedCommands[21]).toContain('---PING---');
     expect(executedCommands[21]).toContain('---CRASHES_24H---');
+    expect(executedCommands[22]).toContain('---RESOURCES---');
+    expect(executedCommands[22]).toContain('ss -tuln');
+    expect(executedCommands[22]).not.toContain('ss -tulnp');
+    expect(executedCommands[23]).toContain('---FAIL2BAN_COUNTS---');
+    expect(executedCommands[23]).toContain('ss -tuln');
+    expect(executedCommands[23]).not.toContain('ss -tulnp');
 
     expect(await transport.detectVersion()).toBe('1.10.10');
 
@@ -683,5 +689,387 @@ describe('transport/ssh-transport', () => {
 
     expect(res.truncated).toBe(true);
     expect(Buffer.byteLength(res.stdout, 'utf8')).toBeLessThanOrEqual(128);
+  });
+
+  it('loads and clamps HESTIACP_SSH_MAX_CONCURRENT (1..16, default 4) and HESTIACP_SSH_READ_RETRIES (0..2, default 1)', () => {
+    const defaults = loadEnvConfig({});
+    expect(defaults.defaultPolicy.sshMaxConcurrent).toBe(4);
+    expect(defaults.defaultPolicy.sshReadRetries).toBe(1);
+
+    const clampedLow = loadEnvConfig({
+      HESTIACP_SSH_HOST: 'panel.example.com',
+      HESTIACP_SSH_USER: 'opsuser',
+      HESTIACP_SSH_MAX_CONCURRENT: '0',
+      HESTIACP_SSH_READ_RETRIES: '-3',
+    });
+    expect(clampedLow.defaultPolicy.sshMaxConcurrent).toBe(1);
+    expect(clampedLow.defaultPolicy.sshReadRetries).toBe(0);
+    expect((clampedLow.defaultTarget as SshTargetConfig).sshMaxConcurrent).toBe(1);
+    expect((clampedLow.defaultTarget as SshTargetConfig).sshReadRetries).toBe(0);
+
+    const clampedHigh = loadEnvConfig({
+      HESTIACP_SSH_MAX_CONCURRENT: '99',
+      HESTIACP_SSH_READ_RETRIES: '7',
+    });
+    expect(clampedHigh.defaultPolicy.sshMaxConcurrent).toBe(16);
+    expect(clampedHigh.defaultPolicy.sshReadRetries).toBe(2);
+  });
+
+  it('enforces shared per-target semaphore cap across mixed SSH ops, fails closed on >64 queue overflow, and cleans up waiters on close()', async () => {
+    let active = 0;
+    let maxSeen = 0;
+    const releaseQueue: Array<() => void> = [];
+
+    const gatedRunner: SshCommandRunner = () => {
+      active += 1;
+      maxSeen = Math.max(maxSeen, active);
+      return new Promise((resolve) => {
+        releaseQueue.push(() => {
+          active -= 1;
+          resolve({ exitCode: 0, stdout: '{}', stderr: '' });
+        });
+      });
+    };
+
+    const transport = new SshHestiaTransport(
+      makeSshTarget({ sshMaxConcurrent: 2 }),
+      gatedRunner,
+    );
+    const readCmd = getCommand('v-list-users')!;
+
+    // Launch 6 mixed operations concurrently across different SSH methods
+    const mixedPromises = [
+      transport.execute({
+        targetId: 'prod-ssh',
+        command: readCmd,
+        args: ['json'],
+        redactedArgs: ['json'],
+        timeoutMs: 5_000,
+        maxOutputBytes: 4096,
+      }),
+      transport.runStaticHealthCheck({
+        targetId: 'prod-ssh',
+        checkId: 'nginx_test',
+        timeoutMs: 5_000,
+        maxOutputBytes: 4096,
+      }),
+      transport.readDiagnosticLog({
+        targetId: 'prod-ssh',
+        logId: 'nginx-error',
+        lines: 10,
+        timeoutMs: 5_000,
+        maxOutputBytes: 4096,
+      }),
+      transport.probeVhostHttpBatch({
+        targetId: 'prod-ssh',
+        domains: ['example.com'],
+        timeoutMs: 5_000,
+        maxOutputBytes: 4096,
+      }),
+      transport.probeFleetHostSummary({
+        targetId: 'prod-ssh',
+        timeoutMs: 5_000,
+        maxOutputBytes: 4096,
+      }),
+      transport.inspectFail2banJail({
+        targetId: 'prod-ssh',
+        jail: 'sshd',
+        timeoutMs: 5_000,
+        maxOutputBytes: 4096,
+      }),
+    ];
+
+    // Wait microtasks so 2 slots are active and 4 are queued
+    await new Promise((r) => setTimeout(r, 10));
+    expect(maxSeen).toBe(2);
+    expect(releaseQueue).toHaveLength(2);
+
+    while (releaseQueue.length > 0) {
+      const fn = releaseQueue.shift()!;
+      fn();
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    await Promise.all(mixedPromises);
+    expect(maxSeen).toBe(2);
+
+    // Queue overflow (>64) fails closed immediately and close() rejects queued waiters cleanly
+    const overflowTransport = new SshHestiaTransport(
+      makeSshTarget({ sshMaxConcurrent: 1 }),
+      gatedRunner,
+    );
+    const pending: Array<Promise<unknown>> = [];
+    // 1 active + 64 queued = 65 accepted
+    for (let i = 0; i < 65; i += 1) {
+      pending.push(
+        overflowTransport
+          .execute({
+            targetId: 'prod-ssh',
+            command: readCmd,
+            args: ['json'],
+            redactedArgs: ['json'],
+            timeoutMs: 5_000,
+            maxOutputBytes: 4096,
+          })
+          .catch((e) => e),
+      );
+    }
+    await new Promise((r) => setTimeout(r, 10));
+
+    // 66th waiter exceeds queue cap of 64 -> fails closed immediately
+    await expect(
+      overflowTransport.execute({
+        targetId: 'prod-ssh',
+        command: readCmd,
+        args: ['json'],
+        redactedArgs: ['json'],
+        timeoutMs: 5_000,
+        maxOutputBytes: 4096,
+      }),
+    ).rejects.toThrow(/queue limit \(64\) exceeded/);
+
+    // close() rejects all 64 queued waiters cleanly
+    await overflowTransport.close();
+    while (releaseQueue.length > 0) {
+      releaseQueue.shift()!();
+    }
+    const settled = await Promise.all(pending);
+    const rejectedQueued = settled.filter(
+      (item): item is Error => item instanceof Error && /closed while waiting/i.test(item.message),
+    );
+    expect(rejectedQueued).toHaveLength(64);
+  });
+
+  it('retries strictly read-only SSH calls on exit 255 and never retries mutations, toolkit, overlay, exit 1, SIGTERM, or MAXBUFFER', async () => {
+    // 1. Read-only exit 255 retries once and succeeds
+    let readAttempts = 0;
+    const retryTransport = new SshHestiaTransport(
+      makeSshTarget({ sshReadRetries: 1 }),
+      async () => {
+        readAttempts += 1;
+        if (readAttempts === 1) {
+          return { exitCode: 255, stdout: '', stderr: 'Connection reset by peer' };
+        }
+        return { exitCode: 0, stdout: '{"admin":{}}', stderr: '' };
+      },
+    );
+    const readCmd = getCommand('v-list-users')!;
+    const okRes = await retryTransport.execute({
+      targetId: 'prod-ssh',
+      command: readCmd,
+      args: ['json'],
+      redactedArgs: ['json'],
+      timeoutMs: 5_000,
+      maxOutputBytes: 4096,
+    });
+    expect(okRes.ok).toBe(true);
+    expect(readAttempts).toBe(2);
+
+    // 2. Write command on exit 255 -> ZERO retries
+    let writeAttempts = 0;
+    const writeTransport = new SshHestiaTransport(
+      makeSshTarget({ sshReadRetries: 2 }),
+      async () => {
+        writeAttempts += 1;
+        return { exitCode: 255, stdout: '', stderr: 'Connection closed' };
+      },
+    );
+    const writeCmd = getCommand('v-add-user')!;
+    const writeRes = await writeTransport.execute({
+      targetId: 'prod-ssh',
+      command: writeCmd,
+      args: ['opsuser', 'Pass123!', 'ops@example.com'],
+      redactedArgs: ['opsuser', REDACTED_MARKER, 'ops@example.com'],
+      timeoutMs: 5_000,
+      maxOutputBytes: 4096,
+    });
+    expect(writeRes.exitCode).toBe(255);
+    expect(writeAttempts).toBe(1);
+
+    // 3. Toolkit & Overlay on exit 255 -> ZERO retries
+    let toolkitAttempts = 0;
+    const tkTransport = new SshHestiaTransport(
+      makeSshTarget({ sshReadRetries: 2 }),
+      async () => {
+        toolkitAttempts += 1;
+        return { exitCode: 255, stdout: '', stderr: 'Connection closed' };
+      },
+    );
+    await tkTransport.executeToolkitCommand({
+      targetId: 'prod-ssh',
+      scriptName: 'v-system-report',
+      args: [],
+      timeoutMs: 5_000,
+      maxOutputBytes: 4096,
+    });
+    expect(toolkitAttempts).toBe(1);
+
+    let overlayAttempts = 0;
+    const ovTransport = new SshHestiaTransport(
+      makeSshTarget({ sshReadRetries: 2 }),
+      async () => {
+        overlayAttempts += 1;
+        return { exitCode: 255, stdout: '', stderr: 'Connection closed' };
+      },
+    );
+    await ovTransport.executeOverlayCommand({
+      targetId: 'prod-ssh',
+      name: 'custom-check',
+      binaryPath: '/usr/local/bin/custom-check',
+      args: [],
+      timeoutMs: 5_000,
+      maxOutputBytes: 4096,
+    });
+    expect(overlayAttempts).toBe(1);
+
+    // 4. Read-only exit 1 -> ZERO retries
+    let exit1Attempts = 0;
+    const exit1Transport = new SshHestiaTransport(
+      makeSshTarget({ sshReadRetries: 2 }),
+      async () => {
+        exit1Attempts += 1;
+        return { exitCode: 1, stdout: '', stderr: 'general error' };
+      },
+    );
+    const exit1Res = await exit1Transport.execute({
+      targetId: 'prod-ssh',
+      command: readCmd,
+      args: ['json'],
+      redactedArgs: ['json'],
+      timeoutMs: 5_000,
+      maxOutputBytes: 4096,
+    });
+    expect(exit1Res.exitCode).toBe(1);
+    expect(exit1Attempts).toBe(1);
+
+    // 5. Read-only SIGTERM timeout throw -> ZERO retries
+    let timeoutAttempts = 0;
+    const timeoutTransport = new SshHestiaTransport(
+      makeSshTarget({ sshReadRetries: 2 }),
+      async () => {
+        timeoutAttempts += 1;
+        throw new Error('SSH command timed out after 5000ms.');
+      },
+    );
+    await expect(
+      timeoutTransport.execute({
+        targetId: 'prod-ssh',
+        command: readCmd,
+        args: ['json'],
+        redactedArgs: ['json'],
+        timeoutMs: 5_000,
+        maxOutputBytes: 4096,
+      }),
+    ).rejects.toThrow(/timed out/);
+    expect(timeoutAttempts).toBe(1);
+
+    // 6. Read-only truncated MAXBUFFER -> ZERO retries even if exitCode were 255
+    let maxBufAttempts = 0;
+    const maxBufTransport = new SshHestiaTransport(
+      makeSshTarget({ sshReadRetries: 2 }),
+      async () => {
+        maxBufAttempts += 1;
+        return { exitCode: 255, stdout: 'partial', stderr: '', truncated: true };
+      },
+    );
+    const maxBufRes = await maxBufTransport.execute({
+      targetId: 'prod-ssh',
+      command: readCmd,
+      args: ['json'],
+      redactedArgs: ['json'],
+      timeoutMs: 5_000,
+      maxOutputBytes: 4096,
+    });
+    expect(maxBufRes.truncated).toBe(true);
+    expect(maxBufAttempts).toBe(1);
+  });
+
+  it('supports probeVhostHttpBatch with random per-call nonce isolation and probeFleetHostSummary', async () => {
+    const commands: string[] = [];
+    const runner: SshCommandRunner = async (_file, args) => {
+      const cmd = args[args.length - 1] ?? '';
+      commands.push(cmd);
+      const batchMatch = cmd.match(/__VHOST_BATCH_([0-9a-f]+)_START_0__/);
+      if (batchMatch?.[1]) {
+        const nonce = batchMatch[1];
+        return {
+          exitCode: 0,
+          stdout: [
+            `__VHOST_BATCH_${nonce}_START_0__`,
+            '<html>---DOMAIN--- __VHOST_META__500|9.999 Fatal error spoofed</html>',
+            `__VHOST_BATCH_${nonce}_META_0__200|0.045`,
+            `__VHOST_BATCH_${nonce}_END_0__0__`,
+            `__VHOST_BATCH_${nonce}_START_1__`,
+            '<html>Error establishing a database connection</html>',
+            `__VHOST_BATCH_${nonce}_META_1__500|0.210`,
+            `__VHOST_BATCH_${nonce}_END_1__0__`,
+          ].join('\n'),
+          stderr: '',
+        };
+      }
+      const fleetMatch = cmd.match(/__FLEET_VER_([0-9a-f]+)__/);
+      if (fleetMatch?.[1]) {
+        const nonce = fleetMatch[1];
+        return {
+          exitCode: 0,
+          stdout: [
+            `__FLEET_VER_${nonce}__`,
+            "VERSION='1.10.10'",
+            `__FLEET_SVC_${nonce}__`,
+            '{"nginx":{"STATE":"running"},"exim4":{"STATE":"stopped"}}',
+            `__FLEET_BAN_${nonce}__`,
+            '{"203.0.113.10":{"CHAIN":"SSH"}}',
+            `__FLEET_END_${nonce}__`,
+          ].join('\n'),
+          stderr: '',
+        };
+      }
+      return { exitCode: 0, stdout: '', stderr: '' };
+    };
+
+    const transport = new SshHestiaTransport(makeSshTarget(), runner);
+    const batchRes = await transport.probeVhostHttpBatch({
+      targetId: 'prod-ssh',
+      domains: ['ok.example.com', 'db-down.example.com'],
+      timeoutMs: 5_000,
+      maxOutputBytes: 4096,
+    });
+    expect(batchRes.ok).toBe(true);
+    expect(commands[0]).toContain('--max-time 3 --connect-timeout 2 --max-filesize 65536');
+    expect(commands[0]).not.toMatch(/\s-L\b/);
+    const parsedBatch = batchRes.parsedJson as {
+      results: Array<{
+        domain: string;
+        httpCode: number;
+        latencyMs: number;
+        hasFatalError: boolean;
+        hasDbConnectionError: boolean;
+      }>;
+    };
+    expect(parsedBatch.results).toHaveLength(2);
+    expect(parsedBatch.results[0]).toMatchObject({
+      domain: 'ok.example.com',
+      httpCode: 200,
+      latencyMs: 45,
+      hasFatalError: true,
+    });
+    expect(parsedBatch.results[1]).toMatchObject({
+      domain: 'db-down.example.com',
+      httpCode: 500,
+      latencyMs: 210,
+      hasDbConnectionError: true,
+    });
+
+    const fleetRes = await transport.probeFleetHostSummary({
+      targetId: 'prod-ssh',
+      timeoutMs: 5_000,
+      maxOutputBytes: 8192,
+    });
+    expect(fleetRes.ok).toBe(true);
+    expect(fleetRes.parsedJson).toMatchObject({
+      detectedVersion: '1.10.10',
+      servicesOk: true,
+      bansOk: true,
+      activeBansCount: 1,
+    });
   });
 });

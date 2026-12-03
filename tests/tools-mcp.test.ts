@@ -161,12 +161,12 @@ describe('HestiaCP MCP server and tools', () => {
     return { client, mock, registry };
   }
 
-  it('lists all 63 default read-only tools with readOnlyHint annotations', async () => {
+  it('lists all 66 default read-only tools with readOnlyHint annotations', async () => {
     const { client } = await setupConnectedClient();
     const result = await client.listTools();
     const names = result.tools.map((tool) => tool.name);
 
-    expect(names).toHaveLength(63);
+    expect(names).toHaveLength(66);
     expect(names).toEqual(
       expect.arrayContaining([
         'hestia_get_system_overview',
@@ -216,6 +216,9 @@ describe('HestiaCP MCP server and tools', () => {
         'hestia_mariadb_health',
         'hestia_fleet_health_matrix',
         'hestia_recent_audit_events',
+        'hestia_host_scorecard',
+        'hestia_ops_snapshot',
+        'hestia_ops_diff',
         'hestia_backup_verify_status',
         'hestia_search_commands',
         'hestia_describe_command',
@@ -515,8 +518,9 @@ describe('HestiaCP MCP server and tools', () => {
     expect(names).not.toContain('hestia_run_system');
     expect(names).not.toContain('hestia_update_firewall');
     expect(names).not.toContain('hestia_clean_garbage');
-    expect(names).not.toContain('hestia_harden_heal');
-    expect(listed.tools).toHaveLength(84);
+    expect(names).not.toContain('hestia_patch_nginx_txt_nocache');
+    expect(names).not.toContain('hestia_github_mirror_sync');
+    expect(listed.tools).toHaveLength(87);
 
     const preview = await client.callTool({
       name: 'hestia_add_mail_account',
@@ -596,7 +600,7 @@ describe('HestiaCP MCP server and tools', () => {
 
     const listed = await client.listTools();
     const fullNames = listed.tools.map((tool) => tool.name);
-    expect(listed.tools).toHaveLength(105);
+    expect(listed.tools).toHaveLength(108);
     expect(fullNames).toEqual(
       expect.arrayContaining([
         'hestia_add_firewall_ban',
@@ -817,7 +821,7 @@ describe('HestiaCP MCP server and tools', () => {
     expect(minimalSurface.serverOpsTools).toBe(0);
   });
 
-  it('matches hestia_get_capabilities surface.totalTools to listed tools for default (63) and full-optin (105)', async () => {
+  it('matches hestia_get_capabilities surface.totalTools across minimal (33), ops (57), default (66), and full-optin (108)', async () => {
     const defaultSetup = await setupConnectedClient();
     const defaultListed = await defaultSetup.client.listTools();
     const defaultCaps = await defaultSetup.client.callTool({
@@ -825,11 +829,39 @@ describe('HestiaCP MCP server and tools', () => {
       arguments: {},
     });
     const defaultSurface = (
-      defaultCaps.structuredContent as { surface: { totalTools: number; readOnlySurfaceOnly: boolean } }
+      defaultCaps.structuredContent as { surface: { totalTools: number; readOnlySurfaceOnly: boolean; serverOpsTools: number } }
     ).surface;
     expect(defaultSurface.totalTools).toBe(defaultListed.tools.length);
-    expect(defaultSurface.totalTools).toBe(63);
+    expect(defaultSurface.totalTools).toBe(66);
+    expect(defaultSurface.serverOpsTools).toBe(10);
     expect(defaultSurface.readOnlySurfaceOnly).toBe(true);
+
+    const opsRegistry = new TargetRegistry(createApiTarget().policy, [createApiTarget()], {
+      enabledToolsets: parseToolsets('ops'),
+    });
+    const opsMock = createMockTransport();
+    const opsServer = createHestiaMcpServer({
+      registry: opsRegistry,
+      transportFactory: opsMock.factory,
+      serverVersion: '0.8.0',
+    });
+    const opsClient = new Client({ name: 'toolset-ops-test', version: '0.8.0' });
+    const [opsC, opsS] = InMemoryTransport.createLinkedPair();
+    await opsServer.connect(opsS);
+    await opsClient.connect(opsC);
+    cleanups.push(async () => {
+      await opsClient.close();
+      await opsServer.close();
+    });
+    const opsListed = await opsClient.listTools();
+    const opsCaps = await opsClient.callTool({ name: 'hestia_get_capabilities', arguments: {} });
+    const opsSurface = (
+      opsCaps.structuredContent as { surface: { totalTools: number; serverOpsTools: number; readOnlySurfaceOnly: boolean } }
+    ).surface;
+    expect(opsListed.tools).toHaveLength(57);
+    expect(opsSurface.totalTools).toBe(57);
+    expect(opsSurface.serverOpsTools).toBe(10);
+    expect(opsSurface.readOnlySurfaceOnly).toBe(true);
 
     const base = createApiTarget();
     const fullTarget = createApiTarget({
@@ -850,7 +882,100 @@ describe('HestiaCP MCP server and tools', () => {
       fullCaps.structuredContent as { surface: { totalTools: number; readOnlySurfaceOnly: boolean } }
     ).surface;
     expect(fullSurface.totalTools).toBe(fullListed.tools.length);
-    expect(fullSurface.totalTools).toBe(105);
+    expect(fullSurface.totalTools).toBe(108);
     expect(fullSurface.readOnlySurfaceOnly).toBe(false);
+  });
+
+  it('emits notifications/progress when progressToken is provided and no-ops cleanly without one', async () => {
+    const { client } = await setupConnectedClient();
+    const progressEvents: Array<{ progress: number; total?: number; message?: string }> = [];
+
+    const withProgress = await client.callTool(
+      {
+        name: 'hestia_host_scorecard',
+        arguments: {},
+      },
+      {
+        onprogress: (p) => {
+          progressEvents.push(p);
+        },
+      },
+    );
+    expect(withProgress.isError).not.toBe(true);
+    expect(progressEvents.length).toBeGreaterThanOrEqual(2);
+    for (const evt of progressEvents) {
+      expect(evt.message).toBeDefined();
+      expect(evt.message).not.toContain('mock-access-key');
+      expect(evt.message).not.toContain('mock-secret-key');
+    }
+
+    const withoutProgress = await client.callTool({
+      name: 'hestia_host_scorecard',
+      arguments: {},
+    });
+    expect(withoutProgress.isError).not.toBe(true);
+  });
+
+  it('accepts full OpsSnapshot payloads exceeding 256 JSON elements in hestia_ops_diff', async () => {
+    const { client, mock } = await setupConnectedClient();
+
+    const services: Record<string, 'running' | 'stopped' | 'unknown'> = {};
+    for (let i = 0; i < 30; i += 1) {
+      services[`svc-${i}`] = 'running';
+    }
+    const listeningSockets = Array.from({ length: 50 }, (_, i) => ({
+      proto: 'tcp',
+      localAddress: '127.0.0.1',
+      port: 8000 + i,
+    }));
+    const domains = Array.from({ length: 40 }, (_, i) => ({
+      user: 'alice',
+      domain: `site-${i}.example.com`,
+      ssl: true,
+      sslForce: true,
+      backend: 'PHP-8.3',
+      suspended: false,
+    }));
+
+    const beforeSnapshot = {
+      schemaVersion: 1 as const,
+      capturedAt: '2026-12-03T11:00:00.000Z',
+      targetId: 'default',
+      scope: 'ssh-full' as const,
+      hestiaVersion: '1.10.10',
+      services,
+      listeningSockets,
+      sshd: { permitrootlogin: 'no', passwordauthentication: 'no' },
+      sysctl: { 'net.ipv4.tcp_syncookies': '1' },
+      fail2banJails: { sshd: 2, hestia: 0 },
+      crowdsecBouncers: [{ name: 'cs-firewall', type: 'crowdsec-firewall-bouncer', valid: true }],
+      domains,
+      apt: { pendingUpgrades: 0, securityUpgrades: 0 },
+      rebootRequired: false,
+    };
+
+    const afterSnapshot = {
+      ...beforeSnapshot,
+      capturedAt: '2026-12-03T11:10:00.000Z',
+      services: { ...services, 'svc-0': 'stopped' as const },
+    };
+
+    const diffRes = await client.callTool({
+      name: 'hestia_ops_diff',
+      arguments: {
+        before: beforeSnapshot,
+        after: afterSnapshot,
+      },
+    });
+    expect(diffRes.isError).not.toBe(true);
+    expect(mock.requests).toHaveLength(0);
+    const structured = diffRes.structuredContent as {
+      ok: boolean;
+      summary: { criticalCount: number; regressionsCount: number; totalChanges: number };
+    };
+    expect(structured.ok).toBe(true);
+    expect(structured.summary.criticalCount).toBeGreaterThanOrEqual(1);
+    expect(structured.summary.regressionsCount).toBeGreaterThanOrEqual(1);
+    expect(structured.summary.totalChanges).toBeGreaterThanOrEqual(1);
   });
 });

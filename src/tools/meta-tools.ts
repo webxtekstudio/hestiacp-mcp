@@ -253,7 +253,7 @@ export function registerMetaTools(
       inputSchema: RunReadInputSchema,
       annotations: META_READ_ANNOTATIONS,
     },
-    async ({ command, args, targetId, autoJson }) => {
+    async ({ command, args, targetId, autoJson }, ctx) => {
       const check = precheckCatalogRisk(command, 'read');
       if (!check.ok) {
         return check.result;
@@ -265,6 +265,7 @@ export function registerMetaTools(
         rawArgs: args ?? [],
         expectedRisk: 'read',
         autoJson: autoJson ?? true,
+        mcpContext: buildExecutorMcpContext(server, ctx),
       });
     },
   );
@@ -281,7 +282,7 @@ export function registerMetaTools(
         inputSchema: RunWriteInputSchema,
         annotations: META_WRITE_ANNOTATIONS,
       },
-      async ({ command, args, targetId, dryRun }) => {
+      async ({ command, args, targetId, dryRun }, ctx) => {
         const check = precheckCatalogRisk(command, 'write');
         if (!check.ok) {
           return check.result;
@@ -294,6 +295,7 @@ export function registerMetaTools(
           expectedRisk: 'write',
           dryRun,
           autoJson: false,
+          mcpContext: buildExecutorMcpContext(server, ctx),
         });
       },
     );

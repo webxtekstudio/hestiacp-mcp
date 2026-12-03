@@ -2,18 +2,29 @@ import { accessSync, constants, lstatSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { getCatalogStats } from '../catalog/query.js';
 import { EMPTY_OVERLAY_CONFIG } from '../config/overlay.js';
+import { readSafeLocalFile } from '../config/safe-fs.js';
 import { TargetRegistry } from '../config/target-registry.js';
 import { parseToolsets, TOOLSET_NAMES, type ToolsetName } from '../config/toolsets.js';
 import { KnowledgeRepository } from '../knowledge/loader.js';
 import { validateAuditLogPath } from '../security/audit-log.js';
 import { collectTargetSecrets, redactError, redactText } from '../security/redact.js';
 import type { TargetPolicy } from '../security/types.js';
+import { safeJsonParse } from '../transport/api-transport.js';
 import { createTransport } from '../transport/factory.js';
 import type { TransportKind } from '../transport/types.js';
 import type { TransportFactory } from '../tools/executor.js';
 
 export interface DoctorCheckResult {
   readonly name: string;
+  readonly ok: boolean;
+  readonly detail: string;
+}
+
+export type DoctorSecurityStatus = 'ok' | 'warn' | 'fail';
+
+export interface DoctorSecurityCheckResult {
+  readonly name: string;
+  readonly status: DoctorSecurityStatus;
   readonly ok: boolean;
   readonly detail: string;
 }
@@ -39,9 +50,11 @@ export interface DoctorReport {
   readonly serverVersion: string;
   readonly nodeVersion: string;
   readonly probeRequested: boolean;
+  readonly securityRequested?: boolean;
   readonly enabledToolsets: readonly ToolsetName[];
   readonly auditLogConfigured: boolean;
   readonly checks: readonly DoctorCheckResult[];
+  readonly securityChecks?: readonly DoctorSecurityCheckResult[];
   readonly targets: readonly DoctorTargetReport[];
 }
 
@@ -54,11 +67,13 @@ export interface RunDoctorCliOptions {
   readonly registry?: TargetRegistry;
   readonly transportFactory?: TransportFactory;
   readonly knowledgeDir?: string;
+  readonly platform?: NodeJS.Platform;
 }
 
 const EXPECTED_CATALOG_COMMAND_COUNT = 526;
 const EXPECTED_BUNDLED_KNOWLEDGE_COUNT = 16;
 const POSIX_GROUP_WORLD_WRITE_MASK = 0o022;
+const POSIX_GROUP_WORLD_ANY_MASK = 0o077;
 
 function formatRiskPosture(policy: TargetPolicy): string {
   const enabled: string[] = [];
@@ -82,6 +97,7 @@ function collectEnvSecrets(env: NodeJS.ProcessEnv): string[] {
 function checkAuditLogSafety(
   rawAuditPath: string | undefined,
   secrets: readonly string[],
+  platform: NodeJS.Platform,
 ): DoctorCheckResult {
   if (!rawAuditPath || rawAuditPath.trim().length === 0) {
     return {
@@ -102,7 +118,7 @@ function checkAuditLogSafety(
           detail: 'Configured audit log path exists and is a symlink or non-regular file.',
         };
       }
-      if (process.platform !== 'win32' && (stat.mode & POSIX_GROUP_WORLD_WRITE_MASK) !== 0) {
+      if (platform !== 'win32' && (stat.mode & POSIX_GROUP_WORLD_WRITE_MASK) !== 0) {
         return {
           name: 'auditLog',
           ok: false,
@@ -150,6 +166,485 @@ function checkAuditLogSafety(
   }
 }
 
+interface RawServersProfile {
+  readonly transport?: unknown;
+  readonly accessKey?: unknown;
+  readonly secretKey?: unknown;
+  readonly privateKeyPath?: unknown;
+  readonly knownHostsPath?: unknown;
+  readonly sshExecMode?: unknown;
+  readonly strictHostKeyChecking?: unknown;
+  readonly policy?: Record<string, unknown>;
+}
+
+interface RawServersSnapshot {
+  readonly targets: Readonly<Record<string, RawServersProfile>>;
+}
+
+function inspectRegularFileSecurity(
+  name: string,
+  rawPath: string,
+  options: {
+    readonly platform: NodeJS.Platform;
+    readonly forbiddenModeMask?: number;
+    readonly missingIsFail: boolean;
+    readonly secrets: readonly string[];
+  },
+): DoctorSecurityCheckResult {
+  const resolved = path.resolve(rawPath.trim());
+  try {
+    const stat = lstatSync(resolved);
+    if (stat.isSymbolicLink() || !stat.isFile()) {
+      return {
+        name,
+        status: 'fail',
+        ok: false,
+        detail: `Path exists and is a symlink or non-regular file (${resolved}).`,
+      };
+    }
+    if (options.forbiddenModeMask !== undefined) {
+      if (options.platform === 'win32') {
+        return {
+          name,
+          status: 'ok',
+          ok: true,
+          detail: `Regular file verified (${resolved}); POSIX mode check skipped on win32 (verify NTFS ACLs).`,
+        };
+      }
+      if ((stat.mode & options.forbiddenModeMask) !== 0) {
+        return {
+          name,
+          status: 'fail',
+          ok: false,
+          detail: `Permissions too open (${(stat.mode & 0o777).toString(8)}) on ${resolved}; expected mask ${(0o777 & ~options.forbiddenModeMask).toString(8)} or stricter.`,
+        };
+      }
+    }
+    return {
+      name,
+      status: 'ok',
+      ok: true,
+      detail: `Regular file and permissions verified (${resolved}).`,
+    };
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    if (code === 'ENOENT' && !options.missingIsFail) {
+      return {
+        name,
+        status: 'ok',
+        ok: true,
+        detail: `File does not yet exist (${resolved}).`,
+      };
+    }
+    return {
+      name,
+      status: 'fail',
+      ok: false,
+      detail:
+        code === 'ENOENT'
+          ? `Configured file does not exist (${resolved}).`
+          : redactError(error, options.secrets),
+    };
+  }
+}
+
+function inspectDirectorySecurity(
+  name: string,
+  rawPath: string,
+  options: {
+    readonly platform: NodeJS.Platform;
+    readonly forbiddenModeMask: number;
+    readonly secrets: readonly string[];
+  },
+): DoctorSecurityCheckResult {
+  const resolved = path.resolve(rawPath.trim());
+  try {
+    const stat = lstatSync(resolved);
+    if (stat.isSymbolicLink() || !stat.isDirectory()) {
+      return {
+        name,
+        status: 'fail',
+        ok: false,
+        detail: `Path must be a regular non-symlink directory (${resolved}).`,
+      };
+    }
+    if (options.platform === 'win32') {
+      return {
+        name,
+        status: 'ok',
+        ok: true,
+        detail: `Directory verified (${resolved}); POSIX mode check skipped on win32 (verify NTFS ACLs).`,
+      };
+    }
+    if ((stat.mode & options.forbiddenModeMask) !== 0) {
+      return {
+        name,
+        status: 'fail',
+        ok: false,
+        detail: `Directory permissions too open (${(stat.mode & 0o777).toString(8)}) on ${resolved}.`,
+      };
+    }
+    return {
+      name,
+      status: 'ok',
+      ok: true,
+      detail: `Regular directory and permissions verified (${resolved}).`,
+    };
+  } catch (error) {
+    return {
+      name,
+      status: 'fail',
+      ok: false,
+      detail: redactError(error, options.secrets),
+    };
+  }
+}
+
+function tryReadRawServersFile(rawPath: string | undefined): RawServersSnapshot | undefined {
+  if (!rawPath || rawPath.trim().length === 0) {
+    return undefined;
+  }
+  try {
+    const text = readSafeLocalFile(rawPath.trim(), {
+      maxBytes: 262_144,
+      skipPosixPermissionCheck: true,
+      label: 'HESTIACP_SERVERS_FILE',
+    });
+    const parsed = safeJsonParse(text) as { targets?: unknown } | null;
+    if (!parsed || typeof parsed !== 'object' || !parsed.targets || typeof parsed.targets !== 'object') {
+      return undefined;
+    }
+    return { targets: parsed.targets as Readonly<Record<string, RawServersProfile>> };
+  } catch {
+    return undefined;
+  }
+}
+
+function collectRiskyPolicyFlags(policy: TargetPolicy): string[] {
+  const flags: string[] = [];
+  if (policy.allowWrite) flags.push('allowWrite');
+  if (policy.allowDestructive) flags.push('allowDestructive');
+  if (policy.allowSystem) flags.push('allowSystem');
+  if (policy.allowNonInteractiveConfirm) flags.push('allowNonInteractiveConfirm');
+  if (policy.allowUnverifiedVersion) flags.push('allowUnverifiedVersion');
+  if (policy.allowInsecureHttp) flags.push('allowInsecureHttp');
+  return flags;
+}
+
+function runSecurityPostureAudit(options: {
+  readonly env: NodeJS.ProcessEnv;
+  readonly registry?: TargetRegistry;
+  readonly auditLogPath?: string;
+  readonly auditLogConfigured: boolean;
+  readonly platform: NodeJS.Platform;
+  readonly secrets: readonly string[];
+}): DoctorSecurityCheckResult[] {
+  const results: DoctorSecurityCheckResult[] = [];
+  const serversFilePath = options.env.HESTIACP_SERVERS_FILE?.trim();
+  const overlayDirPath = options.env.HESTIACP_OVERLAY_DIR?.trim();
+
+  if (serversFilePath) {
+    results.push(
+      inspectRegularFileSecurity('security:serversFile', serversFilePath, {
+        platform: options.platform,
+        forbiddenModeMask: POSIX_GROUP_WORLD_ANY_MASK,
+        missingIsFail: true,
+        secrets: options.secrets,
+      }),
+    );
+  }
+
+  if (options.auditLogPath && options.auditLogPath.trim().length > 0) {
+    const resolvedAudit = path.resolve(options.auditLogPath.trim());
+    try {
+      lstatSync(resolvedAudit);
+      results.push(
+        inspectRegularFileSecurity('security:auditLog', resolvedAudit, {
+          platform: options.platform,
+          forbiddenModeMask: POSIX_GROUP_WORLD_WRITE_MASK,
+          missingIsFail: false,
+          secrets: options.secrets,
+        }),
+      );
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | undefined)?.code;
+      if (code === 'ENOENT') {
+        const parentDir = path.dirname(resolvedAudit);
+        results.push(
+          inspectDirectorySecurity('security:auditLogParent', parentDir, {
+            platform: options.platform,
+            forbiddenModeMask: POSIX_GROUP_WORLD_WRITE_MASK,
+            secrets: options.secrets,
+          }),
+        );
+      } else {
+        results.push({
+          name: 'security:auditLog',
+          status: 'fail',
+          ok: false,
+          detail: redactError(error, options.secrets),
+        });
+      }
+    }
+  }
+
+  if (overlayDirPath) {
+    results.push(
+      inspectDirectorySecurity('security:overlayDir', overlayDirPath, {
+        platform: options.platform,
+        forbiddenModeMask: POSIX_GROUP_WORLD_WRITE_MASK,
+        secrets: options.secrets,
+      }),
+    );
+  }
+
+  const rawServers = tryReadRawServersFile(serversFilePath);
+  if (rawServers) {
+    for (const [targetId, profile] of Object.entries(rawServers.targets)) {
+      if (
+        profile.transport === 'api' &&
+        ((typeof profile.accessKey === 'string' && profile.accessKey.trim().length > 0) ||
+          (typeof profile.secretKey === 'string' && profile.secretKey.trim().length > 0))
+      ) {
+        results.push({
+          name: `security:inlineSecrets:${targetId}`,
+          status: 'warn',
+          ok: true,
+          detail: `Target "${targetId}" uses inline plaintext accessKey/secretKey in servers.json; prefer accessKeyEnv/secretKeyEnv.`,
+        });
+      }
+    }
+  }
+
+  const targetConfigs = options.registry
+    ? options.registry.listTargetIds().map((id) => options.registry!.get(id))
+    : [];
+
+  if (targetConfigs.length > 0) {
+    for (const target of targetConfigs) {
+      if (target.transport === 'ssh') {
+        if (target.privateKeyPath) {
+          results.push(
+            inspectRegularFileSecurity(`security:privateKey:${target.id}`, target.privateKeyPath, {
+              platform: options.platform,
+              forbiddenModeMask: POSIX_GROUP_WORLD_ANY_MASK,
+              missingIsFail: true,
+              secrets: options.secrets,
+            }),
+          );
+        }
+        if (target.knownHostsPath) {
+          results.push(
+            inspectRegularFileSecurity(`security:knownHosts:${target.id}`, target.knownHostsPath, {
+              platform: options.platform,
+              missingIsFail: true,
+              secrets: options.secrets,
+            }),
+          );
+        } else {
+          results.push({
+            name: `security:knownHosts:${target.id}`,
+            status: 'warn',
+            ok: true,
+            detail: `Target "${target.id}" has unset knownHostsPath; configure a dedicated pinned known_hosts file.`,
+          });
+        }
+        if (target.sshExecMode === 'direct') {
+          results.push({
+            name: `security:sshExecMode:${target.id}`,
+            status: 'warn',
+            ok: true,
+            detail: `Target "${target.id}" uses sshExecMode=direct; prefer least-privilege sudo mode where possible.`,
+          });
+        }
+        if (target.strictHostKeyChecking === 'accept-new') {
+          results.push({
+            name: `security:strictHostKeyChecking:${target.id}`,
+            status: 'warn',
+            ok: true,
+            detail: `Target "${target.id}" uses strictHostKeyChecking=accept-new; prefer "yes" with pinned knownHostsPath.`,
+          });
+        }
+      }
+    }
+  } else if (rawServers) {
+    for (const [targetId, profile] of Object.entries(rawServers.targets)) {
+      if (profile.transport !== 'ssh') continue;
+      if (typeof profile.privateKeyPath === 'string' && profile.privateKeyPath.trim().length > 0) {
+        results.push(
+          inspectRegularFileSecurity(`security:privateKey:${targetId}`, profile.privateKeyPath, {
+            platform: options.platform,
+            forbiddenModeMask: POSIX_GROUP_WORLD_ANY_MASK,
+            missingIsFail: true,
+            secrets: options.secrets,
+          }),
+        );
+      }
+      if (typeof profile.knownHostsPath === 'string' && profile.knownHostsPath.trim().length > 0) {
+        results.push(
+          inspectRegularFileSecurity(`security:knownHosts:${targetId}`, profile.knownHostsPath, {
+            platform: options.platform,
+            missingIsFail: true,
+            secrets: options.secrets,
+          }),
+        );
+      } else {
+        results.push({
+          name: `security:knownHosts:${targetId}`,
+          status: 'warn',
+          ok: true,
+          detail: `Target "${targetId}" has unset knownHostsPath; configure a dedicated pinned known_hosts file.`,
+        });
+      }
+      if ((profile.sshExecMode ?? 'direct') === 'direct') {
+        results.push({
+          name: `security:sshExecMode:${targetId}`,
+          status: 'warn',
+          ok: true,
+          detail: `Target "${targetId}" uses sshExecMode=direct; prefer least-privilege sudo mode where possible.`,
+        });
+      }
+      if (profile.strictHostKeyChecking === 'accept-new') {
+        results.push({
+          name: `security:strictHostKeyChecking:${targetId}`,
+          status: 'warn',
+          ok: true,
+          detail: `Target "${targetId}" uses strictHostKeyChecking=accept-new; prefer "yes" with pinned knownHostsPath.`,
+        });
+      }
+    }
+  } else {
+    const envPrivateKey = options.env.HESTIACP_SSH_PRIVATE_KEY_PATH?.trim();
+    const envKnownHosts = options.env.HESTIACP_SSH_KNOWN_HOSTS_PATH?.trim();
+    const envTransport = options.env.HESTIACP_TRANSPORT?.trim().toLowerCase();
+    const isSshEnv =
+      envTransport === 'ssh' ||
+      Boolean(
+        options.env.HESTIACP_SSH_HOST?.trim() ||
+          options.env.HESTIACP_SSH_USER?.trim() ||
+          envPrivateKey ||
+          envKnownHosts,
+      );
+    if (isSshEnv) {
+      if (envPrivateKey) {
+        results.push(
+          inspectRegularFileSecurity('security:privateKey:default', envPrivateKey, {
+            platform: options.platform,
+            forbiddenModeMask: POSIX_GROUP_WORLD_ANY_MASK,
+            missingIsFail: true,
+            secrets: options.secrets,
+          }),
+        );
+      }
+      if (envKnownHosts) {
+        results.push(
+          inspectRegularFileSecurity('security:knownHosts:default', envKnownHosts, {
+            platform: options.platform,
+            missingIsFail: true,
+            secrets: options.secrets,
+          }),
+        );
+      } else {
+        results.push({
+          name: 'security:knownHosts:default',
+          status: 'warn',
+          ok: true,
+          detail: 'knownHostsPath is unset; configure HESTIACP_SSH_KNOWN_HOSTS_PATH.',
+        });
+      }
+      const envExecMode = (options.env.HESTIACP_SSH_EXEC_MODE ?? 'direct').trim().toLowerCase();
+      if (envExecMode === 'direct') {
+        results.push({
+          name: 'security:sshExecMode:default',
+          status: 'warn',
+          ok: true,
+          detail: 'sshExecMode=direct; prefer least-privilege sudo mode where possible.',
+        });
+      }
+      const envStrict = (options.env.HESTIACP_SSH_STRICT_HOST_KEY_CHECKING ?? 'yes')
+        .trim()
+        .toLowerCase();
+      if (envStrict === 'accept-new') {
+        results.push({
+          name: 'security:strictHostKeyChecking:default',
+          status: 'warn',
+          ok: true,
+          detail: 'strictHostKeyChecking=accept-new; prefer "yes" with pinned known_hosts.',
+        });
+      }
+    }
+  }
+
+  const riskyFlags = new Set<string>();
+  let mutationsEnabled = false;
+  if (options.registry) {
+    const defaultRisky = collectRiskyPolicyFlags(options.registry.getDefaultPolicy());
+    for (const flag of defaultRisky) riskyFlags.add(flag);
+    for (const target of targetConfigs) {
+      for (const flag of collectRiskyPolicyFlags(target.policy)) {
+        riskyFlags.add(flag);
+      }
+    }
+    const caps = options.registry.getEffectiveSurfaceCapabilities();
+    mutationsEnabled =
+      options.registry.isToolsetEnabled('mutations') &&
+      (caps.allowWrite || caps.allowDestructive || caps.allowSystem);
+  } else {
+    const boolTrue = (val: string | undefined) => {
+      const lower = val?.trim().toLowerCase();
+      return lower === 'true' || lower === '1' || lower === 'yes';
+    };
+    if (boolTrue(options.env.HESTIACP_ALLOW_WRITE)) {
+      riskyFlags.add('allowWrite');
+      mutationsEnabled = true;
+    }
+    if (boolTrue(options.env.HESTIACP_ALLOW_DESTRUCTIVE)) {
+      riskyFlags.add('allowDestructive');
+      mutationsEnabled = true;
+    }
+    if (boolTrue(options.env.HESTIACP_ALLOW_SYSTEM)) {
+      riskyFlags.add('allowSystem');
+      mutationsEnabled = true;
+    }
+    if (boolTrue(options.env.HESTIACP_ALLOW_NON_INTERACTIVE_CONFIRM)) {
+      riskyFlags.add('allowNonInteractiveConfirm');
+    }
+    if (boolTrue(options.env.HESTIACP_ALLOW_UNVERIFIED_VERSION)) {
+      riskyFlags.add('allowUnverifiedVersion');
+    }
+    if (boolTrue(options.env.HESTIACP_ALLOW_INSECURE_HTTP)) {
+      riskyFlags.add('allowInsecureHttp');
+    }
+  }
+
+  if (riskyFlags.size > 0) {
+    results.push({
+      name: 'security:riskyFlags',
+      status: 'warn',
+      ok: true,
+      detail: `Permissive policy flags enabled: ${[...riskyFlags].join(', ')}.`,
+    });
+  } else {
+    results.push({
+      name: 'security:riskyFlags',
+      status: 'ok',
+      ok: true,
+      detail: 'All write, destructive, system, non-interactive, unverified-version, and insecure-HTTP flags are disabled.',
+    });
+  }
+
+  if (mutationsEnabled && !options.auditLogConfigured) {
+    results.push({
+      name: 'security:mutationAuditLog',
+      status: 'warn',
+      ok: true,
+      detail: 'Mutations are enabled while HESTIACP_AUDIT_LOG is unset; audit trail is memory-only.',
+    });
+  }
+
+  return results;
+}
+
 function formatHumanReport(report: DoctorReport): string {
   const lines: string[] = [
     `hestiacp-mcp doctor v${report.serverVersion} (${report.ok ? 'PASS' : 'FAIL'})`,
@@ -162,6 +657,15 @@ function formatHumanReport(report: DoctorReport): string {
 
   for (const check of report.checks) {
     lines.push(`  [${check.ok ? 'OK' : 'FAIL'}] ${check.name}: ${check.detail}`);
+  }
+
+  if (report.securityRequested && report.securityChecks) {
+    lines.push('');
+    lines.push('Security Posture:');
+    for (const sec of report.securityChecks) {
+      const badge = sec.status === 'ok' ? 'OK' : sec.status === 'warn' ? 'WARN' : 'FAIL';
+      lines.push(`  [${badge}] ${sec.name}: ${sec.detail}`);
+    }
   }
 
   lines.push('');
@@ -193,6 +697,8 @@ export async function runDoctorCli(options: RunDoctorCliOptions): Promise<number
   const writeStdout = options.stdout ?? ((s: string) => process.stdout.write(s));
   const jsonOutput = options.argv.includes('--json');
   const probeRequested = options.argv.includes('--probe');
+  const securityRequested = options.argv.includes('--security');
+  const platform = options.platform ?? process.platform;
   const transportFactory = options.transportFactory ?? createTransport;
   const envSecrets = collectEnvSecrets(options.env);
 
@@ -311,7 +817,7 @@ export async function runDoctorCli(options: RunDoctorCliOptions): Promise<number
   // 6. Audit log path check
   const auditLogPath = registry?.getAuditLogPath() ?? options.env.HESTIACP_AUDIT_LOG;
   const auditLogConfigured = Boolean(auditLogPath && auditLogPath.trim().length > 0);
-  checks.push(checkAuditLogSafety(auditLogPath, envSecrets));
+  checks.push(checkAuditLogSafety(auditLogPath, envSecrets, platform));
 
   // 7. Target profiles and optional read-only probes
   const targetReports: DoctorTargetReport[] = [];
@@ -368,19 +874,34 @@ export async function runDoctorCli(options: RunDoctorCliOptions): Promise<number
     }
   }
 
+  const securityChecks = securityRequested
+    ? runSecurityPostureAudit({
+        env: options.env,
+        registry,
+        auditLogPath,
+        auditLogConfigured,
+        platform,
+        secrets: envSecrets,
+      })
+    : undefined;
+
   const allChecksOk = checks.every((check) => check.ok);
   const allProbesOk =
     !probeRequested ||
     targetReports.every((target) => target.probe?.reachable === true);
+  const allSecurityOk =
+    !securityChecks || securityChecks.every((check) => check.status !== 'fail');
 
   const report: DoctorReport = {
-    ok: allChecksOk && allProbesOk,
+    ok: allChecksOk && allProbesOk && allSecurityOk,
     serverVersion: options.serverVersion,
     nodeVersion,
     probeRequested,
+    ...(securityRequested ? { securityRequested: true } : {}),
     enabledToolsets,
     auditLogConfigured,
     checks,
+    ...(securityChecks ? { securityChecks } : {}),
     targets: targetReports,
   };
 

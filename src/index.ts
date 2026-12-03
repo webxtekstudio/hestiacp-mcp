@@ -3,6 +3,7 @@
 import { readFileSync } from 'node:fs';
 import { StdioServerTransport } from '@modelcontextprotocol/server/stdio';
 import { runDoctorCli } from './cli/doctor.js';
+import { runInitCli } from './cli/init.js';
 import { TargetRegistry } from './config/target-registry.js';
 import { redactError } from './security/redact.js';
 import { createHestiaMcpServer } from './server.js';
@@ -11,9 +12,9 @@ function readPackageVersion(): string {
   try {
     const pkgPath = new URL('../package.json', import.meta.url);
     const parsed = JSON.parse(readFileSync(pkgPath, 'utf8')) as { version?: unknown };
-    return typeof parsed.version === 'string' && parsed.version.length > 0 ? parsed.version : '0.7.1';
+    return typeof parsed.version === 'string' && parsed.version.length > 0 ? parsed.version : '0.8.0';
   } catch {
-    return '0.7.1';
+    return '0.8.0';
   }
 }
 
@@ -27,13 +28,22 @@ function formatHelpText(serverVersion: string): string {
     '',
     'Usage:',
     '  hestiacp-mcp                     Start the MCP server over stdio (default)',
+    '  hestiacp-mcp init [options]      Print stdout-only MCP client and servers.json snippets',
     '  hestiacp-mcp doctor [options]    Run pre-flight config, catalog, knowledge, and target checks',
     '  hestiacp-mcp --version | -v      Print package version and exit',
     '  hestiacp-mcp --help | -h         Print this help text and exit',
     '',
+    'Init options:',
+    '  --client <name>                  claude | cursor | vscode | codex | generic (default: generic)',
+    '  --transport <kind>               ssh | api (default: ssh)',
+    '  --toolsets <value>               minimal | ops | all | comma-separated list (default: ops)',
+    '  --target <id>                    Target identifier (default: default)',
+    '  --json                           Emit machine-readable JSON output',
+    '',
     'Doctor options:',
     '  --json                           Emit machine-readable JSON diagnostics',
     '  --probe                          Run strictly read-only target version probes',
+    '  --security                       Run offline security posture audit (permissions, keys, flags)',
     '',
     'Key environment variables:',
     '  HESTIACP_TRANSPORT               "api" or "ssh"',
@@ -41,6 +51,8 @@ function formatHelpText(serverVersion: string): string {
     '  HESTIACP_TOOLSETS                "all" (default), "minimal", "ops", or comma-separated toolsets',
     '  HESTIACP_AUDIT_LOG               Optional JSONL audit ledger file path',
     '  HESTIACP_OVERLAY_DIR             Optional local overlay directory',
+    '  HESTIACP_SSH_MAX_CONCURRENT      Per-target SSH concurrency limit (1..16, default: 4)',
+    '  HESTIACP_SSH_READ_RETRIES        Read-only SSH exit-255 retry count (0..2, default: 1)',
     '',
   ].join('\n');
 }
@@ -56,6 +68,15 @@ async function main(): Promise<void> {
 
   if (subcommand === '--help' || subcommand === '-h') {
     process.stdout.write(formatHelpText(serverVersion));
+    return;
+  }
+
+  if (subcommand === 'init') {
+    const exitCode = runInitCli({
+      argv: process.argv.slice(3),
+      serverVersion,
+    });
+    process.exitCode = exitCode;
     return;
   }
 

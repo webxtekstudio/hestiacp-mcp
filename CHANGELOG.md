@@ -2,6 +2,26 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.8.0] - 2026-12-03
+
+### Added
+
+- **Transport Resiliency & Batched SSH Probes (`src/transport/ssh-transport.ts`, `src/config/env.ts`, `src/security/types.ts`):**
+  - Added shared per-target SSH concurrency semaphore (`HESTIACP_SSH_MAX_CONCURRENT`, default `4`, clamped `1..16`) across all `SshHestiaTransport` execution methods with a bounded `64`-waiter queue (fail-closed on overflow), `Math.min(timeoutMs, 30_000)` acquire timeout, and clean `close()` waiter rejection.
+  - Added strictly read-only SSH exit-`255` retries (`HESTIACP_SSH_READ_RETRIES`, default `1`, clamped `0..2`, releasing the semaphore slot before jittered backoff) that never retry mutations, toolkit/overlay executions, non-255 exits, `SIGTERM` timeouts, or `MAXBUFFER` overflows.
+  - Expanded `STATIC_HEALTH_CHECK_IDS` (`22` -> `24`) with `host_scorecard_probe` and `ops_snapshot_probe`, and added nonce-isolated batched probes (`probeVhostHttpBatch` with `VHOST_BATCH_SIZE = 8` for `hestia_vhost_http_probe`, and `probeFleetHostSummary` for `hestia_fleet_health_matrix`).
+- **Executive SRE Triage & Change-Window Diffing (`src/tools/serverops.ts`, `SERVEROPS_TOOL_COUNT` `7` -> `10`, expanding surface to `57` `ops` / `66` default read-only / `87` `allowWrite` / `108` full-optin tools; `minimal` remains `33`):**
+  - `hestia_host_scorecard`: 0-100 deterministic health and hardening scorecard (`healthy` / `degraded` / `critical`) with static hardcoded remediations and graceful `api-partial` REST API fallback.
+  - `hestia_ops_snapshot`: Stateless, redacted host baseline digest (`<= 128 KiB`) capturing services, listening sockets (`ss -tuln` without `-p`/cmdlines), `sshd -T`/sysctl subset, Fail2Ban jail ban counts, CrowdSec bouncer summary, domain PHP/SSL summary, and pending APT/reboot state.
+  - `hestia_ops_diff`: Pure-local change-window regression detector comparing `before` and `after` (or live `targetId`) snapshots (`<= 256 KiB` cap, strict Zod schema, `safeJsonParse` prototype-pollution guard) returning `critical | warn | info` findings.
+- **MCP SDK v2.4.0 Protocol Ergonomics:**
+  - Native `completion/complete` on `hestia://knowledge/{topic}` (`src/resources/register-resources.ts`) and prompt `targetId` (`src/prompts/register-prompts.ts`, `completable(...).optional()`), capped at `100` items with control-character filtering, zero network I/O, and zero host/user/secret leakage.
+  - Best-effort `notifications/progress` (`reportToolProgress` in `src/tools/mcp-context.ts`, wired across `src/tools/executor.ts`, `meta-tools.ts`, `diagnostics.ts`, `forensics.ts`, and `serverops.ts`) emitting static redacted phase messages when `progressToken` is present and safely no-oping otherwise.
+- **Zero-Friction CLI Onboarding & Security Posture Gate (`src/cli/init.ts`, `src/cli/doctor.ts`, `src/index.ts`, `examples/`):**
+  - Added stdout-only `hestiacp-mcp init` supporting `--client claude|cursor|vscode|codex|generic`, `--transport ssh|api`, `--toolsets minimal|ops|all|<list>`, `--target <id>`, and `--json` (zero disk writes, never reads `process.env` secrets or `~/.ssh`, emits `*Env` placeholders and `StrictHostKeyChecking=yes`).
+  - Added additive `hestiacp-mcp doctor --security` auditing symlinks, regular-file checks, POSIX mode bits (`0600`/`0400` on `servers.json`/keys, `0o022` on audit log/overlay dir, clean `OK` NTFS ACL skip on `win32`), inline plaintext secrets, `sshExecMode=direct`, `strictHostKeyChecking=accept-new`, enabled risky flags, and unset `HESTIACP_AUDIT_LOG` when mutations are enabled.
+  - Added Debian 12 / HestiaCP 1.10.10 least-privilege sudoers entries to `examples/sudoers.hestiacp-mcp.example` (`/usr/sbin/sshd -T`, `/usr/sbin/sysctl *`, `/usr/sbin/nft list table ip6 hestia_ipv6_guard`, `/usr/bin/stat -c %s /var/log/exim4/paniclog`, `/usr/bin/ss -tuln`).
+
 ## [0.7.1] - 2026-12-03
 
 ### Fixed

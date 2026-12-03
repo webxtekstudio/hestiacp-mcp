@@ -476,4 +476,45 @@ describe('diagnostic read-only tools', () => {
       'INVALID_ARGUMENTS',
     );
   });
+
+  it('hestia_ssl_expiry_audit emits redacted static progress notifications when progressToken is requested', async () => {
+    const { client: apiClient } = await setupApiDiagnostics((req) => {
+      if (req.command.name === 'v-list-users') {
+        return { stdout: JSON.stringify({ opsuser: {} }) };
+      }
+      if (req.command.name === 'v-list-web-domains') {
+        return { stdout: JSON.stringify({ 'app.example.com': { SSL: 'yes' } }) };
+      }
+      if (req.command.name === 'v-list-mail-domains') {
+        return { stdout: JSON.stringify({}) };
+      }
+      return {
+        stdout: JSON.stringify({
+          'app.example.com': {
+            SUBJECT: 'app.example.com',
+            ISSUER: 'R10',
+            NOT_BEFORE: '2026-01-01',
+            NOT_AFTER: '2027-06-01',
+          },
+        }),
+      };
+    });
+
+    const events: Array<{ progress: number; total?: number; message?: string }> = [];
+    const res = await apiClient.callTool(
+      {
+        name: 'hestia_ssl_expiry_audit',
+        arguments: {},
+      },
+      {
+        onprogress: (p) => {
+          events.push({ progress: p.progress, total: p.total, message: p.message });
+        },
+      },
+    );
+    expect(res.isError).not.toBe(true);
+    expect(events.length).toBeGreaterThanOrEqual(2);
+    expect(events.some((e) => e.progress === 1 && e.total === 1)).toBe(true);
+    expect(JSON.stringify(events)).not.toContain('api-secret-key-secret');
+  });
 });

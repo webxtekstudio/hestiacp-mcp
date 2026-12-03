@@ -57,6 +57,11 @@ export interface ExecutorMcpContext {
   readonly clientSupportsElicitation: boolean;
   readonly inputResponses?: InputResponses | Record<string, unknown>;
   readonly requestState?: string;
+  readonly reportProgress?: (
+    progress: number,
+    total?: number,
+    message?: string,
+  ) => Promise<void>;
 }
 
 export interface ExecuteHestiaCommandInput {
@@ -897,7 +902,21 @@ export function createHestiaExecutor(options: CreateHestiaExecutorOptions): Hest
         }
       }
 
+      const reportProgress = input.mcpContext?.reportProgress;
+      const emitProgress = Boolean(reportProgress);
+
       try {
+        if (emitProgress) {
+          try {
+            await reportProgress!(
+              0,
+              1,
+              redactText(`Running ${invocation.command.name} on target ${target.id}`, allSecrets),
+            );
+          } catch {
+            // Ignore progress notification failures.
+          }
+        }
         const result = await transport.execute({
           targetId: invocation.targetId,
           command: invocation.command,
@@ -906,6 +925,20 @@ export function createHestiaExecutor(options: CreateHestiaExecutorOptions): Hest
           timeoutMs: invocation.timeoutMs,
           maxOutputBytes: invocation.maxOutputBytes,
         });
+        if (emitProgress) {
+          try {
+            await reportProgress!(
+              1,
+              1,
+              redactText(
+                `Completed ${invocation.command.name} on target ${target.id} (exit=${result.exitCode})`,
+                allSecrets,
+              ),
+            );
+          } catch {
+            // Ignore progress notification failures.
+          }
+        }
 
         recordAuditEventSafe({
           targetId: target.id,
@@ -1213,7 +1246,21 @@ export function createHestiaExecutor(options: CreateHestiaExecutorOptions): Hest
         }
       }
 
+      const reportProgress = input.mcpContext?.reportProgress;
+      const emitProgress = Boolean(reportProgress);
+
       try {
+        if (emitProgress) {
+          try {
+            await reportProgress!(
+              0,
+              1,
+              redactText(`Running ${input.definition.name} on target ${target.id}`, secrets),
+            );
+          } catch {
+            // Ignore progress notification failures.
+          }
+        }
         const result = await transport.executeOverlayCommand({
           targetId: target.id,
           name: input.definition.name,
@@ -1222,6 +1269,20 @@ export function createHestiaExecutor(options: CreateHestiaExecutorOptions): Hest
           timeoutMs,
           maxOutputBytes: target.policy.maxOutputBytes,
         });
+        if (emitProgress) {
+          try {
+            await reportProgress!(
+              1,
+              1,
+              redactText(
+                `Completed ${input.definition.name} on target ${target.id} (exit=${result.exitCode})`,
+                secrets,
+              ),
+            );
+          } catch {
+            // Ignore progress notification failures.
+          }
+        }
         recordAuditEventSafe({
           targetId: target.id,
           tool: toolLabel,
@@ -1676,6 +1737,18 @@ export function createHestiaExecutor(options: CreateHestiaExecutorOptions): Hest
           };
         }
 
+        if (input.mcpContext?.reportProgress) {
+          try {
+            await input.mcpContext.reportProgress(
+              0,
+              1,
+              redactText(`Running ${input.scriptName} on target ${target.id}`, secrets),
+            );
+          } catch {
+            // Ignore progress notification failures.
+          }
+        }
+
         const result = await transport.executeToolkitCommand({
           targetId: target.id,
           scriptName: input.scriptName,
@@ -1683,6 +1756,21 @@ export function createHestiaExecutor(options: CreateHestiaExecutorOptions): Hest
           timeoutMs,
           maxOutputBytes: target.policy.maxOutputBytes,
         });
+
+        if (input.mcpContext?.reportProgress) {
+          try {
+            await input.mcpContext.reportProgress(
+              1,
+              1,
+              redactText(
+                `Completed ${input.scriptName} on target ${target.id} (exit=${result.exitCode})`,
+                secrets,
+              ),
+            );
+          } catch {
+            // Ignore progress notification failures.
+          }
+        }
 
         recordAuditEventSafe({
           targetId: target.id,

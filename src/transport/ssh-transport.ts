@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { isIPv4 } from 'node:net';
 import { getHestiaExitCode } from '../catalog/exit-codes.js';
 import type { SshTargetConfig } from '../config/env.js';
@@ -19,6 +20,7 @@ import type {
   ExecutionRequest,
   ExecutionResult,
   Fail2banJailRequest,
+  FleetHostSummaryRequest,
   HealthCheckResult,
   HestiaTransport,
   MailDnsDeliverabilityRequest,
@@ -26,6 +28,7 @@ import type {
   OverlayStatusReadRequest,
   StaticHealthCheckRequest,
   ToolkitExecutionRequest,
+  VhostHttpProbeBatchRequest,
   VhostHttpProbeRequest,
   WordPressAuditRequest,
 } from './types.js';
@@ -34,6 +37,13 @@ const OVERLAY_ABS_PATH_REGEX = /^\/[a-zA-Z0-9._/-]+$/;
 const PHP_FPM_VERSION_REGEX = /^(?:7\.4|8\.[0-6])$/;
 const FAIL2BAN_JAIL_REGEX = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const MAX_DIAGNOSTIC_LOG_BYTES = 131_072;
+const DEFAULT_SSH_MAX_CONCURRENT = 4;
+const MAX_SSH_CONCURRENT = 16;
+const DEFAULT_SSH_READ_RETRIES = 1;
+const MAX_SSH_READ_RETRIES = 2;
+const MAX_SSH_QUEUE_LENGTH = 64;
+const MAX_SEMAPHORE_ACQUIRE_TIMEOUT_MS = 30_000;
+const VHOST_BATCH_MAX_DOMAINS = 8;
 const HARDCODED_DNSBL_ZONES = [
   'zen.spamhaus.org',
   'bl.spamcop.net',
@@ -282,6 +292,73 @@ const STATIC_HEALTH_CHECKS: Readonly<Record<StaticHealthCheckId, StaticHealthChe
     needsSudo: true,
     label: 'MariaDB/MySQL daemon health, connections, and crash log check',
   },
+  host_scorecard_probe: {
+    command: (sudoPrefix) =>
+      [
+        "echo '---VERSION---'",
+        "(grep -E '^VERSION=' /usr/local/hestia/conf/hestia.conf 2>/dev/null || true)",
+        "echo '---RESOURCES---'",
+        '(df -P / 2>/dev/null | tail -n 1 || true)',
+        "echo '---MEMORY---'",
+        '(free -m 2>/dev/null || true)',
+        "echo '---FAILED_UNITS---'",
+        '(systemctl list-units --type=service --state=failed --no-legend --no-pager 2>/dev/null || true)',
+        "echo '---REBOOT---'",
+        "([ -f /var/run/reboot-required ] && echo 'REBOOT_REQUIRED=yes' || echo 'REBOOT_REQUIRED=no')",
+        "echo '---SSHD---'",
+        `(${sudoPrefix}sshd -T 2>/dev/null | grep -E '^(maxauthtries|passwordauthentication|permitrootlogin|pubkeyauthentication|clientaliveinterval)\\b' || true)`,
+        "echo '---SYSCTL---'",
+        `(${sudoPrefix}sysctl net.ipv4.tcp_syncookies net.ipv4.conf.all.rp_filter net.ipv4.conf.all.accept_redirects fs.suid_dumpable 2>/dev/null || true)`,
+        "echo '---IPV6_GUARD---'",
+        `(${sudoPrefix}nft list table ip6 hestia_ipv6_guard 2>/dev/null | head -n 5 || true)`,
+        "echo '---APT---'",
+        `(apt_inst=$(apt-get -s upgrade 2>/dev/null | grep -E '^Inst ' || true); printf 'pending=%s\\nsecurity=%s\\n' "$(printf '%s\\n' "$apt_inst" | grep -c '^Inst ' || true)" "$(printf '%s\\n' "$apt_inst" | grep -ci security || true)")`,
+        "echo '---EXIM---'",
+        `printf 'paniclog_bytes=%s\\n' "$(${sudoPrefix}stat -c '%s' /var/log/exim4/paniclog 2>/dev/null || echo 0)"`,
+        `printf 'queue_count=%s\\n' "$(${sudoPrefix}exim -bpc 2>/dev/null || ${sudoPrefix}exim4 -bpc 2>/dev/null || echo 0)"`,
+        "echo '---SOCKETS---'",
+        `(${sudoPrefix}ss -tuln 2>/dev/null || ss -tuln 2>/dev/null || true)`,
+        "echo '---FAIL2BAN---'",
+        `(${sudoPrefix}fail2ban-client status 2>/dev/null || echo 'FAIL2BAN_UNAVAILABLE')`,
+        "echo '---CROWDSEC---'",
+        `(if command -v cscli >/dev/null 2>&1; then ${sudoPrefix}cscli bouncers list -o json 2>/dev/null || echo '[]'; else echo 'CROWDSEC_NOT_INSTALLED'; fi)`,
+        "echo '---MARIADB---'",
+        `(${sudoPrefix}mariadb-admin ping 2>/dev/null || ${sudoPrefix}mysqladmin ping 2>/dev/null || true)`,
+        "echo '---SERVICES---'",
+        `(${sudoPrefix}/usr/local/hestia/bin/v-list-sys-services json 2>/dev/null || true)`,
+        "echo '---BANS---'",
+        `(${sudoPrefix}/usr/local/hestia/bin/v-list-firewall-ban json 2>/dev/null || true)`,
+      ].join('; '),
+    needsSudo: true,
+    label: 'Batched host scorecard posture and health probe',
+  },
+  ops_snapshot_probe: {
+    command: (sudoPrefix) =>
+      [
+        "echo '---VERSION---'",
+        "(grep -E '^VERSION=' /usr/local/hestia/conf/hestia.conf 2>/dev/null || true)",
+        "echo '---SERVICES---'",
+        `(${sudoPrefix}/usr/local/hestia/bin/v-list-sys-services json 2>/dev/null || true)`,
+        "echo '---SOCKETS---'",
+        `(${sudoPrefix}ss -tuln 2>/dev/null || ss -tuln 2>/dev/null || true)`,
+        "echo '---SSHD---'",
+        `(${sudoPrefix}sshd -T 2>/dev/null | grep -E '^(maxauthtries|passwordauthentication|permitrootlogin|pubkeyauthentication|clientaliveinterval)\\b' || true)`,
+        "echo '---SYSCTL---'",
+        `(${sudoPrefix}sysctl net.ipv4.tcp_congestion_control net.ipv4.tcp_syncookies net.ipv4.conf.all.rp_filter net.ipv4.conf.all.accept_redirects fs.suid_dumpable 2>/dev/null || true)`,
+        "echo '---FAIL2BAN_COUNTS---'",
+        `(if ${sudoPrefix}fail2ban-client status >/dev/null 2>&1; then jails=$(${sudoPrefix}fail2ban-client status 2>/dev/null | awk -F: '/Jail list:/ {print $2}' | tr ',' ' '); for j in $jails; do [ -n "$j" ] || continue; cnt=$(${sudoPrefix}fail2ban-client status "$j" 2>/dev/null | awk -F: '/Currently banned:/ {print $2}' | tr -d ' \\t\\r'); printf '%s=%s\\n' "$j" "\${cnt:-0}"; done; else echo 'FAIL2BAN_UNAVAILABLE'; fi)`,
+        "echo '---CROWDSEC_BOUNCERS---'",
+        `(if command -v cscli >/dev/null 2>&1; then ${sudoPrefix}cscli bouncers list -o json 2>/dev/null || echo '[]'; else echo 'CROWDSEC_NOT_INSTALLED'; fi)`,
+        "echo '---DOMAINS---'",
+        `(users=$(${sudoPrefix}/usr/local/hestia/bin/v-list-users plain 2>/dev/null | awk '{print $1}' | head -n 50 || true); for u in $users; do [ -n "$u" ] || continue; printf '__USER__=%s\\n' "$u"; ${sudoPrefix}/usr/local/hestia/bin/v-list-web-domains "$u" json 2>/dev/null || echo '{}'; done)`,
+        "echo '---APT---'",
+        `(apt_inst=$(apt-get -s upgrade 2>/dev/null | grep -E '^Inst ' || true); printf 'pending=%s\\nsecurity=%s\\n' "$(printf '%s\\n' "$apt_inst" | grep -c '^Inst ' || true)" "$(printf '%s\\n' "$apt_inst" | grep -ci security || true)")`,
+        "echo '---REBOOT---'",
+        "([ -f /var/run/reboot-required ] && echo 'REBOOT_REQUIRED=yes' || echo 'REBOOT_REQUIRED=no')",
+      ].join('; '),
+    needsSudo: true,
+    label: 'Batched baseline operations snapshot probe',
+  },
 };
 
 function isValidSafeOptionPath(value: string, rejectWhitespace = false): boolean {
@@ -471,11 +548,35 @@ function buildSshArgv(
   return argv;
 }
 
+function clampInt(value: number | undefined, fallback: number, min: number, max: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return fallback;
+  }
+  return Math.max(min, Math.min(max, Math.trunc(value)));
+}
+
+function delayMs(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+interface SemaphoreWaiter {
+  readonly resolve: () => void;
+  readonly reject: (err: Error) => void;
+  readonly timer: ReturnType<typeof setTimeout>;
+}
+
 export class SshHestiaTransport implements HestiaTransport {
   public readonly kind = 'ssh' as const;
   public readonly targetId: string;
   private readonly target: SshTargetConfig;
   private readonly runner: SshCommandRunner;
+  private readonly maxConcurrent: number;
+  private readonly readRetries: number;
+  private activeCount = 0;
+  private closed = false;
+  private readonly waiters: SemaphoreWaiter[] = [];
 
   constructor(
     target: SshTargetConfig,
@@ -485,6 +586,128 @@ export class SshHestiaTransport implements HestiaTransport {
     this.target = target;
     this.targetId = target.id;
     this.runner = runner;
+    this.maxConcurrent = clampInt(
+      target.sshMaxConcurrent ?? target.policy.sshMaxConcurrent,
+      DEFAULT_SSH_MAX_CONCURRENT,
+      1,
+      MAX_SSH_CONCURRENT,
+    );
+    this.readRetries = clampInt(
+      target.sshReadRetries ?? target.policy.sshReadRetries,
+      DEFAULT_SSH_READ_RETRIES,
+      0,
+      MAX_SSH_READ_RETRIES,
+    );
+  }
+
+  private acquireSemaphoreSlot(timeoutMs: number): Promise<void> {
+    if (this.closed) {
+      return Promise.reject(new Error(`SSH transport for target "${this.targetId}" is closed.`));
+    }
+    if (this.activeCount < this.maxConcurrent) {
+      this.activeCount += 1;
+      return Promise.resolve();
+    }
+    if (this.waiters.length >= MAX_SSH_QUEUE_LENGTH) {
+      return Promise.reject(
+        new Error(
+          `SSH concurrency queue limit (${MAX_SSH_QUEUE_LENGTH}) exceeded for target "${this.targetId}".`,
+        ),
+      );
+    }
+
+    const acquireTimeoutMs = Math.max(
+      1,
+      Math.min(
+        Number.isFinite(timeoutMs) ? Math.trunc(timeoutMs) : MAX_SEMAPHORE_ACQUIRE_TIMEOUT_MS,
+        MAX_SEMAPHORE_ACQUIRE_TIMEOUT_MS,
+      ),
+    );
+
+    return new Promise<void>((resolve, reject) => {
+      const waiter: SemaphoreWaiter = {
+        resolve,
+        reject,
+        timer: setTimeout(() => {
+          const idx = this.waiters.indexOf(waiter);
+          if (idx >= 0) {
+            this.waiters.splice(idx, 1);
+          }
+          reject(
+            new Error(
+              `Timed out waiting for SSH concurrency slot on target "${this.targetId}" after ${acquireTimeoutMs}ms.`,
+            ),
+          );
+        }, acquireTimeoutMs),
+      };
+      this.waiters.push(waiter);
+    });
+  }
+
+  private releaseSemaphoreSlot(): void {
+    if (this.closed) {
+      this.activeCount = Math.max(0, this.activeCount - 1);
+      return;
+    }
+    const next = this.waiters.shift();
+    if (next) {
+      clearTimeout(next.timer);
+      next.resolve();
+      return;
+    }
+    this.activeCount = Math.max(0, this.activeCount - 1);
+  }
+
+  private async runRunnerWithPolicy(
+    sshArgv: readonly string[],
+    options: SshRunnerOptions,
+    allowRetry: boolean,
+  ): Promise<SshProcessResult> {
+    const maxRetries = allowRetry ? this.readRetries : 0;
+    let attempt = 0;
+
+    while (true) {
+      await this.acquireSemaphoreSlot(options.timeoutMs);
+      let result: SshProcessResult;
+      try {
+        result = await this.runner('ssh', sshArgv, options);
+      } finally {
+        this.releaseSemaphoreSlot();
+      }
+
+      const canRetry =
+        allowRetry &&
+        attempt < maxRetries &&
+        result.exitCode === 255 &&
+        !result.truncated &&
+        !this.closed;
+      if (!canRetry) {
+        return result;
+      }
+
+      const backoffMs =
+        attempt === 0
+          ? 150 + Math.floor(Math.random() * 151)
+          : 350 + Math.floor(Math.random() * 251);
+      attempt += 1;
+      await delayMs(backoffMs);
+      if (this.closed) {
+        throw new Error(`SSH transport for target "${this.targetId}" is closed.`);
+      }
+    }
+  }
+
+  public async close(): Promise<void> {
+    this.closed = true;
+    while (this.waiters.length > 0) {
+      const waiter = this.waiters.shift()!;
+      clearTimeout(waiter.timer);
+      waiter.reject(
+        new Error(
+          `SSH transport for target "${this.targetId}" was closed while waiting for an execution slot.`,
+        ),
+      );
+    }
   }
 
   private async runRemoteAndFormat(options: {
@@ -493,15 +716,20 @@ export class SshHestiaTransport implements HestiaTransport {
     readonly timeoutMs: number;
     readonly maxOutputBytes: number;
     readonly extraSecrets: readonly string[];
+    readonly allowRetry?: boolean;
   }): Promise<ExecutionResult> {
     const startedAt = Date.now();
     const sshArgv = buildSshArgv(this.target, options.remoteCommand, options.timeoutMs);
 
     try {
-      const result = await this.runner('ssh', sshArgv, {
-        timeoutMs: options.timeoutMs,
-        maxOutputBytes: options.maxOutputBytes,
-      });
+      const result = await this.runRunnerWithPolicy(
+        sshArgv,
+        {
+          timeoutMs: options.timeoutMs,
+          maxOutputBytes: options.maxOutputBytes,
+        },
+        options.allowRetry === true,
+      );
 
       const truncated = Boolean(result.truncated);
       const stdout = redactText(result.stdout, options.extraSecrets);
@@ -556,6 +784,7 @@ export class SshHestiaTransport implements HestiaTransport {
       timeoutMs: request.timeoutMs,
       maxOutputBytes: request.maxOutputBytes,
       extraSecrets,
+      allowRetry: request.command.risk === 'read',
     });
   }
 
@@ -632,6 +861,7 @@ export class SshHestiaTransport implements HestiaTransport {
       timeoutMs: request.timeoutMs,
       maxOutputBytes: boundedBytes,
       extraSecrets: collectTargetSecrets(this.target),
+      allowRetry: true,
     });
   }
 
@@ -652,10 +882,14 @@ export class SshHestiaTransport implements HestiaTransport {
     const targetSecrets = collectTargetSecrets(this.target);
 
     try {
-      const result = await this.runner('ssh', sshArgv, {
-        timeoutMs: request.timeoutMs,
-        maxOutputBytes: request.maxOutputBytes,
-      });
+      const result = await this.runRunnerWithPolicy(
+        sshArgv,
+        {
+          timeoutMs: request.timeoutMs,
+          maxOutputBytes: request.maxOutputBytes,
+        },
+        true,
+      );
 
       const stdout = redactText(result.stdout, targetSecrets);
       const stderr = redactText(result.stderr, targetSecrets);
@@ -764,6 +998,7 @@ export class SshHestiaTransport implements HestiaTransport {
       timeoutMs: request.timeoutMs,
       maxOutputBytes: boundedBytes,
       extraSecrets: collectTargetSecrets(this.target),
+      allowRetry: true,
     });
   }
 
@@ -809,6 +1044,7 @@ export class SshHestiaTransport implements HestiaTransport {
       timeoutMs: request.timeoutMs,
       maxOutputBytes: boundedBytes,
       extraSecrets: collectTargetSecrets(this.target),
+      allowRetry: true,
     });
 
     if (result.exitCode === 1 && result.stderr.trim().length === 0) {
@@ -844,6 +1080,7 @@ export class SshHestiaTransport implements HestiaTransport {
       timeoutMs: request.timeoutMs,
       maxOutputBytes: boundedBytes,
       extraSecrets: collectTargetSecrets(this.target),
+      allowRetry: true,
     });
   }
 
@@ -902,7 +1139,49 @@ export class SshHestiaTransport implements HestiaTransport {
       timeoutMs: request.timeoutMs,
       maxOutputBytes: boundedBytes,
       extraSecrets: collectTargetSecrets(this.target),
+      allowRetry: true,
     });
+  }
+
+  private parseVhostProbePayload(
+    domain: string,
+    payload: string,
+    metaMarker: string,
+  ): {
+    readonly domain: string;
+    readonly httpCode: number;
+    readonly timeTotalSec: number | null;
+    readonly latencyMs: number | null;
+    readonly hasFatalError: boolean;
+    readonly hasDbConnectionError: boolean;
+    readonly cmsErrorMarkers: readonly string[];
+  } {
+    const markerIdx = payload.lastIndexOf(metaMarker);
+    const body = markerIdx >= 0 ? payload.slice(0, markerIdx) : payload;
+    const metaRaw = markerIdx >= 0 ? payload.slice(markerIdx + metaMarker.length).trim() : '';
+    const metaMatch = metaRaw.match(/^(\d{3})\|([0-9.]+)/);
+    const httpCode = metaMatch?.[1] ? Number.parseInt(metaMatch[1], 10) : 0;
+    const timeTotalSec = metaMatch?.[2] ? Number.parseFloat(metaMatch[2]) : null;
+    const latencyMs =
+      timeTotalSec !== null && Number.isFinite(timeTotalSec)
+        ? Math.round(timeTotalSec * 1000)
+        : null;
+
+    const hasFatalError = /Fatal error/i.test(body);
+    const hasDbConnectionError = /Error establishing a database connection/i.test(body);
+    const cmsErrorMarkers: string[] = [];
+    if (hasFatalError) cmsErrorMarkers.push('Fatal error');
+    if (hasDbConnectionError) cmsErrorMarkers.push('Error establishing a database connection');
+
+    return {
+      domain,
+      httpCode,
+      timeTotalSec,
+      latencyMs,
+      hasFatalError,
+      hasDbConnectionError,
+      cmsErrorMarkers,
+    };
   }
 
   public async probeVhostHttp(
@@ -930,33 +1209,226 @@ export class SshHestiaTransport implements HestiaTransport {
       timeoutMs: request.timeoutMs,
       maxOutputBytes: boundedBytes,
       extraSecrets: collectTargetSecrets(this.target),
+      allowRetry: true,
     });
 
-    const markerIdx = raw.stdout.lastIndexOf('__VHOST_META__');
-    const body = markerIdx >= 0 ? raw.stdout.slice(0, markerIdx) : raw.stdout;
-    const metaRaw = markerIdx >= 0 ? raw.stdout.slice(markerIdx + '__VHOST_META__'.length).trim() : '';
-    const metaMatch = metaRaw.match(/^(\d{3})\|([0-9.]+)/);
-    const httpCode = metaMatch?.[1] ? Number.parseInt(metaMatch[1], 10) : 0;
-    const timeTotalSec = metaMatch?.[2] ? Number.parseFloat(metaMatch[2]) : null;
-    const latencyMs =
-      timeTotalSec !== null && Number.isFinite(timeTotalSec)
-        ? Math.round(timeTotalSec * 1000)
-        : null;
+    const summary = this.parseVhostProbePayload(domain, raw.stdout, '__VHOST_META__');
 
-    const hasFatalError = /Fatal error/i.test(body);
-    const hasDbConnectionError = /Error establishing a database connection/i.test(body);
-    const cmsErrorMarkers: string[] = [];
-    if (hasFatalError) cmsErrorMarkers.push('Fatal error');
-    if (hasDbConnectionError) cmsErrorMarkers.push('Error establishing a database connection');
+    return {
+      ...raw,
+      stdout: JSON.stringify(summary),
+      parsedJson: summary,
+    };
+  }
+
+  public async probeVhostHttpBatch(
+    request: VhostHttpProbeBatchRequest,
+  ): Promise<ExecutionResult> {
+    if (!Array.isArray(request.domains) || request.domains.length === 0) {
+      throw new Error('At least one domain is required for vhost HTTP batch probe.');
+    }
+    if (request.domains.length > VHOST_BATCH_MAX_DOMAINS) {
+      throw new Error(
+        `Vhost HTTP batch probe supports at most ${VHOST_BATCH_MAX_DOMAINS} domains per call.`,
+      );
+    }
+
+    const validatedDomains: string[] = [];
+    for (const rawDomain of request.domains) {
+      const domainCheck = validateArgValue('domain', rawDomain ?? '');
+      if (!domainCheck.ok || domainCheck.value.startsWith('*.')) {
+        throw new Error(
+          domainCheck.ok
+            ? 'Wildcard domains are not allowed for vhost HTTP probe.'
+            : `Invalid domain for vhost HTTP probe: ${domainCheck.error}`,
+        );
+      }
+      validatedDomains.push(domainCheck.value);
+    }
+
+    const nonce = randomBytes(12).toString('hex');
+    const snippets = validatedDomains.map((domain, index) => {
+      const startMarker = `__VHOST_BATCH_${nonce}_START_${index}__`;
+      const metaMarker = `__VHOST_BATCH_${nonce}_META_${index}__`;
+      const endMarker = `__VHOST_BATCH_${nonce}_END_${index}__`;
+      return [
+        `printf '\\n%s\\n' ${posixQuote(startMarker)}`,
+        `curl -sk --max-time 3 --connect-timeout 2 --max-filesize 65536 --resolve ${posixQuote(`${domain}:443:127.0.0.1`)} -w ${posixQuote(`\\n${metaMarker}%{http_code}|%{time_total}`)} ${posixQuote(`https://${domain}/`)} 2>/dev/null; rc=$?`,
+        `printf '\\n%s%d__\\n' ${posixQuote(endMarker)} "$rc"`,
+      ].join('; ');
+    });
+
+    const boundedBytes = Math.min(
+      Math.max(normalizeMaxOutputBytes(request.maxOutputBytes), validatedDomains.length * 70_000),
+      1_048_576,
+    );
+
+    const raw = await this.runRemoteAndFormat({
+      commandLabel: `vhost-probe-batch:${validatedDomains.length}`,
+      remoteCommand: snippets.join('; '),
+      timeoutMs: request.timeoutMs,
+      maxOutputBytes: boundedBytes,
+      extraSecrets: collectTargetSecrets(this.target),
+      allowRetry: true,
+    });
+
+    const results = validatedDomains.map((domain, index) => {
+      const startMarker = `__VHOST_BATCH_${nonce}_START_${index}__`;
+      const metaMarker = `__VHOST_BATCH_${nonce}_META_${index}__`;
+      const endPrefix = `__VHOST_BATCH_${nonce}_END_${index}__`;
+
+      const startIdx = raw.stdout.indexOf(startMarker);
+      if (startIdx < 0) {
+        return {
+          domain,
+          httpCode: 0,
+          timeTotalSec: null,
+          latencyMs: null,
+          hasFatalError: false,
+          hasDbConnectionError: false,
+          cmsErrorMarkers: [] as string[],
+          missingMarker: true,
+        };
+      }
+
+      const afterStart = startIdx + startMarker.length;
+      const endIdx = raw.stdout.indexOf(endPrefix, afterStart);
+      if (endIdx < 0) {
+        return {
+          domain,
+          httpCode: 0,
+          timeTotalSec: null,
+          latencyMs: null,
+          hasFatalError: false,
+          hasDbConnectionError: false,
+          cmsErrorMarkers: [] as string[],
+          missingMarker: true,
+        };
+      }
+
+      const slice = raw.stdout.slice(afterStart, endIdx);
+      const parsed = this.parseVhostProbePayload(domain, slice, metaMarker);
+      return {
+        ...parsed,
+        missingMarker: false,
+      };
+    });
+
+    const parsedJson = { results };
+    return {
+      ...raw,
+      stdout: JSON.stringify(parsedJson),
+      parsedJson,
+    };
+  }
+
+  public async probeFleetHostSummary(
+    request: FleetHostSummaryRequest,
+  ): Promise<ExecutionResult> {
+    const nonce = randomBytes(12).toString('hex');
+    const verMarker = `__FLEET_VER_${nonce}__`;
+    const svcMarker = `__FLEET_SVC_${nonce}__`;
+    const banMarker = `__FLEET_BAN_${nonce}__`;
+    const endMarker = `__FLEET_END_${nonce}__`;
+
+    const svcCmd = buildRemoteHestiaCommand({
+      commandName: 'v-list-sys-services',
+      args: ['json'],
+      binDir: this.target.binDir,
+      execMode: this.target.sshExecMode,
+    });
+    const banCmd = buildRemoteHestiaCommand({
+      commandName: 'v-list-firewall-ban',
+      args: ['json'],
+      binDir: this.target.binDir,
+      execMode: this.target.sshExecMode,
+    });
+
+    const remoteCommand = [
+      `printf '%s\\n' ${posixQuote(verMarker)}`,
+      "grep -E '^VERSION=' /usr/local/hestia/conf/hestia.conf 2>/dev/null || true",
+      `printf '\\n%s\\n' ${posixQuote(svcMarker)}`,
+      `(${svcCmd} 2>/dev/null || printf '__FLEET_CMD_ERR__')`,
+      `printf '\\n%s\\n' ${posixQuote(banMarker)}`,
+      `(${banCmd} 2>/dev/null || printf '__FLEET_CMD_ERR__')`,
+      `printf '\\n%s\\n' ${posixQuote(endMarker)}`,
+    ].join('; ');
+
+    const raw = await this.runRemoteAndFormat({
+      commandLabel: 'fleet-host-summary',
+      remoteCommand,
+      timeoutMs: request.timeoutMs,
+      maxOutputBytes: normalizeMaxOutputBytes(request.maxOutputBytes),
+      extraSecrets: collectTargetSecrets(this.target),
+      allowRetry: true,
+    });
+
+    const extractBetween = (start: string, end: string): string | undefined => {
+      const sIdx = raw.stdout.indexOf(start);
+      if (sIdx < 0) return undefined;
+      const from = sIdx + start.length;
+      const eIdx = raw.stdout.indexOf(end, from);
+      if (eIdx < 0) return undefined;
+      return raw.stdout.slice(from, eIdx).trim();
+    };
+
+    const verSection = extractBetween(verMarker, svcMarker) ?? '';
+    const svcSection = extractBetween(svcMarker, banMarker);
+    const banSection = extractBetween(banMarker, endMarker);
+
+    const verMatch = verSection.match(
+      /VERSION=['"]?([0-9]+\.[0-9]+\.[0-9]+[a-zA-Z0-9._-]*)['"]?/,
+    );
+    const detectedVersion = verMatch?.[1] ?? null;
+
+    let services: Record<string, unknown> | null = null;
+    let servicesOk = false;
+    if (svcSection !== undefined && !svcSection.includes('__FLEET_CMD_ERR__') && svcSection.length > 0) {
+      try {
+        const parsed = safeJsonParse(svcSection);
+        if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          services = parsed as Record<string, unknown>;
+          servicesOk = true;
+        }
+      } catch (err) {
+        if (err instanceof UnsafeJsonKeyError) {
+          throw new Error(redactError(err, collectTargetSecrets(this.target)));
+        }
+      }
+    }
+
+    let activeBansCount: number | null = null;
+    let bansOk = false;
+    if (banSection !== undefined && !banSection.includes('__FLEET_CMD_ERR__')) {
+      if (banSection.length === 0) {
+        activeBansCount = 0;
+        bansOk = true;
+      } else {
+        try {
+          const parsed = safeJsonParse(banSection);
+          if (Array.isArray(parsed)) {
+            activeBansCount = parsed.length;
+            bansOk = true;
+          } else if (parsed !== null && typeof parsed === 'object') {
+            activeBansCount = Object.keys(parsed as Record<string, unknown>).filter(
+              (k) => k.trim().length > 0,
+            ).length;
+            bansOk = true;
+          }
+        } catch (err) {
+          if (err instanceof UnsafeJsonKeyError) {
+            throw new Error(redactError(err, collectTargetSecrets(this.target)));
+          }
+        }
+      }
+    }
 
     const summary = {
-      domain,
-      httpCode,
-      timeTotalSec,
-      latencyMs,
-      hasFatalError,
-      hasDbConnectionError,
-      cmsErrorMarkers,
+      detectedVersion,
+      servicesOk,
+      services,
+      bansOk,
+      activeBansCount,
     };
 
     return {
@@ -1029,6 +1501,7 @@ export class SshHestiaTransport implements HestiaTransport {
       timeoutMs: request.timeoutMs,
       maxOutputBytes: boundedBytes,
       extraSecrets: collectTargetSecrets(this.target),
+      allowRetry: true,
     });
 
     const sections: Record<string, string[]> = {};

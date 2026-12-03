@@ -628,4 +628,72 @@ describe('forensics read-only tools', () => {
         .every((c) => !c.includes('cat ') && !c.includes('head -c') && !c.includes('tail ')),
     ).toBe(true);
   });
+
+  it('emits static redacted progress notifications in hestia_cross_log_correlate and hestia_wordpress_audit when requested', async () => {
+    const { client } = await setupSshForensics((cmd) => {
+      if (cmd.includes('stat -c')) {
+        return {
+          exitCode: 0,
+          stdout: [
+            '---XMLRPC---',
+            'ssl_xmlrpc=1',
+            'plain_xmlrpc=1',
+            '---STAT---',
+            'wp_config=0640 opsuser:www-data',
+            'htaccess=0644 opsuser:opsuser',
+            '---EXPOSED_FILES---',
+            '---EXPOSED_COUNT---',
+            '0',
+            '---ROOT_OWNED_COUNT---',
+            '0',
+          ].join('\n'),
+          stderr: '',
+        };
+      }
+      if (cmd.includes('v-list-firewall-ban')) {
+        return { exitCode: 0, stdout: '{}', stderr: '' };
+      }
+      if (cmd.includes('cscli')) {
+        return { exitCode: 0, stdout: 'CROWDSEC_NOT_INSTALLED', stderr: '' };
+      }
+      if (cmd.includes('fail2ban-client status')) {
+        return { exitCode: 0, stdout: 'FAIL2BAN_UNAVAILABLE', stderr: '' };
+      }
+      return { exitCode: 1, stdout: '', stderr: '' };
+    });
+
+    const wpProgress: Array<{ progress: number; total?: number; message?: string }> = [];
+    const wpRes = await client.callTool(
+      {
+        name: 'hestia_wordpress_audit',
+        arguments: { user: 'opsuser', domain: 'example.com' },
+      },
+      {
+        onprogress: (p) => {
+          wpProgress.push({ progress: p.progress, total: p.total, message: p.message });
+        },
+      },
+    );
+    expect(wpRes.isError).not.toBe(true);
+    expect(wpProgress.length).toBeGreaterThanOrEqual(2);
+    expect(wpProgress[wpProgress.length - 1]?.progress).toBe(2);
+
+    const corrProgress: Array<{ progress: number; total?: number; message?: string }> = [];
+    const corrRes = await client.callTool(
+      {
+        name: 'hestia_cross_log_correlate',
+        arguments: { ip: '203.0.113.55' },
+      },
+      {
+        onprogress: (p) => {
+          corrProgress.push({ progress: p.progress, total: p.total, message: p.message });
+        },
+      },
+    );
+    expect(corrRes.isError).not.toBe(true);
+    expect(corrProgress.length).toBeGreaterThanOrEqual(4);
+    expect(corrProgress[corrProgress.length - 1]?.progress).toBe(
+      corrProgress[corrProgress.length - 1]?.total,
+    );
+  });
 });

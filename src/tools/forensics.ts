@@ -5,6 +5,7 @@ import { DIAGNOSTIC_LOG_IDS, type DiagnosticLogId } from '../security/types.js';
 import { validateArgValue } from '../security/validators.js';
 import type { ExecutionResult } from '../transport/types.js';
 import type { HestiaExecutor } from './executor.js';
+import { reportToolProgress } from './mcp-context.js';
 
 export const FORENSICS_TOOL_COUNT = 8;
 
@@ -516,7 +517,7 @@ export function registerForensicsTools(
       }),
       annotations: FORENSICS_READ_ANNOTATIONS,
     },
-    async ({ ip, domain, query, maxMatchesPerLog, targetId }) => {
+    async ({ ip, domain, query, maxMatchesPerLog, targetId }, ctx) => {
       if (ip === undefined && domain === undefined && query === undefined) {
         return invalidArgsResult(
           'At least one of ip, domain, or query is required for cross-log correlation.',
@@ -578,6 +579,16 @@ export function registerForensicsTools(
       ];
 
       const partialErrors: Array<{ readonly source: string; readonly error: string }> = [];
+      const totalSteps = logIds.length + 3;
+      let completedSteps = 0;
+
+      await reportToolProgress(
+        ctx,
+        0,
+        totalSteps,
+        `Correlating across ${logIds.length} log(s) and security controls`,
+        secrets,
+      );
 
       const logHits = await runWithConcurrency(logIds, MAX_SEARCH_CONCURRENCY, async (logId) => {
         try {
@@ -611,6 +622,15 @@ export function registerForensicsTools(
             matchCount: 0,
             matches: [] as string[],
           };
+        } finally {
+          completedSteps += 1;
+          await reportToolProgress(
+            ctx,
+            completedSteps,
+            totalSteps,
+            `Checked ${completedSteps}/${totalSteps} correlation sources`,
+            secrets,
+          );
         }
       });
 
@@ -649,6 +669,15 @@ export function registerForensicsTools(
           source: 'v-list-firewall-ban',
           error: redactError(error, secrets),
         });
+      } finally {
+        completedSteps += 1;
+        await reportToolProgress(
+          ctx,
+          completedSteps,
+          totalSteps,
+          `Checked ${completedSteps}/${totalSteps} correlation sources`,
+          secrets,
+        );
       }
 
       const crowdsec: {
@@ -684,6 +713,14 @@ export function registerForensicsTools(
           });
         }
       }
+      completedSteps += 1;
+      await reportToolProgress(
+        ctx,
+        completedSteps,
+        totalSteps,
+        `Checked ${completedSteps}/${totalSteps} correlation sources`,
+        secrets,
+      );
 
       const fail2ban: {
         available: boolean;
@@ -715,6 +752,14 @@ export function registerForensicsTools(
           });
         }
       }
+      completedSteps += 1;
+      await reportToolProgress(
+        ctx,
+        completedSteps,
+        totalSteps,
+        'Completed cross-log correlation',
+        secrets,
+      );
 
       const totalLogMatches = logHits.reduce((sum, hit) => sum + hit.matchCount, 0);
       const textLines: string[] = [];
@@ -1400,7 +1445,7 @@ export function registerForensicsTools(
       }),
       annotations: FORENSICS_READ_ANNOTATIONS,
     },
-    async ({ user, domain, targetId }) => {
+    async ({ user, domain, targetId }, ctx) => {
       const userCheck = validateArgValue('user', user);
       if (!userCheck.ok) {
         return invalidArgsResult(`Invalid user: ${userCheck.error}`);
@@ -1428,6 +1473,7 @@ export function registerForensicsTools(
       }
 
       try {
+        await reportToolProgress(ctx, 0, 2, 'Auditing WordPress domain metadata', secrets);
         const res = await transport.auditWordPressDomain({
           targetId: target.id,
           user: userCheck.value,
@@ -1435,6 +1481,7 @@ export function registerForensicsTools(
           timeoutMs: target.policy.timeoutMs,
           maxOutputBytes: 65_536,
         });
+        await reportToolProgress(ctx, 2, 2, 'Completed WordPress metadata audit', secrets);
 
         if (res.stdout.trim() === 'PUBLIC_HTML_MISSING') {
           return {

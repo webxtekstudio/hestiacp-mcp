@@ -13,6 +13,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { getHestiaExitCode } from '../src/catalog/exit-codes.js';
 import { runDoctorCli, type DoctorReport } from '../src/cli/doctor.js';
+import { runInitCli, type InitReport } from '../src/cli/init.js';
 import { loadEnvConfig, type ApiTargetConfig, type SshTargetConfig } from '../src/config/env.js';
 import type { OverlayCommandDefinition, OverlayStatusFileDefinition } from '../src/config/overlay.js';
 import { TargetRegistry } from '../src/config/target-registry.js';
@@ -697,6 +698,317 @@ describe('audit-log, toolsets, executor wiring, and CLI doctor', () => {
       const failReport = JSON.parse(outFail) as DoctorReport;
       expect(failReport.targets[0]?.probe?.reachable).toBe(false);
       expect(failReport.targets[0]?.probe?.error).toContain(REDACTED_MARKER);
+      expect(failReport.securityRequested).toBeUndefined();
+      expect(failReport.securityChecks).toBeUndefined();
+    });
+
+    it('runs offline security posture checks with --security across POSIX and win32', async () => {
+      const dir = makeTempDir('hestia-sec-doc-');
+      const keyFile = path.join(dir, 'id_ed25519');
+      const knownHostsFile = path.join(dir, 'known_hosts');
+      const serversFile = path.join(dir, 'servers.json');
+      const overlayDir = path.join(dir, 'overlay');
+      const auditFile = path.join(dir, 'audit.jsonl');
+
+      writeFileSync(keyFile, 'PRIVATE KEY PLACEHOLDER\n', 'utf8');
+      writeFileSync(knownHostsFile, '203.0.113.10 ssh-ed25519 AAAA\n', 'utf8');
+      writeFileSync(auditFile, '', 'utf8');
+      mkdirSync(overlayDir);
+
+      writeFileSync(
+        serversFile,
+        JSON.stringify({
+          defaultTarget: 'prod-ssh',
+          targets: {
+            'prod-ssh': {
+              transport: 'ssh',
+              host: '203.0.113.10',
+              user: 'hestia-mcp',
+              privateKeyPath: keyFile,
+              knownHostsPath: knownHostsFile,
+              sshExecMode: 'sudo',
+              strictHostKeyChecking: 'yes',
+            },
+          },
+        }),
+        'utf8',
+      );
+
+      if (process.platform !== 'win32') {
+        chmodSync(keyFile, 0o600);
+        chmodSync(serversFile, 0o600);
+        chmodSync(auditFile, 0o600);
+        chmodSync(overlayDir, 0o750);
+      }
+
+      // On win32, POSIX mode checks are cleanly skipped with OK (verify NTFS ACLs).
+      let winOut = '';
+      const winCode = await runDoctorCli({
+        argv: ['--security', '--json'],
+        env: {
+          HESTIACP_SERVERS_FILE: serversFile,
+          HESTIACP_OVERLAY_DIR: overlayDir,
+          HESTIACP_AUDIT_LOG: auditFile,
+        },
+        serverVersion: '0.8.0',
+        platform: 'win32',
+        stdout: (s) => {
+          winOut += s;
+        },
+      });
+      expect(winCode).toBe(0);
+      const winReport = JSON.parse(winOut) as DoctorReport;
+      expect(winReport.ok).toBe(true);
+      expect(winReport.securityRequested).toBe(true);
+      expect(
+        winReport.securityChecks?.some((c) => c.name === 'security:serversFile' && c.status === 'ok' && c.detail.includes('NTFS ACLs')),
+      ).toBe(true);
+
+      // Missing knownHostsPath / privateKeyPath fails with exit 1.
+      const missingKeyEnv: NodeJS.ProcessEnv = {
+        HESTIACP_TRANSPORT: 'ssh',
+        HESTIACP_SSH_HOST: '203.0.113.10',
+        HESTIACP_SSH_USER: 'hestia-mcp',
+        HESTIACP_SSH_PRIVATE_KEY_PATH: path.join(dir, 'does-not-exist-key'),
+        HESTIACP_SSH_KNOWN_HOSTS_PATH: path.join(dir, 'does-not-exist-kh'),
+      };
+      let missingOut = '';
+      const missingCode = await runDoctorCli({
+        argv: ['--security', '--json'],
+        env: missingKeyEnv,
+        serverVersion: '0.8.0',
+        platform: 'win32',
+        stdout: (s) => {
+          missingOut += s;
+        },
+      });
+      expect(missingCode).toBe(1);
+      const missingReport = JSON.parse(missingOut) as DoctorReport;
+      expect(missingReport.ok).toBe(false);
+      expect(
+        missingReport.securityChecks?.some((c) => c.name === 'security:privateKey:default' && c.status === 'fail'),
+      ).toBe(true);
+      expect(
+        missingReport.securityChecks?.some((c) => c.name === 'security:knownHosts:default' && c.status === 'fail'),
+      ).toBe(true);
+
+      // POSIX open permissions fail when platform is POSIX (real chmod on POSIX, or synthetic mode bits on simulated POSIX).
+      if (process.platform !== 'win32') {
+        chmodSync(serversFile, 0o644);
+        chmodSync(keyFile, 0o644);
+        chmodSync(auditFile, 0o666);
+        chmodSync(overlayDir, 0o777);
+      }
+      let posixFailOut = '';
+      const posixFailCode = await runDoctorCli({
+        argv: ['--security', '--json'],
+        env: {
+          HESTIACP_SERVERS_FILE: serversFile,
+          HESTIACP_OVERLAY_DIR: overlayDir,
+          HESTIACP_AUDIT_LOG: auditFile,
+        },
+        serverVersion: '0.8.0',
+        platform: 'linux',
+        stdout: (s) => {
+          posixFailOut += s;
+        },
+      });
+      expect(posixFailCode).toBe(1);
+      const posixFailReport = JSON.parse(posixFailOut) as DoctorReport;
+      expect(posixFailReport.ok).toBe(false);
+      expect(
+        posixFailReport.securityChecks?.some((c) => c.name === 'security:serversFile' && c.status === 'fail'),
+      ).toBe(true);
+      expect(
+        posixFailReport.securityChecks?.some((c) => c.name === 'security:auditLog' && c.status === 'fail'),
+      ).toBe(true);
+      expect(
+        posixFailReport.securityChecks?.some((c) => c.name === 'security:overlayDir' && c.status === 'fail'),
+      ).toBe(true);
+
+      if (process.platform !== 'win32') {
+        chmodSync(serversFile, 0o600);
+        chmodSync(keyFile, 0o600);
+        chmodSync(auditFile, 0o600);
+        chmodSync(overlayDir, 0o750);
+      }
+
+      // Symlink rejection in --security mode (best-effort when OS permits unprivileged symlinks).
+      const symlinkKey = path.join(dir, 'id_ed25519_link');
+      let symlinkCreated = false;
+      try {
+        symlinkSync(keyFile, symlinkKey);
+        symlinkCreated = true;
+      } catch {
+        symlinkCreated = false;
+      }
+      if (symlinkCreated) {
+        let symOut = '';
+        const symCode = await runDoctorCli({
+          argv: ['--security', '--json'],
+          env: {
+            HESTIACP_TRANSPORT: 'ssh',
+            HESTIACP_SSH_HOST: '203.0.113.10',
+            HESTIACP_SSH_USER: 'hestia-mcp',
+            HESTIACP_SSH_PRIVATE_KEY_PATH: symlinkKey,
+            HESTIACP_SSH_KNOWN_HOSTS_PATH: knownHostsFile,
+          },
+          serverVersion: '0.8.0',
+          platform: 'win32',
+          stdout: (s) => {
+            symOut += s;
+          },
+        });
+        expect(symCode).toBe(1);
+        const symReport = JSON.parse(symOut) as DoctorReport;
+        expect(
+          symReport.securityChecks?.some((c) => c.name === 'security:privateKey:default' && c.status === 'fail'),
+        ).toBe(true);
+      }
+
+      // WARN conditions still exit 0: direct mode, accept-new, unset knownHosts, inline secrets, risky flags, missing auditLog with mutations.
+      const warnServersFile = path.join(dir, 'warn-servers.json');
+      writeFileSync(
+        warnServersFile,
+        JSON.stringify({
+          defaultTarget: 'api-inline',
+          targets: {
+            'api-inline': {
+              transport: 'api',
+              apiUrl: 'https://panel.example.com:8083',
+              accessKey: 'inline-access-placeholder',
+              secretKey: 'inline-secret-placeholder',
+              policy: { allowWrite: true, allowUnverifiedVersion: true },
+            },
+            'ssh-direct': {
+              transport: 'ssh',
+              host: '203.0.113.11',
+              user: 'hestia-mcp',
+              sshExecMode: 'direct',
+              strictHostKeyChecking: 'accept-new',
+            },
+          },
+        }),
+        'utf8',
+      );
+      if (process.platform !== 'win32') {
+        chmodSync(warnServersFile, 0o600);
+      }
+
+      let warnOut = '';
+      const warnCode = await runDoctorCli({
+        argv: ['--security'],
+        env: {
+          HESTIACP_SERVERS_FILE: warnServersFile,
+        },
+        serverVersion: '0.8.0',
+        platform: 'win32',
+        stdout: (s) => {
+          warnOut += s;
+        },
+      });
+      expect(warnCode).toBe(0);
+      expect(warnOut).toContain('Security Posture:');
+      expect(warnOut).toContain('[WARN] security:inlineSecrets:api-inline');
+      expect(warnOut).toContain('[WARN] security:knownHosts:ssh-direct');
+      expect(warnOut).toContain('[WARN] security:sshExecMode:ssh-direct');
+      expect(warnOut).toContain('[WARN] security:strictHostKeyChecking:ssh-direct');
+      expect(warnOut).toContain('[WARN] security:riskyFlags');
+      expect(warnOut).toContain('[WARN] security:mutationAuditLog');
+      expect(warnOut).not.toContain('inline-secret-placeholder');
+      expect(warnOut).not.toContain('\u2014');
+    });
+  });
+
+  describe('runInitCli', () => {
+    it('emits stdout-only config snippets across clients without disk writes or secret reads', () => {
+      let genericOut = '';
+      const codeGeneric = runInitCli({
+        argv: [],
+        serverVersion: '0.8.0',
+        stdout: (s) => {
+          genericOut += s;
+        },
+      });
+      expect(codeGeneric).toBe(0);
+      expect(genericOut).toContain('StrictHostKeyChecking=yes');
+      expect(genericOut).toContain('HESTIACP_TOOLSETS');
+      expect(genericOut).not.toContain('\u2014');
+
+      let claudeJson = '';
+      const codeClaude = runInitCli({
+        argv: ['--client', 'claude', '--transport', 'api', '--toolsets', 'minimal', '--target', 'prod-eu', '--json'],
+        serverVersion: '0.8.0',
+        stdout: (s) => {
+          claudeJson += s;
+        },
+      });
+      expect(codeClaude).toBe(0);
+      const parsed = JSON.parse(claudeJson) as InitReport;
+      expect(parsed.ok).toBe(true);
+      expect(parsed.client).toBe('claude');
+      expect(parsed.transport).toBe('api');
+      expect(parsed.targetId).toBe('prod-eu');
+      expect(parsed.toolsets).toEqual(['core', 'knowledge']);
+      expect(parsed.envPlaceholders.HESTIACP_ACCESS_KEY).toBe('${HESTIACP_ACCESS_KEY}');
+      expect(parsed.envPlaceholders.HESTIACP_SECRET_KEY).toBe('${HESTIACP_SECRET_KEY}');
+      expect(JSON.stringify(parsed.serversFileSnippet)).toContain('accessKeyEnv');
+      expect(JSON.stringify(parsed.serversFileSnippet)).toContain('secretKeyEnv');
+
+      let vscodeJson = '';
+      expect(
+        runInitCli({
+          argv: ['--client', 'vscode', '--json'],
+          serverVersion: '0.8.0',
+          stdout: (s) => {
+            vscodeJson += s;
+          },
+        }),
+      ).toBe(0);
+      const vscodeParsed = JSON.parse(vscodeJson) as InitReport;
+      expect(vscodeParsed.mcpConfig).toHaveProperty('servers.hestiacp.type', 'stdio');
+
+      let codexOut = '';
+      expect(
+        runInitCli({
+          argv: ['--client', 'codex'],
+          serverVersion: '0.8.0',
+          stdout: (s) => {
+            codexOut += s;
+          },
+        }),
+      ).toBe(0);
+      expect(codexOut).toContain('[mcp_servers.hestiacp]');
+      expect(codexOut).toContain('HESTIACP_SSH_STRICT_HOST_KEY_CHECKING = "yes"');
+    });
+
+    it('rejects invalid flags, clients, transports, targets, and toolsets with exit 1', () => {
+      const badArgsList: string[][] = [
+        ['--unknown'],
+        ['--client', 'invalid-client'],
+        ['--transport', 'ftp'],
+        ['--toolsets', 'nonexistent'],
+        ['--target', '../bad'],
+        ['--client'],
+      ];
+
+      for (const argv of badArgsList) {
+        let out = '';
+        let err = '';
+        const code = runInitCli({
+          argv,
+          serverVersion: '0.8.0',
+          stdout: (s) => {
+            out += s;
+          },
+          stderr: (s) => {
+            err += s;
+          },
+        });
+        expect(code).toBe(1);
+        expect(out).toBe('');
+        expect(err.length).toBeGreaterThan(0);
+      }
     });
   });
 });

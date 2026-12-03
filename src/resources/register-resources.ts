@@ -7,6 +7,10 @@ import type { HestiaExecutor } from '../tools/executor.js';
 
 export const STATIC_RESOURCE_COUNT = 19;
 
+const MAX_COMPLETION_ITEMS = 100;
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHAR_REGEX = /[\x00-\x1f\x7f]/;
+
 /**
  * Registers MCP Resources for server capabilities, audit events, targets, and 3-layer HestiaCP knowledge guides.
  */
@@ -125,6 +129,19 @@ export function registerResources(
         mimeType: 'text/markdown',
       })),
     }),
+    complete: {
+      topic: (value: string) => {
+        if (CONTROL_CHAR_REGEX.test(value)) {
+          return [];
+        }
+        const prefix = value.trim().toLowerCase();
+        return knowledge
+          .listSummaries()
+          .map((guide) => guide.topic)
+          .filter((topic) => topic.toLowerCase().startsWith(prefix))
+          .slice(0, MAX_COMPLETION_ITEMS);
+      },
+    },
   });
 
   server.registerResource(

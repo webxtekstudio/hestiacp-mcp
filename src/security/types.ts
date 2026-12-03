@@ -23,6 +23,8 @@ export const STATIC_HEALTH_CHECK_IDS = [
   'threat_hunt_snapshot',
   'mail_deliverability_host',
   'mariadb_health',
+  'host_scorecard_probe',
+  'ops_snapshot_probe',
 ] as const;
 
 export type StaticHealthCheckId = (typeof STATIC_HEALTH_CHECK_IDS)[number];
@@ -59,6 +61,8 @@ export interface TargetPolicy {
   readonly timeoutMs: number;
   readonly longRunningTimeoutMs: number;
   readonly maxOutputBytes: number;
+  readonly sshMaxConcurrent?: number;
+  readonly sshReadRetries?: number;
 }
 
 export type PolicyDenialReason =

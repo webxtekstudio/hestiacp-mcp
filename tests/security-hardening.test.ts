@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -9,7 +9,13 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { getHestiaExitCode } from '../src/catalog/exit-codes.js';
 import { BLOCKED_COMMANDS } from '../src/catalog/overrides.js';
 import { getCommand } from '../src/catalog/query.js';
-import { loadEnvConfig, type ApiTargetConfig, type SshTargetConfig } from '../src/config/env.js';
+import { runInitCli } from '../src/cli/init.js';
+import {
+  loadEnvConfig,
+  type ApiTargetConfig,
+  type SshTargetConfig,
+  type TargetConfig,
+} from '../src/config/env.js';
 import { assertSafeOverlayCommandDefinition, loadOverlayDir } from '../src/config/overlay.js';
 import { loadServersFile } from '../src/config/servers-file.js';
 import { TargetRegistry } from '../src/config/target-registry.js';
@@ -22,7 +28,7 @@ import type { TargetPolicy } from '../src/security/types.js';
 import { validateArgValue } from '../src/security/validators.js';
 import { createHestiaMcpServer } from '../src/server.js';
 import { createHestiaExecutor } from '../src/tools/executor.js';
-import { clientSupportsFormElicitation } from '../src/tools/mcp-context.js';
+import { buildExecutorMcpContext, clientSupportsFormElicitation, reportToolProgress } from '../src/tools/mcp-context.js';
 import { ApiHestiaTransport } from '../src/transport/api-transport.js';
 import {
   defaultSshCommandRunner,
@@ -1355,5 +1361,152 @@ describe('security hardening regressions', () => {
     expect(opsRegistry.isToolsetEnabled('serverops')).toBe(true);
     expect(opsRegistry.isToolsetEnabled('mutations')).toBe(false);
     expect(opsRegistry.isToolsetEnabled('toolkit')).toBe(false);
+  });
+
+  it('caps completion/complete at 100, rejects control chars, leaks zero target secrets/hosts, and keeps init stdout-only', async () => {
+    const targets: TargetConfig[] = [];
+    for (let i = 0; i < 120; i += 1) {
+      const padded = String(i).padStart(3, '0');
+      targets.push({
+        id: `node-${padded}`,
+        transport: 'api',
+        apiUrl: `https://secret-panel-${padded}.example.com:8083`,
+        accessKey: `top-secret-access-${padded}`,
+        secretKey: `top-secret-key-${padded}`,
+        expectedVersion: '1.10.10',
+        policy: makePolicy(),
+      });
+    }
+    const registry = new TargetRegistry(makePolicy(), targets);
+    const server = createHestiaMcpServer({
+      registry,
+      transportFactory: (cfg) => ({
+        kind: cfg.transport,
+        targetId: cfg.id,
+        async detectVersion() {
+          return '1.10.10';
+        },
+        async execute() {
+          return {
+            ok: true,
+            transport: cfg.transport,
+            targetId: cfg.id,
+            command: 'v-list-users',
+            exitCode: 0,
+            exitCodeInfo: getHestiaExitCode(0),
+            stdout: '{}',
+            stderr: '',
+            truncated: false,
+            durationMs: 1,
+          };
+        },
+      }),
+    });
+
+    const client = new Client({ name: 'sec-v08-comp', version: '0.8.0' });
+    const [cTx, sTx] = InMemoryTransport.createLinkedPair();
+    await server.connect(sTx);
+    await client.connect(cTx);
+    cleanups.push(async () => {
+      await client.close();
+      await server.close();
+    });
+
+    const promptComp = await client.complete({
+      ref: { type: 'ref/prompt', name: 'hestia_diagnose_exim' },
+      argument: { name: 'targetId', value: 'node-' },
+    });
+    expect(promptComp.completion.values.length).toBeLessThanOrEqual(100);
+    expect(promptComp.completion.values.length).toBe(100);
+    const serialized = JSON.stringify(promptComp);
+    expect(serialized).not.toContain('secret-panel');
+    expect(serialized).not.toContain('top-secret-access');
+    expect(serialized).not.toContain('top-secret-key');
+    expect(serialized).not.toContain('8083');
+
+    const badCtrl = await client.complete({
+      ref: { type: 'ref/prompt', name: 'hestia_diagnose_exim' },
+      argument: { name: 'targetId', value: 'node-\x00' },
+    });
+    expect(badCtrl.completion.values).toEqual([]);
+
+    const prevAccess = process.env.HESTIACP_ACCESS_KEY;
+    const prevSecret = process.env.HESTIACP_SECRET_KEY;
+    process.env.HESTIACP_ACCESS_KEY = 'live-env-access-do-not-emit';
+    process.env.HESTIACP_SECRET_KEY = 'live-env-secret-do-not-emit';
+    const scratchDir = makeTempDir('hestia-init-nodisk-');
+    const beforeFiles = readdirSync(scratchDir);
+    let initStdout = '';
+    try {
+      const code = runInitCli({
+        argv: ['--transport', 'api', '--json'],
+        serverVersion: '0.8.0',
+        stdout: (s) => {
+          initStdout += s;
+        },
+      });
+      expect(code).toBe(0);
+    } finally {
+      if (prevAccess === undefined) delete process.env.HESTIACP_ACCESS_KEY;
+      else process.env.HESTIACP_ACCESS_KEY = prevAccess;
+      if (prevSecret === undefined) delete process.env.HESTIACP_SECRET_KEY;
+      else process.env.HESTIACP_SECRET_KEY = prevSecret;
+    }
+    expect(readdirSync(scratchDir)).toEqual(beforeFiles);
+    expect(initStdout).not.toContain('live-env-access-do-not-emit');
+    expect(initStdout).not.toContain('live-env-secret-do-not-emit');
+    expect(initStdout).toContain('accessKeyEnv');
+    expect(initStdout).toContain('secretKeyEnv');
+  });
+
+  it('redacts secrets in notifications/progress and failsafe no-ops when notify throws or token is absent', async () => {
+    const notifications: Array<{ method: string; params: Record<string, unknown> }> = [];
+    const fakeCtx = {
+      mcpReq: {
+        _meta: { progressToken: 'tok-1' },
+        notify: async (n: { method: string; params: Record<string, unknown> }) => {
+          notifications.push(n);
+        },
+      },
+    };
+
+    await reportToolProgress(
+      fakeCtx as never,
+      1,
+      2,
+      'Checking target with secret=TopSecretProgressValue',
+      ['TopSecretProgressValue'],
+    );
+    expect(notifications).toHaveLength(1);
+    const msg = String(notifications[0]?.params.message);
+    expect(msg).not.toContain('TopSecretProgressValue');
+    expect(msg).toContain(REDACTED_MARKER);
+
+    // Throwing notify and missing progressToken must both be failsafe no-ops.
+    await expect(
+      reportToolProgress(
+        {
+          mcpReq: {
+            _meta: { progressToken: 'tok-2' },
+            notify: async () => {
+              throw new Error('transport closed');
+            },
+          },
+        } as never,
+        1,
+        1,
+        'Safe static progress',
+      ),
+    ).resolves.toBeUndefined();
+
+    await expect(
+      reportToolProgress(undefined, 1, 1, 'No context'),
+    ).resolves.toBeUndefined();
+
+    const mcpCtx = buildExecutorMcpContext(
+      { server: { getClientCapabilities: () => ({}) } } as unknown as McpServer,
+      fakeCtx as never,
+    );
+    expect(typeof mcpCtx.reportProgress).toBe('function');
   });
 });

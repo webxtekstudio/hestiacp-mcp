@@ -88,6 +88,19 @@ export interface VhostHttpProbeRequest {
   readonly maxOutputBytes: number;
 }
 
+export interface VhostHttpProbeBatchRequest {
+  readonly targetId: string;
+  readonly domains: readonly string[];
+  readonly timeoutMs: number;
+  readonly maxOutputBytes: number;
+}
+
+export interface FleetHostSummaryRequest {
+  readonly targetId: string;
+  readonly timeoutMs: number;
+  readonly maxOutputBytes: number;
+}
+
 export interface MailDnsDeliverabilityRequest {
   readonly targetId: string;
   readonly domain?: string;
@@ -137,6 +150,8 @@ export interface HestiaTransport {
   inspectFail2banJail?(request: Fail2banJailRequest): Promise<ExecutionResult>;
   auditWordPressDomain?(request: WordPressAuditRequest): Promise<ExecutionResult>;
   probeVhostHttp?(request: VhostHttpProbeRequest): Promise<ExecutionResult>;
+  probeVhostHttpBatch?(request: VhostHttpProbeBatchRequest): Promise<ExecutionResult>;
   checkMailDnsDeliverability?(request: MailDnsDeliverabilityRequest): Promise<ExecutionResult>;
+  probeFleetHostSummary?(request: FleetHostSummaryRequest): Promise<ExecutionResult>;
   close?(): Promise<void>;
 }

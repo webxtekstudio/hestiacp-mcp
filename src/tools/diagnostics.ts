@@ -8,6 +8,7 @@ import { DIAGNOSTIC_LOG_IDS } from '../security/types.js';
 import { validateArgValue } from '../security/validators.js';
 import type { ExecutionResult, HestiaTransport } from '../transport/types.js';
 import type { HestiaExecutor } from './executor.js';
+import { reportToolProgress } from './mcp-context.js';
 
 export const DIAGNOSTIC_TOOL_COUNT = 4;
 
@@ -815,7 +816,7 @@ export function registerDiagnosticTools(
       }),
       annotations: DIAGNOSTIC_READ_ANNOTATIONS,
     },
-    async ({ user, warnDays, includeMail, maxDomains, targetId }) => {
+    async ({ user, warnDays, includeMail, maxDomains, targetId }, ctx) => {
       let scopedUser: string | undefined;
       if (user !== undefined) {
         const userCheck = validateArgValue('user', user);
@@ -966,6 +967,18 @@ export function registerDiagnosticTools(
       const truncatedByLimit = candidates.length > effectiveMaxDomains;
       const toInspect = candidates.slice(0, effectiveMaxDomains);
       const nowMs = Date.now();
+      const totalToInspect = toInspect.length;
+      let inspectedDone = 0;
+
+      if (totalToInspect > 0) {
+        await reportToolProgress(
+          ctx,
+          0,
+          totalToInspect,
+          `Inspecting ${totalToInspect} SSL certificate(s)`,
+          secrets,
+        );
+      }
 
       const inspectedWithSort = await runWithConcurrency(
         toInspect,
@@ -1068,9 +1081,22 @@ export function registerDiagnosticTools(
               },
               sortKey: Number.POSITIVE_INFINITY,
             };
+          } finally {
+            inspectedDone += 1;
+            await reportToolProgress(
+              ctx,
+              inspectedDone,
+              totalToInspect,
+              `Inspected ${inspectedDone}/${totalToInspect} SSL certificate(s)`,
+              secrets,
+            );
           }
         },
       );
+
+      if (totalToInspect === 0) {
+        await reportToolProgress(ctx, 1, 1, 'Completed SSL expiry audit (0 certificates)', secrets);
+      }
 
       inspectedWithSort.sort((a, b) => a.sortKey - b.sortKey);
       const domains = inspectedWithSort.map((item) => item.entry);
