@@ -4,9 +4,16 @@ import type { SshTargetConfig } from '../config/env.js';
 import { assertSafeOverlayCommandDefinition } from '../config/overlay.js';
 import { buildRemoteHestiaCommand, posixQuote } from '../security/posix-quote.js';
 import { collectTargetSecrets, redactError, redactText } from '../security/redact.js';
-import { STATIC_HEALTH_CHECK_IDS, type StaticHealthCheckId } from '../security/types.js';
+import {
+  DIAGNOSTIC_LOG_IDS,
+  STATIC_HEALTH_CHECK_IDS,
+  type DiagnosticLogId,
+  type StaticHealthCheckId,
+} from '../security/types.js';
+import { validateArgValue } from '../security/validators.js';
 import { safeJsonParse, UnsafeJsonKeyError } from './api-transport.js';
 import type {
+  DiagnosticLogRequest,
   ExecutionRequest,
   ExecutionResult,
   HealthCheckResult,
@@ -18,6 +25,18 @@ import type {
 } from './types.js';
 
 const OVERLAY_ABS_PATH_REGEX = /^\/[a-zA-Z0-9._/-]+$/;
+const PHP_FPM_VERSION_REGEX = /^(?:7\.4|8\.[0-6])$/;
+const MAX_DIAGNOSTIC_LOG_BYTES = 131_072;
+const FIXED_DIAGNOSTIC_LOG_PATHS: Readonly<Partial<Record<DiagnosticLogId, string>>> = {
+  'nginx-error': '/var/log/nginx/error.log',
+  'apache-error': '/var/log/apache2/error.log',
+  'exim-main': '/var/log/exim4/mainlog',
+  'exim-reject': '/var/log/exim4/rejectlog',
+  dovecot: '/var/log/dovecot.log',
+  fail2ban: '/var/log/fail2ban.log',
+  mariadb: '/var/log/mysql/error.log',
+  'hestia-system': '/usr/local/hestia/log/system.log',
+};
 const ALLOWED_TOOLKIT_SCRIPTS = new Set([
   'v-verify-backups',
   'v-security-audit',
@@ -26,6 +45,8 @@ const ALLOWED_TOOLKIT_SCRIPTS = new Set([
   'v-optimize-fail2ban',
   'v-restic-manager',
   'v-harden-server',
+  'v-fix-web-permissions',
+  'v-clean-garbage',
 ]);
 
 // eslint-disable-next-line no-control-regex
@@ -52,7 +73,7 @@ export type SshCommandRunner = (
 ) => Promise<SshProcessResult>;
 
 interface StaticHealthCheckDefinition {
-  readonly command: string;
+  readonly command: string | ((sudoPrefix: string) => string);
   readonly needsSudo: boolean;
   readonly label: string;
 }
@@ -102,6 +123,23 @@ const STATIC_HEALTH_CHECKS: Readonly<Record<StaticHealthCheckId, StaticHealthChe
     command: 'head -c 4096 -- /var/log/hestia/hestia-tools-version-hold.state 2>/dev/null || true',
     needsSudo: false,
     label: 'Toolkit version-gate hold file check',
+  },
+  host_resources: {
+    command:
+      "echo '---UPTIME---'; uptime; echo '---DISK---'; df -hP /; echo '---MEMORY---'; free -m; echo '---FAILED_UNITS---'; systemctl list-units --type=service --state=failed --no-legend --no-pager 2>/dev/null || true",
+    needsSudo: false,
+    label: 'Host uptime, disk, memory, and failed systemd units check',
+  },
+  exim_queue_count: {
+    command: (sudoPrefix) => `(${sudoPrefix}exim -bpc 2>/dev/null || ${sudoPrefix}exim4 -bpc)`,
+    needsSudo: true,
+    label: 'Exim mail queue count check',
+  },
+  exim_queue_summary: {
+    command: (sudoPrefix) =>
+      `(${sudoPrefix}exim -bp 2>/dev/null || ${sudoPrefix}exim4 -bp) | head -n 50`,
+    needsSudo: true,
+    label: 'Exim mail queue summary check',
   },
 };
 
@@ -464,10 +502,9 @@ export class SshHestiaTransport implements HestiaTransport {
     }
 
     const def = STATIC_HEALTH_CHECKS[request.checkId];
+    const sudoPrefix = this.target.sshExecMode === 'sudo' && def.needsSudo ? 'sudo -n ' : '';
     const remoteCommand =
-      this.target.sshExecMode === 'sudo' && def.needsSudo
-        ? `sudo -n ${def.command}`
-        : def.command;
+      typeof def.command === 'function' ? def.command(sudoPrefix) : `${sudoPrefix}${def.command}`;
 
     const sshArgv = buildSshArgv(this.target, remoteCommand, request.timeoutMs);
     const startedAt = Date.now();
@@ -499,6 +536,61 @@ export class SshHestiaTransport implements HestiaTransport {
     } catch (err) {
       throw new Error(redactError(err, targetSecrets));
     }
+  }
+
+  public async readDiagnosticLog(
+    request: DiagnosticLogRequest,
+  ): Promise<ExecutionResult> {
+    if (!DIAGNOSTIC_LOG_IDS.includes(request.logId)) {
+      throw new Error(`Disallowed diagnostic log ID: ${String(request.logId)}`);
+    }
+
+    const rawLines = Number.isFinite(request.lines) ? Math.trunc(request.lines) : 50;
+    const boundedLines = Math.max(1, Math.min(200, rawLines));
+    const boundedBytes = Math.min(
+      normalizeMaxOutputBytes(request.maxOutputBytes),
+      MAX_DIAGNOSTIC_LOG_BYTES,
+    );
+    const prefix = this.target.sshExecMode === 'sudo' ? 'sudo -n ' : '';
+
+    let remoteCommand: string;
+    if (request.logId === 'domain-error') {
+      const domainCheck = validateArgValue('domain', request.domain ?? '');
+      if (!domainCheck.ok || domainCheck.value.startsWith('*.')) {
+        throw new Error(
+          domainCheck.ok
+            ? 'Wildcard domains are not allowed for domain error log lookup.'
+            : `Invalid domain for diagnostic log: ${domainCheck.error}`,
+        );
+      }
+      const nginxQuoted = posixQuote(`/var/log/nginx/domains/${domainCheck.value}.error.log`);
+      const apacheQuoted = posixQuote(`/var/log/apache2/domains/${domainCheck.value}.error.log`);
+      remoteCommand = `(${prefix}tail -n ${boundedLines} -- ${nginxQuoted} 2>/dev/null || ${prefix}tail -n ${boundedLines} -- ${apacheQuoted}) | head -c ${boundedBytes}`;
+    } else if (request.logId === 'php-fpm') {
+      if (request.phpVersion !== undefined) {
+        if (!PHP_FPM_VERSION_REGEX.test(request.phpVersion)) {
+          throw new Error(`Invalid PHP-FPM version: ${request.phpVersion}`);
+        }
+        const quotedPath = posixQuote(`/var/log/php${request.phpVersion}-fpm.log`);
+        remoteCommand = `${prefix}tail -n ${boundedLines} -- ${quotedPath} | head -c ${boundedBytes}`;
+      } else {
+        remoteCommand = `log_file=$(ls -1t /var/log/php*-fpm.log 2>/dev/null | head -n 1); if [ -n "$log_file" ]; then ${prefix}tail -n ${boundedLines} -- "$log_file" | head -c ${boundedBytes}; else printf 'No PHP-FPM log file found under /var/log/php*-fpm.log.\\n' >&2; exit 1; fi`;
+      }
+    } else {
+      const fixedPath = FIXED_DIAGNOSTIC_LOG_PATHS[request.logId];
+      if (!fixedPath) {
+        throw new Error(`No allowlisted log path configured for ${request.logId}`);
+      }
+      remoteCommand = `${prefix}tail -n ${boundedLines} -- ${posixQuote(fixedPath)} | head -c ${boundedBytes}`;
+    }
+
+    return this.runRemoteAndFormat({
+      commandLabel: `log:${request.logId}`,
+      remoteCommand,
+      timeoutMs: request.timeoutMs,
+      maxOutputBytes: boundedBytes,
+      extraSecrets: collectTargetSecrets(this.target),
+    });
   }
 
   public async detectVersion(timeoutMs = 10_000): Promise<string | null> {

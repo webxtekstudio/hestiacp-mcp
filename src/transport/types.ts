@@ -1,6 +1,6 @@
 import type { HestiaExitCodeInfo } from '../catalog/exit-codes.js';
 import type { CommandSpec } from '../catalog/types.js';
-import type { StaticHealthCheckId } from '../security/types.js';
+import type { DiagnosticLogId, StaticHealthCheckId } from '../security/types.js';
 
 export type TransportKind = 'api' | 'ssh';
 
@@ -45,6 +45,16 @@ export interface StaticHealthCheckRequest {
   readonly maxOutputBytes: number;
 }
 
+export interface DiagnosticLogRequest {
+  readonly targetId: string;
+  readonly logId: DiagnosticLogId;
+  readonly lines: number;
+  readonly domain?: string;
+  readonly phpVersion?: string;
+  readonly timeoutMs: number;
+  readonly maxOutputBytes: number;
+}
+
 export interface ExecutionResult {
   readonly ok: boolean;
   readonly transport: TransportKind;
@@ -81,5 +91,6 @@ export interface HestiaTransport {
   readOverlayStatusFile?(request: OverlayStatusReadRequest): Promise<ExecutionResult>;
   detectVersion?(timeoutMs?: number): Promise<string | null>;
   runStaticHealthCheck?(request: StaticHealthCheckRequest): Promise<HealthCheckResult>;
+  readDiagnosticLog?(request: DiagnosticLogRequest): Promise<ExecutionResult>;
   close?(): Promise<void>;
 }

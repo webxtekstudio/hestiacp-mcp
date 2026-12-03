@@ -186,4 +186,82 @@ export function registerPrompts(server: McpServer): void {
       };
     },
   );
+
+  server.registerPrompt(
+    'hestia_routine_maintenance',
+    {
+      title: 'HestiaCP Routine Maintenance Audit',
+      description:
+        'Perform a read-only routine server maintenance sweep covering host health, SSL expiry, mail queue, backups, and hardening.',
+      argsSchema: {
+        targetId: PromptTargetIdSchema,
+      },
+    },
+    async ({ targetId }) => {
+      const targetNote = targetId ? ` on target "${targetId}"` : '';
+      return {
+        messages: [
+          {
+            role: 'user',
+            content: {
+              type: 'text',
+              text: [
+                `Run a read-only routine maintenance audit${targetNote}:`,
+                '1. Call hestia_health_snapshot to inspect uptime, disk usage, memory pressure, failed systemd units, HestiaCP services, and firewall bans.',
+                '2. Call hestia_ssl_expiry_audit to identify any web or mail TLS certificates expiring soon or failing validation.',
+                '3. Call hestia_exim_queue_status (when on SSH) and hestia_list_services to confirm mail queue depth and core daemon health.',
+                '4. Call hestia_useful_tools_status; when companion scripts are installed, run hestia_verify_backups and hestia_harden_status (audit mode).',
+                '5. Present a prioritized maintenance report with non-destructive recommendations and wait for operator approval before running any mutations.',
+              ].join('\n'),
+            },
+          },
+        ],
+      };
+    },
+  );
+
+  server.registerPrompt(
+    'hestia_wordpress_security_checklist',
+    {
+      title: 'WordPress Post-Create / Clone Security Checklist',
+      description:
+        'Verify WordPress site hardening, web permissions, SSL, PHP-FPM backend, and absence of exposed backup or config artifacts.',
+      argsSchema: {
+        user: PromptUserSchema,
+        domain: PromptDomainSchema,
+        targetId: PromptTargetIdSchema,
+      },
+    },
+    async ({ user, domain, targetId }) => {
+      const targetNote = targetId ? ` on target "${targetId}"` : '';
+      const scopeNote =
+        user && domain
+          ? ` for user "${user}", domain "${domain}"`
+          : domain
+            ? ` for domain "${domain}"`
+            : user
+              ? ` for user "${user}"`
+              : '';
+      return {
+        messages: [
+          {
+            role: 'user',
+            content: {
+              type: 'text',
+              text: [
+                `Execute a read-first WordPress post-create or clone security checklist${targetNote}${scopeNote}:`,
+                user && domain
+                  ? `1. Inspect domain settings, SSL, and PHP-FPM backend via hestia_get_web_domain and hestia_get_web_domain_ssl for user="${user}", domain="${domain}".`
+                  : '1. Inspect domain settings, SSL, and PHP-FPM backend via hestia_list_web_domains and hestia_get_web_domain_ssl.',
+                '2. Confirm a supported PHP-FPM backend is selected (hestia_list_php_versions) and Nginx/Apache templates properly block xmlrpc.php and sensitive dotfiles.',
+                '3. Check hestia_useful_tools_status; if v-fix-web-permissions is installed, run hestia_fix_web_permissions with dryRun=true (audit mode) to verify file/directory ownership and wp-config.php permissions.',
+                '4. Verify with the operator that public_html contains zero exposed .bak, .zip, .tar.gz, or .sql dump archives and that wp-config.php uses strict 0640/0600 permissions.',
+                '5. Summarize findings and recommended fixes cleanly before requesting approval for any write/system actions.',
+              ].join('\n'),
+            },
+          },
+        ],
+      };
+    },
+  );
 }

@@ -202,7 +202,7 @@ describe('transport/ssh-transport', () => {
     ).rejects.toThrow(/Unsafe JSON|__proto__/i);
   });
 
-  it('executes all 8 static 0-arg health checks and detects version', async () => {
+  it('executes all 12 static 0-arg health checks and detects version', async () => {
     const executedCommands: string[] = [];
     const runner: SshCommandRunner = async (_file, args) => {
       const cmd = args[args.length - 1] ?? '';
@@ -226,12 +226,18 @@ describe('transport/ssh-transport', () => {
       expect(result.checkId).toBe(checkId);
     }
 
-    expect(executedCommands).toHaveLength(9);
+    expect(executedCommands).toHaveLength(12);
     expect(executedCommands[0]).toBe('sudo -n nginx -t');
     expect(executedCommands[5]).toBe("grep -E '^VERSION=' /usr/local/hestia/conf/hestia.conf");
     expect(executedCommands[6]).toBe('ls -1 /usr/local/hestia/bin');
     expect(executedCommands[7]).toBe('apt-mark showhold');
     expect(executedCommands[8]).toContain('/var/log/hestia/hestia-tools-version-hold.state');
+    expect(executedCommands[9]).toContain('---UPTIME---');
+    expect(executedCommands[9]).toContain('---FAILED_UNITS---');
+    expect(executedCommands[10]).toBe('(sudo -n exim -bpc 2>/dev/null || sudo -n exim4 -bpc)');
+    expect(executedCommands[11]).toBe(
+      '(sudo -n exim -bp 2>/dev/null || sudo -n exim4 -bp) | head -n 50',
+    );
 
     expect(await transport.detectVersion()).toBe('1.10.10');
 
@@ -243,6 +249,142 @@ describe('transport/ssh-transport', () => {
         maxOutputBytes: 4096,
       }),
     ).rejects.toThrow(/Unknown static health check/);
+  });
+
+  it('reads allowlisted diagnostic logs with clamping, domain/phpVersion guards, sudo mode, and redaction', async () => {
+    const executedCommands: string[] = [];
+    const runner: SshCommandRunner = async (_file, args) => {
+      executedCommands.push(args[args.length - 1] ?? '');
+      return {
+        exitCode: 0,
+        stdout: 'line1 Authorization: Bearer secret_token_123\n',
+        stderr: '',
+      };
+    };
+
+    const sudoTransport = new SshHestiaTransport(makeSshTarget({ sshExecMode: 'sudo' }), runner);
+    const directTransport = new SshHestiaTransport(makeSshTarget({ sshExecMode: 'direct' }), runner);
+
+    const nginxRes = await sudoTransport.readDiagnosticLog({
+      targetId: 'prod-ssh',
+      logId: 'nginx-error',
+      lines: 999,
+      timeoutMs: 5_000,
+      maxOutputBytes: 500_000,
+    });
+    expect(nginxRes.ok).toBe(true);
+    expect(nginxRes.stdout).not.toContain('secret_token_123');
+    expect(nginxRes.stdout).toContain(REDACTED_MARKER);
+    expect(executedCommands[0]).toBe(
+      "sudo -n tail -n 200 -- '/var/log/nginx/error.log' | head -c 131072",
+    );
+
+    await directTransport.readDiagnosticLog({
+      targetId: 'prod-ssh',
+      logId: 'hestia-system',
+      lines: 0,
+      timeoutMs: 5_000,
+      maxOutputBytes: 2048,
+    });
+    expect(executedCommands[1]).toBe(
+      "tail -n 1 -- '/usr/local/hestia/log/system.log' | head -c 2048",
+    );
+
+    await sudoTransport.readDiagnosticLog({
+      targetId: 'prod-ssh',
+      logId: 'php-fpm',
+      lines: 25,
+      phpVersion: '8.4',
+      timeoutMs: 5_000,
+      maxOutputBytes: 4096,
+    });
+    expect(executedCommands[2]).toBe(
+      "sudo -n tail -n 25 -- '/var/log/php8.4-fpm.log' | head -c 4096",
+    );
+
+    await sudoTransport.readDiagnosticLog({
+      targetId: 'prod-ssh',
+      logId: 'php-fpm',
+      lines: 25,
+      timeoutMs: 5_000,
+      maxOutputBytes: 4096,
+    });
+    expect(executedCommands[3]).toContain('/var/log/php*-fpm.log');
+
+    await sudoTransport.readDiagnosticLog({
+      targetId: 'prod-ssh',
+      logId: 'domain-error',
+      lines: 30,
+      domain: 'example.com',
+      timeoutMs: 5_000,
+      maxOutputBytes: 4096,
+    });
+    expect(executedCommands[4]).toBe(
+      "(sudo -n tail -n 30 -- '/var/log/nginx/domains/example.com.error.log' 2>/dev/null || sudo -n tail -n 30 -- '/var/log/apache2/domains/example.com.error.log') | head -c 4096",
+    );
+
+    await expect(
+      sudoTransport.readDiagnosticLog({
+        targetId: 'prod-ssh',
+        logId: 'php-fpm',
+        lines: 20,
+        phpVersion: '9.1',
+        timeoutMs: 5_000,
+        maxOutputBytes: 4096,
+      }),
+    ).rejects.toThrow(/Invalid PHP-FPM version/);
+
+    await expect(
+      sudoTransport.readDiagnosticLog({
+        targetId: 'prod-ssh',
+        logId: 'domain-error',
+        lines: 20,
+        domain: '../../etc/passwd',
+        timeoutMs: 5_000,
+        maxOutputBytes: 4096,
+      }),
+    ).rejects.toThrow(/Invalid domain/);
+
+    await expect(
+      sudoTransport.readDiagnosticLog({
+        targetId: 'prod-ssh',
+        logId: 'domain-error',
+        lines: 20,
+        domain: '*.example.com',
+        timeoutMs: 5_000,
+        maxOutputBytes: 4096,
+      }),
+    ).rejects.toThrow(/Wildcard/);
+
+    await expect(
+      sudoTransport.executeToolkitCommand({
+        targetId: 'prod-ssh',
+        scriptName: 'v-fix-web-permissions',
+        args: ['opsuser', 'example.com', '--dry'],
+        timeoutMs: 5_000,
+        maxOutputBytes: 4096,
+      }),
+    ).resolves.toMatchObject({ ok: true });
+
+    await expect(
+      sudoTransport.executeToolkitCommand({
+        targetId: 'prod-ssh',
+        scriptName: 'v-clean-garbage',
+        args: [],
+        timeoutMs: 5_000,
+        maxOutputBytes: 4096,
+      }),
+    ).resolves.toMatchObject({ ok: true });
+
+    await expect(
+      sudoTransport.executeToolkitCommand({
+        targetId: 'prod-ssh',
+        scriptName: 'v-unknown-script',
+        args: [],
+        timeoutMs: 5_000,
+        maxOutputBytes: 4096,
+      }),
+    ).rejects.toThrow(/Disallowed toolkit script/);
   });
 
   it('caps output bytes and sets truncated via defaultSshCommandRunner with shell: false', async () => {

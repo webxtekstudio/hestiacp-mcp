@@ -9,7 +9,14 @@ export {
   type ToolkitDetectionResult,
   type ToolkitHoldState,
 } from './detect.js';
-export { registerUsefulTools, USEFUL_TOOLS_COUNT } from './tools.js';
+export {
+  countToolkitMutationTools,
+  registerUsefulMutationTools,
+  registerUsefulTools,
+  SYSTEM_TOOLKIT_TOOL_COUNT,
+  USEFUL_TOOLS_COUNT,
+  WRITE_TOOLKIT_TOOL_COUNT,
+} from './tools.js';
 export {
   registerUpgradeAssistantTools,
   UPGRADE_ASSISTANT_TOOL_COUNT,

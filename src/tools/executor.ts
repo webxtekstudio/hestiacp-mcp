@@ -18,10 +18,16 @@ import {
 import type { TargetRegistry } from '../config/target-registry.js';
 import { ConfirmationManager, type OperationBinding } from '../security/confirmation.js';
 import { evaluateAndValidateInvocation } from '../security/policy.js';
-import { buildDryRunPreview, posixQuote } from '../security/posix-quote.js';
+import {
+  buildDryRunPreview,
+  buildRemoteHestiaCommand,
+  posixQuote,
+} from '../security/posix-quote.js';
 import { collectTargetSecrets, redactError, redactText } from '../security/redact.js';
 import { createTransport } from '../transport/factory.js';
 import type { ExecutionResult, HestiaTransport } from '../transport/types.js';
+import type { ToolkitScriptName } from './useful-tools/catalog.js';
+import { detectToolkitCapabilities } from './useful-tools/detect.js';
 
 export const VERIFIED_CATALOG_VERSION = '1.10.10';
 
@@ -87,6 +93,19 @@ export interface ReadOverlayStatusInput {
   readonly definition: OverlayStatusFileDefinition;
 }
 
+export interface ExecuteToolkitMutationInput {
+  readonly targetId?: string;
+  readonly scriptName: ToolkitScriptName;
+  readonly args: readonly string[];
+  readonly risk: 'write' | 'system';
+  readonly longRunning?: boolean;
+  readonly supportsJson?: boolean;
+  readonly dryRun?: boolean;
+  readonly confirm?: boolean;
+  readonly confirmationToken?: string;
+  readonly mcpContext?: ExecutorMcpContext;
+}
+
 export interface HestiaExecutor {
   execute(input: ExecuteHestiaCommandInput): Promise<CallToolResult | InputRequiredResult>;
   resolveTargetTransport(
@@ -94,6 +113,9 @@ export interface HestiaExecutor {
     commandLabel?: string,
   ): Promise<ResolvedTargetContext | ResolvedTargetError>;
   executeOverlayCommand(input: ExecuteOverlayInput): Promise<CallToolResult | InputRequiredResult>;
+  executeToolkitMutation(
+    input: ExecuteToolkitMutationInput,
+  ): Promise<CallToolResult | InputRequiredResult>;
   readOverlayStatusFile(input: ReadOverlayStatusInput): Promise<CallToolResult>;
   formatExternalResult(options: {
     readonly result: ExecutionResult;
@@ -967,6 +989,229 @@ export function createHestiaExecutor(options: CreateHestiaExecutorOptions): Hest
           structuredContent: {
             ok: false,
             targetId: target.id,
+            reasonCode: 'TRANSPORT_ERROR',
+            reason: redactedMessage,
+          },
+          isError: true,
+        };
+      }
+    },
+
+    async executeToolkitMutation(
+      input: ExecuteToolkitMutationInput,
+    ): Promise<CallToolResult | InputRequiredResult> {
+      const resolved = await resolveTargetTransportInternal(input.targetId, input.scriptName);
+      if (!resolved.ok) {
+        return resolved.errorResult;
+      }
+
+      const { target, transport, detectedVersion, versionDriftWarning, secrets } = resolved;
+      const allowedByRisk =
+        (input.risk === 'write' && target.policy.allowWrite) ||
+        (input.risk === 'system' && target.policy.allowSystem);
+
+      if (!allowedByRisk) {
+        const flagHint =
+          input.risk === 'write' ? 'HESTIACP_ALLOW_WRITE=true' : 'HESTIACP_ALLOW_SYSTEM=true';
+        const reason = `Toolkit script "${input.scriptName}" has risk "${input.risk}", which is denied by target "${target.id}" policy. Set ${flagHint} to opt in.`;
+        return {
+          content: [{ type: 'text', text: reason }],
+          structuredContent: {
+            ok: false,
+            targetId: target.id,
+            command: input.scriptName,
+            reasonCode: 'RISK_NOT_ALLOWED',
+            reason,
+            detectedVersion,
+            ...(versionDriftWarning ? { versionDriftWarning } : {}),
+          },
+          isError: true,
+        };
+      }
+
+      if (
+        detectedVersion &&
+        detectedVersion !== target.expectedVersion &&
+        !target.policy.allowUnverifiedVersion
+      ) {
+        const reason = `Non-read toolkit script "${input.scriptName}" blocked because detected HestiaCP version (${detectedVersion}) differs from expected version (${target.expectedVersion}).`;
+        return {
+          content: [{ type: 'text', text: reason }],
+          structuredContent: {
+            ok: false,
+            targetId: target.id,
+            command: input.scriptName,
+            reasonCode: 'UNVERIFIED_VERSION',
+            reason,
+            detectedVersion,
+            ...(versionDriftWarning ? { versionDriftWarning } : {}),
+          },
+          isError: true,
+        };
+      }
+
+      if (
+        target.transport !== 'ssh' ||
+        transport.kind !== 'ssh' ||
+        !transport.executeToolkitCommand
+      ) {
+        const reason = `Companion script "${input.scriptName}" requires an SSH target transport (REST API transport executes core HestiaCP commands only).`;
+        return {
+          content: [{ type: 'text', text: reason }],
+          structuredContent: {
+            ok: false,
+            targetId: target.id,
+            command: input.scriptName,
+            reasonCode: 'SSH_TRANSPORT_REQUIRED',
+            reason,
+            detectedVersion,
+            ...(versionDriftWarning ? { versionDriftWarning } : {}),
+          },
+          isError: true,
+        };
+      }
+
+      let rawPreview: string;
+      try {
+        rawPreview = buildRemoteHestiaCommand({
+          commandName: input.scriptName,
+          args: input.args,
+          binDir: target.binDir,
+          execMode: target.sshExecMode,
+        });
+      } catch (err) {
+        const reason = redactError(err, secrets);
+        return {
+          content: [{ type: 'text', text: reason }],
+          structuredContent: {
+            ok: false,
+            targetId: target.id,
+            command: input.scriptName,
+            reasonCode: 'INVALID_ARGUMENTS',
+            reason,
+            detectedVersion,
+            ...(versionDriftWarning ? { versionDriftWarning } : {}),
+          },
+          isError: true,
+        };
+      }
+
+      const redactedPreview = redactText(rawPreview, secrets);
+      const timeoutMs = input.longRunning
+        ? target.policy.longRunningTimeoutMs
+        : target.policy.timeoutMs;
+      const highRiskBinding: OperationBinding | undefined =
+        input.risk === 'system'
+          ? {
+              targetId: target.id,
+              commandName: `toolkit:${input.scriptName}`,
+              risk: 'system',
+              args: input.args,
+            }
+          : undefined;
+
+      if (input.dryRun) {
+        const issued =
+          highRiskBinding &&
+          !input.mcpContext?.clientSupportsElicitation &&
+          target.policy.allowNonInteractiveConfirm
+            ? confirmationManager.issueToken(highRiskBinding)
+            : undefined;
+        const textLines = [
+          ...(versionDriftWarning ? [`[VERSION DRIFT WARNING] ${versionDriftWarning}`] : []),
+          `Dry-run preview: ${redactedPreview}`,
+          ...(issued
+            ? [
+                `Confirmation token issued (single-use, expires ${new Date(issued.expiresAt).toISOString()}).`,
+              ]
+            : []),
+        ];
+        return {
+          content: [{ type: 'text', text: textLines.join('\n\n') }],
+          structuredContent: {
+            ok: true,
+            dryRun: true,
+            targetId: target.id,
+            command: input.scriptName,
+            risk: input.risk,
+            redactedArgs: input.args,
+            posixCommandPreview: redactedPreview,
+            timeoutMs,
+            detectedVersion,
+            ...(versionDriftWarning ? { versionDriftWarning } : {}),
+            ...(issued
+              ? { confirmationToken: issued.token, confirmationExpiresAt: issued.expiresAt }
+              : {}),
+          },
+        };
+      }
+
+      if (highRiskBinding) {
+        const gateFailure = handleHighRiskGate({
+          target,
+          binding: highRiskBinding,
+          redactedPreview,
+          redactedArgs: input.args,
+          detectedVersion,
+          versionDriftWarning,
+          confirm: input.confirm,
+          confirmationToken: input.confirmationToken,
+          mcpContext: input.mcpContext,
+        });
+        if (gateFailure) {
+          return gateFailure;
+        }
+      }
+
+      try {
+        const detection = await detectToolkitCapabilities({
+          targetId: target.id,
+          transport,
+          detectedVersion,
+          timeoutMs: target.policy.timeoutMs,
+          secrets,
+        });
+
+        if (!detection.installedScripts.includes(input.scriptName)) {
+          const reason = `Companion script "${input.scriptName}" is not installed in ${target.binDir} on target "${target.id}". Install webxtekstudio/hestiacp-useful-tools on the host to enable this tool.`;
+          return {
+            content: [{ type: 'text', text: reason }],
+            structuredContent: {
+              ok: false,
+              targetId: target.id,
+              command: input.scriptName,
+              reasonCode: 'TOOLKIT_NOT_INSTALLED',
+              reason,
+              installedScripts: detection.installedScripts,
+            },
+            isError: true,
+          };
+        }
+
+        const result = await transport.executeToolkitCommand({
+          targetId: target.id,
+          scriptName: input.scriptName,
+          args: input.args,
+          timeoutMs,
+          maxOutputBytes: target.policy.maxOutputBytes,
+        });
+
+        return formatExecutionResult(
+          result,
+          secrets,
+          target.policy.maxOutputBytes,
+          detectedVersion,
+          versionDriftWarning,
+          input.supportsJson ?? false,
+        );
+      } catch (error) {
+        const redactedMessage = redactError(error, secrets);
+        return {
+          content: [{ type: 'text', text: redactedMessage }],
+          structuredContent: {
+            ok: false,
+            targetId: target.id,
+            command: input.scriptName,
             reasonCode: 'TRANSPORT_ERROR',
             reason: redactedMessage,
           },

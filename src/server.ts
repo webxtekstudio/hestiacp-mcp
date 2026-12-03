@@ -4,12 +4,14 @@ import { KnowledgeRepository } from './knowledge/loader.js';
 import { registerPrompts } from './prompts/register-prompts.js';
 import { registerResources } from './resources/register-resources.js';
 import { registerCuratedMutationTools, registerCuratedTools } from './tools/curated/index.js';
+import { registerDiagnosticTools } from './tools/diagnostics.js';
 import { createHestiaExecutor, type TransportFactory } from './tools/executor.js';
 import { registerGuideTool } from './tools/guide-tool.js';
 import { registerMetaTools } from './tools/meta-tools.js';
 import { registerOverlayTools } from './tools/overlay-tools.js';
 import {
   registerUpgradeAssistantTools,
+  registerUsefulMutationTools,
   registerUsefulTools,
 } from './tools/useful-tools/index.js';
 
@@ -34,7 +36,7 @@ export function createHestiaMcpServer(options: CreateHestiaMcpServerOptions): Mc
   const server = new McpServer(
     {
       name: 'hestiacp-mcp',
-      version: options.serverVersion ?? '0.4.0',
+      version: options.serverVersion ?? '0.5.0',
     },
     {
       maxToolInputElements: options.maxToolInputElements ?? 256,
@@ -54,8 +56,10 @@ export function createHestiaMcpServer(options: CreateHestiaMcpServerOptions): Mc
 
   registerCuratedTools(server, executor);
   registerCuratedMutationTools(server, options.registry, executor);
+  registerDiagnosticTools(server, executor);
   registerMetaTools(server, options.registry, executor);
   registerUsefulTools(server, executor);
+  registerUsefulMutationTools(server, options.registry, executor);
   registerUpgradeAssistantTools(server, executor);
   registerGuideTool(server, knowledge, executor);
   registerOverlayTools(server, options.registry, executor);

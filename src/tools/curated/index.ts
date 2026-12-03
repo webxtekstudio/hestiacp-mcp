@@ -1,5 +1,6 @@
-import type { McpServer, ToolAnnotations } from '@modelcontextprotocol/server';
+import type { CallToolResult, McpServer, ToolAnnotations } from '@modelcontextprotocol/server';
 import { z } from 'zod';
+import { REDACTED_MARKER } from '../../security/redact.js';
 import type { HestiaExecutor } from '../executor.js';
 import { registerBackupCuratedTools } from './backups.js';
 import { registerDatabaseCronCuratedTools } from './databases-cron.js';
@@ -45,6 +46,7 @@ export type CuratedToolDefinition =
       readonly title: string;
       readonly description: string;
       readonly commandName: string;
+      readonly redactPrivateKeys?: boolean;
     }
   | {
       readonly kind: 'user';
@@ -52,6 +54,7 @@ export type CuratedToolDefinition =
       readonly title: string;
       readonly description: string;
       readonly commandName: string;
+      readonly redactPrivateKeys?: boolean;
     }
   | {
       readonly kind: 'userDomain';
@@ -59,7 +62,81 @@ export type CuratedToolDefinition =
       readonly title: string;
       readonly description: string;
       readonly commandName: string;
+      readonly redactPrivateKeys?: boolean;
     };
+
+const PRIVATE_KEY_FIELD_REGEX = /^(?:key|private_?key)$/i;
+const JSON_KEY_FIELD_REGEX = /("(?:KEY|PRIVATE_?KEY)"\s*:\s*")((?:\\.|[^"\\])*)(")/gi;
+const LINE_KEY_FIELD_REGEX = /^([ \t]*(?:KEY|PRIVATE_?KEY)[ \t]*[:=][ \t]*)(.+)$/gim;
+
+function redactPrivateKeyFieldsInValue(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map((item) => redactPrivateKeyFieldsInValue(item));
+  }
+  if (value !== null && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (PRIVATE_KEY_FIELD_REGEX.test(k)) {
+        out[k] = typeof v === 'string' && v.length === 0 ? '' : REDACTED_MARKER;
+      } else {
+        out[k] = redactPrivateKeyFieldsInValue(v);
+      }
+    }
+    return out;
+  }
+  return value;
+}
+
+function redactPrivateKeyText(text: string): string {
+  return text
+    .replace(JSON_KEY_FIELD_REGEX, (_match, prefix: string, val: string, suffix: string) =>
+      val.length === 0 ? `${prefix}${suffix}` : `${prefix}${REDACTED_MARKER}${suffix}`,
+    )
+    .replace(LINE_KEY_FIELD_REGEX, `$1${REDACTED_MARKER}`);
+}
+
+function scrubSslResultPrivateKeys(result: CallToolResult): CallToolResult {
+  const structured =
+    result.structuredContent && typeof result.structuredContent === 'object'
+      ? (result.structuredContent as Record<string, unknown>)
+      : undefined;
+  const nextStructured = structured
+    ? {
+        ...structured,
+        ...(structured['data'] !== undefined
+          ? { data: redactPrivateKeyFieldsInValue(structured['data']) }
+          : {}),
+        ...(typeof structured['rawOutput'] === 'string'
+          ? { rawOutput: redactPrivateKeyText(structured['rawOutput']) }
+          : {}),
+      }
+    : undefined;
+
+  const nextContent = result.content.map((item) => {
+    if (item.type === 'text') {
+      return {
+        ...item,
+        text: redactPrivateKeyText(item.text),
+      };
+    }
+    return item;
+  });
+
+  return {
+    ...result,
+    content: nextContent,
+    ...(nextStructured !== undefined ? { structuredContent: nextStructured } : {}),
+  };
+}
+
+function isCallToolResult(value: unknown): value is CallToolResult {
+  return (
+    value !== null &&
+    typeof value === 'object' &&
+    'content' in value &&
+    Array.isArray((value as { content?: unknown }).content)
+  );
+}
 
 /**
  * Registers a list of declarative read-only curated HestiaCP tools onto an MCP server.
@@ -69,6 +146,23 @@ export function registerCuratedToolGroup(
   executor: HestiaExecutor,
   definitions: readonly CuratedToolDefinition[],
 ): void {
+  const runCuratedRead = async (
+    def: CuratedToolDefinition,
+    rawArgs: readonly string[],
+    targetId?: string,
+  ) => {
+    const result = await executor.execute({
+      targetId,
+      commandName: def.commandName,
+      rawArgs,
+      autoJson: true,
+    });
+    if (def.redactPrivateKeys && isCallToolResult(result)) {
+      return scrubSslResultPrivateKeys(result);
+    }
+    return result;
+  };
+
   for (const def of definitions) {
     if (def.kind === 'none') {
       server.registerTool(
@@ -79,13 +173,7 @@ export function registerCuratedToolGroup(
           inputSchema: TargetOnlySchema,
           annotations: CURATED_READ_ANNOTATIONS,
         },
-        async ({ targetId }) =>
-          executor.execute({
-            targetId,
-            commandName: def.commandName,
-            rawArgs: [],
-            autoJson: true,
-          }),
+        async ({ targetId }) => runCuratedRead(def, [], targetId),
       );
       continue;
     }
@@ -99,13 +187,7 @@ export function registerCuratedToolGroup(
           inputSchema: UserTargetSchema,
           annotations: CURATED_READ_ANNOTATIONS,
         },
-        async ({ user, targetId }) =>
-          executor.execute({
-            targetId,
-            commandName: def.commandName,
-            rawArgs: [user],
-            autoJson: true,
-          }),
+        async ({ user, targetId }) => runCuratedRead(def, [user], targetId),
       );
       continue;
     }
@@ -118,13 +200,7 @@ export function registerCuratedToolGroup(
         inputSchema: UserDomainTargetSchema,
         annotations: CURATED_READ_ANNOTATIONS,
       },
-      async ({ user, domain, targetId }) =>
-        executor.execute({
-          targetId,
-          commandName: def.commandName,
-          rawArgs: [user, domain],
-          autoJson: true,
-        }),
+      async ({ user, domain, targetId }) => runCuratedRead(def, [user, domain], targetId),
     );
   }
 }
@@ -138,7 +214,7 @@ export {
   WRITE_CURATED_TOOL_COUNT,
 } from './mutations.js';
 
-export const CURATED_TOOL_COUNT = 17;
+export const CURATED_TOOL_COUNT = 23;
 
 /**
  * Registers all Layer 1 curated read-only HestiaCP tools.

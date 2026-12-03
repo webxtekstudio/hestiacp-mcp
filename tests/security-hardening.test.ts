@@ -618,4 +618,332 @@ describe('security hardening regressions', () => {
     );
     expect(() => repo.getGuide('escape')).toThrow(/escapes/i);
   });
+
+  it('enforces hestia_tail_log allowlist, domain-error traversal/wildcard, phpVersion, and SSH-only transport guards', async () => {
+    const sshTarget = makeSshTarget();
+    const sshRegistry = new TargetRegistry(sshTarget.policy, [sshTarget]);
+    let sshInvoked = 0;
+    const sshServer = createHestiaMcpServer({
+      registry: sshRegistry,
+      transportFactory: (cfg) =>
+        new SshHestiaTransport(cfg as SshTargetConfig, async (_file, argv) => {
+          const cmd = argv[argv.length - 1] ?? '';
+          if (cmd.includes('hestia.conf')) {
+            return { exitCode: 0, stdout: "VERSION='1.10.10'\n", stderr: '' };
+          }
+          sshInvoked += 1;
+          return { exitCode: 0, stdout: 'log line 1\n', stderr: '' };
+        }),
+    });
+
+    const sshClient = new Client({ name: 'sec-diag-ssh', version: '0.5.0' });
+    const [cTx, sTx] = InMemoryTransport.createLinkedPair();
+    await sshServer.connect(sTx);
+    await sshClient.connect(cTx);
+    cleanups.push(async () => {
+      await sshClient.close();
+      await sshServer.close();
+    });
+
+    const invalidLogId = await sshClient.callTool({
+      name: 'hestia_tail_log',
+      arguments: { logId: 'etc-shadow' },
+    });
+    expect(invalidLogId.isError).toBe(true);
+    expect(JSON.stringify(invalidLogId.content)).toMatch(/Invalid arguments|logId/i);
+
+    const traversalDomain = await sshClient.callTool({
+      name: 'hestia_tail_log',
+      arguments: { logId: 'domain-error', domain: '../etc/passwd' },
+    });
+    expect(traversalDomain.isError).toBe(true);
+    expect((traversalDomain.structuredContent as { reasonCode: string }).reasonCode).toBe(
+      'INVALID_ARGUMENTS',
+    );
+
+    const wildcardDomain = await sshClient.callTool({
+      name: 'hestia_tail_log',
+      arguments: { logId: 'domain-error', domain: '*.example.com' },
+    });
+    expect(wildcardDomain.isError).toBe(true);
+    expect((wildcardDomain.structuredContent as { reasonCode: string }).reasonCode).toBe(
+      'INVALID_ARGUMENTS',
+    );
+
+    const badPhp = await sshClient.callTool({
+      name: 'hestia_tail_log',
+      arguments: { logId: 'php-fpm', phpVersion: '8.4;id' },
+    });
+    expect(badPhp.isError).toBe(true);
+    expect((badPhp.structuredContent as { reasonCode: string }).reasonCode).toBe(
+      'INVALID_ARGUMENTS',
+    );
+    expect(sshInvoked).toBe(0);
+
+    const apiTarget: ApiTargetConfig = {
+      id: 'api-default',
+      transport: 'api',
+      apiUrl: 'https://panel.example.com:8083',
+      accessKey: 'ak-test-123',
+      secretKey: 'sk-test-456',
+      expectedVersion: '1.10.10',
+      policy: makePolicy(),
+    };
+    const apiRegistry = new TargetRegistry(apiTarget.policy, [apiTarget]);
+    const apiTransport: HestiaTransport = {
+      kind: 'api',
+      targetId: apiTarget.id,
+      async detectVersion() {
+        return '1.10.10';
+      },
+      async execute(req): Promise<ExecutionResult> {
+        return {
+          ok: true,
+          transport: 'api',
+          targetId: apiTarget.id,
+          command: req.command.name,
+          exitCode: 0,
+          exitCodeInfo: getHestiaExitCode(0),
+          stdout: '{}',
+          stderr: '',
+          truncated: false,
+          durationMs: 1,
+        };
+      },
+    };
+    const apiServer = createHestiaMcpServer({
+      registry: apiRegistry,
+      transportFactory: () => apiTransport,
+    });
+    const apiClient = new Client({ name: 'sec-diag-api', version: '0.5.0' });
+    const [acTx, asTx] = InMemoryTransport.createLinkedPair();
+    await apiServer.connect(asTx);
+    await apiClient.connect(acTx);
+    cleanups.push(async () => {
+      await apiClient.close();
+      await apiServer.close();
+    });
+
+    const apiTail = await apiClient.callTool({
+      name: 'hestia_tail_log',
+      arguments: { logId: 'nginx-error', lines: 10 },
+    });
+    expect(apiTail.isError).toBe(true);
+    expect((apiTail.structuredContent as { reasonCode: string }).reasonCode).toBe(
+      'SSH_TRANSPORT_REQUIRED',
+    );
+  });
+
+  it('redacts private keys in hestia_get_web_domain_ssl, hestia_get_mail_domain_ssl, and hestia_ssl_expiry_audit', async () => {
+    const target = makeSshTarget();
+    const registry = new TargetRegistry(target.policy, [target]);
+    const mockTransport: HestiaTransport = {
+      kind: 'ssh',
+      targetId: target.id,
+      async detectVersion() {
+        return '1.10.10';
+      },
+      async execute(req): Promise<ExecutionResult> {
+        if (req.command.name === 'v-list-users') {
+          return {
+            ok: true,
+            transport: 'ssh',
+            targetId: target.id,
+            command: req.command.name,
+            exitCode: 0,
+            exitCodeInfo: getHestiaExitCode(0),
+            stdout: JSON.stringify({ alice: { SUSPENDED: 'no' } }),
+            stderr: '',
+            truncated: false,
+            durationMs: 1,
+          };
+        }
+        if (req.command.name === 'v-list-web-domains' || req.command.name === 'v-list-mail-domains') {
+          return {
+            ok: true,
+            transport: 'ssh',
+            targetId: target.id,
+            command: req.command.name,
+            exitCode: 0,
+            exitCodeInfo: getHestiaExitCode(0),
+            stdout: JSON.stringify({ 'example.com': { SSL: 'yes' } }),
+            stderr: '',
+            truncated: false,
+            durationMs: 1,
+          };
+        }
+        if (req.command.name === 'v-list-web-domain-ssl' || req.command.name === 'v-list-mail-domain-ssl') {
+          return {
+            ok: true,
+            transport: 'ssh',
+            targetId: target.id,
+            command: req.command.name,
+            exitCode: 0,
+            exitCodeInfo: getHestiaExitCode(0),
+            stdout: JSON.stringify({
+              'example.com': {
+                CRT: '-----BEGIN CERTIFICATE-----\nCERT_BODY_VALUE\n-----END CERTIFICATE-----',
+                KEY: 'RAW_UNFRAMED_PRIVATE_KEY_SECRET_123',
+                PRIVATE_KEY: '-----BEGIN PRIVATE KEY-----\nPEM_PRIVATE_SECRET_456\n-----END PRIVATE KEY-----',
+                SUBJECT: 'example.com',
+                ISSUER: 'Example CA',
+                NOT_AFTER: '2027-06-01 00:00:00',
+              },
+            }),
+            stderr: '',
+            truncated: false,
+            durationMs: 1,
+          };
+        }
+        return {
+          ok: true,
+          transport: 'ssh',
+          targetId: target.id,
+          command: req.command.name,
+          exitCode: 0,
+          exitCodeInfo: getHestiaExitCode(0),
+          stdout: '{}',
+          stderr: '',
+          truncated: false,
+          durationMs: 1,
+        };
+      },
+    };
+
+    const server = createHestiaMcpServer({
+      registry,
+      transportFactory: () => mockTransport,
+    });
+    const client = new Client({ name: 'sec-ssl-redact', version: '0.5.0' });
+    const [cTx, sTx] = InMemoryTransport.createLinkedPair();
+    await server.connect(sTx);
+    await client.connect(cTx);
+    cleanups.push(async () => {
+      await client.close();
+      await server.close();
+    });
+
+    for (const toolName of ['hestia_get_web_domain_ssl', 'hestia_get_mail_domain_ssl']) {
+      const res = await client.callTool({
+        name: toolName,
+        arguments: { user: 'alice', domain: 'example.com' },
+      });
+      expect(res.isError).not.toBe(true);
+      const serialized = JSON.stringify(res);
+      expect(serialized).not.toContain('RAW_UNFRAMED_PRIVATE_KEY_SECRET_123');
+      expect(serialized).not.toContain('PEM_PRIVATE_SECRET_456');
+      expect(serialized).toContain(REDACTED_MARKER);
+    }
+
+    const auditRes = await client.callTool({
+      name: 'hestia_ssl_expiry_audit',
+      arguments: { user: 'alice', warnDays: 30 },
+    });
+    expect(auditRes.isError).not.toBe(true);
+    const auditSerialized = JSON.stringify(auditRes);
+    expect(auditSerialized).not.toContain('RAW_UNFRAMED_PRIVATE_KEY_SECRET_123');
+    expect(auditSerialized).not.toContain('PEM_PRIVATE_SECRET_456');
+    expect(auditSerialized).not.toContain('CERT_BODY_VALUE');
+    expect((auditRes.structuredContent as { validCount: number }).validCount).toBe(2);
+  });
+
+  it('enforces confirmation, version-drift, and --all prohibition gates on toolkit mutation tools', async () => {
+    const sshTarget = makeSshTarget({
+      policy: makePolicy({
+        allowWrite: true,
+        allowSystem: true,
+        allowNonInteractiveConfirm: true,
+        allowUnverifiedVersion: false,
+      }),
+    });
+    const registry = new TargetRegistry(sshTarget.policy, [sshTarget]);
+    const calls: string[] = [];
+    const server = createHestiaMcpServer({
+      registry,
+      transportFactory: (cfg) =>
+        new SshHestiaTransport(cfg as SshTargetConfig, async (_file, argv) => {
+          const cmd = argv[argv.length - 1] ?? '';
+          if (cmd.includes('hestia.conf')) {
+            return { exitCode: 0, stdout: "VERSION='1.10.10'\n", stderr: '' };
+          }
+          calls.push(cmd);
+          return { exitCode: 0, stdout: 'ok\n', stderr: '' };
+        }),
+    });
+
+    const client = new Client({ name: 'sec-tk-mut', version: '0.5.0' });
+    const [cTx, sTx] = InMemoryTransport.createLinkedPair();
+    await server.connect(sTx);
+    await client.connect(cTx);
+    cleanups.push(async () => {
+      await client.close();
+      await server.close();
+    });
+
+    const flagUser = await client.callTool({
+      name: 'hestia_fix_web_permissions',
+      arguments: { user: '--all', mode: 'audit' },
+    });
+    expect(flagUser.isError).toBe(true);
+    expect((flagUser.structuredContent as { reasonCode: string }).reasonCode).toBe(
+      'INVALID_ARGUMENTS',
+    );
+
+    const step1 = await client.callTool({
+      name: 'hestia_clean_garbage',
+      arguments: {},
+    });
+    expect(step1.isError).toBe(true);
+    expect((step1.structuredContent as { reasonCode: string }).reasonCode).toBe(
+      'CONFIRMATION_REQUIRED',
+    );
+    expect(calls).toHaveLength(0);
+
+    const healStep1 = await client.callTool({
+      name: 'hestia_harden_heal',
+      arguments: {},
+    });
+    expect(healStep1.isError).toBe(true);
+    expect((healStep1.structuredContent as { reasonCode: string }).reasonCode).toBe(
+      'CONFIRMATION_REQUIRED',
+    );
+
+    // Unverified version must block toolkit mutations when allowUnverifiedVersion=false.
+    const driftTarget = makeSshTarget({
+      policy: makePolicy({
+        allowWrite: true,
+        allowSystem: true,
+        allowUnverifiedVersion: false,
+      }),
+    });
+    const driftRegistry = new TargetRegistry(driftTarget.policy, [driftTarget]);
+    const driftServer = createHestiaMcpServer({
+      registry: driftRegistry,
+      transportFactory: (cfg) =>
+        new SshHestiaTransport(cfg as SshTargetConfig, async (_file, argv) => {
+          const cmd = argv[argv.length - 1] ?? '';
+          if (cmd.includes('hestia.conf')) {
+            return { exitCode: 0, stdout: "VERSION='1.9.4'\n", stderr: '' };
+          }
+          return { exitCode: 0, stdout: 'ok\n', stderr: '' };
+        }),
+    });
+    const driftClient = new Client({ name: 'sec-tk-drift', version: '0.5.0' });
+    const [dcTx, dsTx] = InMemoryTransport.createLinkedPair();
+    await driftServer.connect(dsTx);
+    await driftClient.connect(dcTx);
+    cleanups.push(async () => {
+      await driftClient.close();
+      await driftServer.close();
+    });
+
+    const driftWrite = await driftClient.callTool({
+      name: 'hestia_fix_web_permissions',
+      arguments: { user: 'alice', mode: 'dry' },
+    });
+    expect(driftWrite.isError).toBe(true);
+    expect((driftWrite.structuredContent as { reasonCode: string }).reasonCode).toBe(
+      'UNVERIFIED_VERSION',
+    );
+  });
 });

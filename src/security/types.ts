@@ -10,9 +10,27 @@ export const STATIC_HEALTH_CHECK_IDS = [
   'hestia_bin_list',
   'toolkit_hold_state',
   'toolkit_version_hold',
+  'host_resources',
+  'exim_queue_count',
+  'exim_queue_summary',
 ] as const;
 
 export type StaticHealthCheckId = (typeof STATIC_HEALTH_CHECK_IDS)[number];
+
+export const DIAGNOSTIC_LOG_IDS = [
+  'nginx-error',
+  'apache-error',
+  'php-fpm',
+  'exim-main',
+  'exim-reject',
+  'dovecot',
+  'fail2ban',
+  'mariadb',
+  'hestia-system',
+  'domain-error',
+] as const;
+
+export type DiagnosticLogId = (typeof DIAGNOSTIC_LOG_IDS)[number];
 
 export interface TargetPolicy {
   readonly allowWrite: boolean;

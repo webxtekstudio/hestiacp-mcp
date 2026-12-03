@@ -17,6 +17,15 @@ const WEB_SSL_TOOLS: readonly CuratedToolDefinition[] = [
     description: 'Read detailed web, TLS, proxy, and template configuration for a specific web domain via v-list-web-domain.',
     commandName: 'v-list-web-domain',
   },
+  {
+    kind: 'userDomain',
+    name: 'hestia_get_web_domain_ssl',
+    title: 'Get Web Domain SSL Details',
+    description:
+      'Read SSL certificate metadata for a specific web domain via v-list-web-domain-ssl. Private keys (KEY) are automatically redacted.',
+    commandName: 'v-list-web-domain-ssl',
+    redactPrivateKeys: true,
+  },
 ];
 
 /**

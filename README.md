@@ -1,12 +1,12 @@
 # @webxtekstudio/hestiacp-mcp
 
-Clean-room TypeScript MCP (Model Context Protocol) server (`v0.4.0`, pre-1.0 hardened release) for HestiaCP server administration over `stdio`.
+Clean-room TypeScript MCP (Model Context Protocol) server (`v0.5.0`, pre-1.0 hardened release) for HestiaCP server administration over `stdio`.
 
 Built for HestiaCP `1.10.10` with a fail-closed, read-only security posture by default.
 
 ## Architecture: 2-Layer 526-Command Design
 
-1. **Layer 1 - Curated Tools (17 read-only by default, up to 31 when mutations enabled):** Ergonomic, strongly typed MCP tools for everyday operations across system health, services, firewall, users, web domains, DNS, mail, databases, cron jobs, and backups. Read tools automatically request JSON output (`json`) when supported and return structured JSON alongside readable summaries.
+1. **Layer 1 - Curated Tools (23 read-only by default, up to 43 when mutations enabled):** Ergonomic, strongly typed MCP tools for everyday operations across system health, services, PHP versions, firewall, users, packages, stats, web domains, SSL metadata, DNS, mail, databases, cron jobs, and classic/Restic backups. Read tools automatically request JSON output (`json`) when supported and return structured JSON alongside readable summaries, with automatic private key (`KEY`) redaction on SSL inspection tools.
 2. **Layer 2 - Catalog & Risk-Tiered Runners (4 read meta-tools by default, up to 7 when mutations enabled):** Full visibility into all **526** HestiaCP `1.10.10` CLI commands across **13** domains and **5** risk classes (`read`, `write`, `destructive`, `system`, `blocked`):
    - `hestia_search_commands`: Filter commands by keyword, domain, risk class, or blocked status.
    - `hestia_describe_command`: Inspect exact positional arguments, types, JSON support, long-running flag, risk class, and policy executability.
@@ -15,14 +15,15 @@ Built for HestiaCP `1.10.10` with a fail-closed, read-only security posture by d
    - `hestia_run_write` (when `HESTIACP_ALLOW_WRITE=true`): Execute `write`-classified commands with optional `dryRun` preview.
    - `hestia_run_destructive` (when `HESTIACP_ALLOW_DESTRUCTIVE=true`): Execute `destructive`-classified commands behind mandatory human elicitation (or gated 2-step HMAC confirmation).
    - `hestia_run_system` (when `HESTIACP_ALLOW_SYSTEM=true`): Execute `system`-classified commands behind mandatory human elicitation (or gated 2-step HMAC confirmation).
-3. **Companion Toolkit, Upgrade Assistant & 3-Layer Knowledge (11 default read tools, 17 MCP Resources, 5 MCP Prompts):**
-   - `hestia_useful_tools_status` and 7 read-only companion wrappers (`hestia_verify_backups`, `hestia_security_audit`, `hestia_system_report`, `hestia_mail_forward_audit`, `hestia_fail2ban_status`, `hestia_restic_status`, `hestia_harden_status`) for [webxtekstudio/hestiacp-useful-tools](https://github.com/webxtekstudio/hestiacp-useful-tools).
-   - `hestia_upgrade_check` and `hestia_upgrade_verify_post` for read-only HestiaCP upgrade readiness, version-hold checks, and post-upgrade service syntax checks.
-   - `hestia_get_guide`, `hestia://capabilities`, `hestia://knowledge/{topic}` (16 bundled guides + optional overlay guides), and 5 diagnostic MCP Prompts (`hestia_diagnose_exim`, `hestia_diagnose_backups`, `hestia_diagnose_web_php`, `hestia_diagnose_ssl_dns`, `hestia_post_upgrade_checklist`).
+3. **Diagnostics, Companion Toolkit, Upgrade Assistant & 3-Layer Knowledge (15 additional default read tools, up to 3 toolkit mutation tools, 17 MCP Resources, 7 MCP Prompts):**
+   - **Read-Only Server Diagnostics (4 tools):** `hestia_tail_log` (allowlisted service and domain error logs over SSH), `hestia_exim_queue_status` (SSH Exim queue count and bounded summary), `hestia_health_snapshot` (uptime, root disk, memory, failed systemd units, Hestia services, firewall bans), and `hestia_ssl_expiry_audit` (web and mail SSL certificate expiry audit with private keys/certificates stripped).
+   - **Companion Toolkit (`webxtekstudio/hestiacp-useful-tools`):** `hestia_useful_tools_status`, 7 read-only wrappers (`hestia_verify_backups`, `hestia_security_audit`, `hestia_system_report`, `hestia_mail_forward_audit`, `hestia_fail2ban_status`, `hestia_restic_status`, `hestia_harden_status`), and 3 opt-in SSH mutation wrappers (`hestia_fix_web_permissions` under `allowWrite`; `hestia_clean_garbage` and `hestia_harden_heal` under `allowSystem` + human confirmation).
+   - **Upgrade Assistant (2 read-only tools):** `hestia_upgrade_check` and `hestia_upgrade_verify_post` for upgrade readiness, version-hold checks, and post-upgrade service syntax checks.
+   - **Knowledge, Resources & Prompts:** `hestia_get_guide`, `hestia://capabilities`, `hestia://knowledge/{topic}` (16 bundled guides + optional overlay guides), and 7 operational MCP Prompts (`hestia_diagnose_exim`, `hestia_diagnose_backups`, `hestia_diagnose_web_php`, `hestia_diagnose_ssl_dns`, `hestia_post_upgrade_checklist`, `hestia_routine_maintenance`, `hestia_wordpress_security_checklist`).
 
 ## Security Posture (Fail-Closed by Default)
 
-- **Read-only out of the box:** `HESTIACP_ALLOW_WRITE`, `HESTIACP_ALLOW_DESTRUCTIVE`, `HESTIACP_ALLOW_SYSTEM`, and `HESTIACP_ALLOW_NON_INTERACTIVE_CONFIRM` all default to `false` (32 read-only tools registered by default; up to 49 when all mutation tiers are enabled).
+- **Read-only out of the box:** `HESTIACP_ALLOW_WRITE`, `HESTIACP_ALLOW_DESTRUCTIVE`, `HESTIACP_ALLOW_SYSTEM`, and `HESTIACP_ALLOW_NON_INTERACTIVE_CONFIRM` all default to `false` (42 read-only tools registered by default; up to 68 when all mutation tiers are enabled).
 - **Human-in-the-loop confirmation for high risk:** `destructive` and `system` tools support dual-era MCP form elicitation approval (`inputRequired` / `elicitation/create` across 2025-era initialize capabilities and 2026-era request envelopes) with HMAC-sealed single-use `requestState`. Non-elicitation clients are denied (`ELICITATION_REQUIRED`) unless `HESTIACP_ALLOW_NON_INTERACTIVE_CONFIRM=true`, which enforces a 2-step single-use HMAC `confirmationToken` bound to the exact target, command, risk, and arguments (5-minute TTL).
 - **Blocked internal and secret-exposing helpers:** 15 internal, auth, arbitrary-execution, or raw filesystem/secret-reading commands (including `v-run-cli-cmd`, `v-check-api-key`, `v-check-user-password`, `v-make-tmp-file`, `v-list-access-key`, `v-open-fs-file`, and `v-open-fs-config`) are unconditionally blocked and cannot be enabled via policy flags. Sensitive single-value lookup keys (`RKEY`, `TWOFA`, `QRCODE`, `MD5`, `PASSWORD`, `HASH`, `SECRET*`, `*_KEY`) are also blocked on `v-get-user-value` and `v-get-mail-account-value`.
 - **Strict argument validation:** Every command argument is validated against its catalog type (`user`, `domain`, `ip`, `email`, `dbName`, `path`, `format`, `yesno`, `port`, `protocol`, `snapshotId`, `identifier`, `secret`, `textSafe`), rejecting control characters, newlines, path traversal (`..`), non-canonical IPv4 literals, zone-scoped IPv6 `%` identifiers, and flag injection.
@@ -156,21 +157,32 @@ Standard installations need zero configuration beyond API or SSH env vars. Advan
 
 ## Curated Tools
 
-### Read-Only (Always Registered, 17 tools)
+### Read-Only (Always Registered, 23 tools)
 
-- System & Network: `hestia_get_system_overview`, `hestia_list_services`, `hestia_get_sys_config`, `hestia_list_sys_ips`
+- System & Network: `hestia_get_system_overview`, `hestia_list_services`, `hestia_get_sys_config`, `hestia_list_sys_ips`, `hestia_list_php_versions`
 - Firewall: `hestia_list_firewall_rules`, `hestia_list_firewall_bans`
-- Users: `hestia_list_users`, `hestia_get_user`
-- Web: `hestia_list_web_domains`, `hestia_get_web_domain`
+- Users: `hestia_list_users`, `hestia_get_user`, `hestia_list_user_packages`, `hestia_get_user_stats`
+- Web & SSL: `hestia_list_web_domains`, `hestia_get_web_domain`, `hestia_get_web_domain_ssl`
 - DNS: `hestia_list_dns_domains`, `hestia_list_dns_records`
-- Mail: `hestia_list_mail_domains`, `hestia_list_mail_accounts`
-- Databases, Cron & Backups: `hestia_list_databases`, `hestia_list_cron_jobs`, `hestia_list_backups`
+- Mail & SSL: `hestia_list_mail_domains`, `hestia_list_mail_accounts`, `hestia_get_mail_domain_ssl`
+- Databases, Cron & Backups: `hestia_list_databases`, `hestia_list_cron_jobs`, `hestia_list_backups`, `hestia_list_restic_backups`
 
-### Controlled Mutations (Opt-In Only, 14 tools)
+### Diagnostic Tools (Always Registered, 4 tools)
 
-- Write (`HESTIACP_ALLOW_WRITE=true`): `hestia_add_web_domain`, `hestia_add_letsencrypt_domain`, `hestia_rebuild_web_domain`, `hestia_suspend_web_domain`, `hestia_unsuspend_web_domain`, `hestia_add_dns_record`, `hestia_add_mail_account`, `hestia_add_database`, `hestia_backup_user`
+- `hestia_tail_log`: Tail 1-200 lines of an allowlisted service or domain error log over SSH with byte capping and redaction.
+- `hestia_exim_queue_status`: Inspect Exim queue count and bounded summary over SSH.
+- `hestia_health_snapshot`: Aggregate host uptime, root disk, memory, failed systemd units (SSH), HestiaCP service states, and active firewall ban count.
+- `hestia_ssl_expiry_audit`: Audit web and mail SSL certificate expiry across users (private keys and certificates stripped).
+
+### Controlled Mutations (Opt-In Only, 20 curated tools + 3 toolkit wrappers)
+
+- Write (`HESTIACP_ALLOW_WRITE=true`): `hestia_add_web_domain`, `hestia_add_letsencrypt_domain`, `hestia_rebuild_web_domain`, `hestia_suspend_web_domain`, `hestia_unsuspend_web_domain`, `hestia_change_web_domain_php`, `hestia_change_web_domain_tpl`, `hestia_add_dns_record`, `hestia_add_mail_account`, `hestia_change_mail_account_quota`, `hestia_add_database`, `hestia_add_cron_job`, `hestia_backup_user`, plus toolkit `hestia_fix_web_permissions`
 - Destructive (`HESTIACP_ALLOW_DESTRUCTIVE=true` + human confirmation): `hestia_delete_web_domain`, `hestia_delete_dns_record`, `hestia_delete_database`
-- System (`HESTIACP_ALLOW_SYSTEM=true` + human confirmation): `hestia_restart_service`, `hestia_delete_firewall_ban`
+- System (`HESTIACP_ALLOW_SYSTEM=true` + human confirmation): `hestia_restart_service`, `hestia_delete_firewall_ban`, `hestia_add_firewall_ban`, `hestia_update_letsencrypt_ssl`, plus toolkit `hestia_clean_garbage` and `hestia_harden_heal`
+
+## Configuration Examples
+
+Ready-to-adapt multi-server, overlay, `sudoers`, and MCP client templates are shipped in [`examples/`](./examples/README.md).
 
 ## Recommended Companion Repository
 
@@ -180,8 +192,9 @@ For production HestiaCP hardening scripts, PHP/MariaDB tuning guides, backup ver
 
 When installed on an SSH-managed host, `hestiacp-mcp` detects its scripts automatically (with short-TTL probe caching) and enables:
 - Dedicated read-only tools: `hestia_useful_tools_status`, `hestia_verify_backups`, `hestia_security_audit`, `hestia_system_report`, `hestia_mail_forward_audit`, `hestia_fail2ban_status`, `hestia_restic_status`, `hestia_harden_status`
+- Opt-in SSH mutation wrappers: `hestia_fix_web_permissions` (`allowWrite`), `hestia_clean_garbage` (`allowSystem` + confirmation), `hestia_harden_heal` (`allowSystem` + confirmation)
 - Read-only HestiaCP upgrade diagnostics: `hestia_upgrade_check` and `hestia_upgrade_verify_post` (`nginx -t`, `apache2ctl -t`, `fail2ban-client ping`, `crowdsec -t`, `sshd -t`, and toolkit status)
-- Bundled 3-layer knowledge guides (`hestia_get_guide`, `hestia://knowledge/{topic}`, `hestia://capabilities`) and 5 diagnostic MCP Prompts (`hestia_diagnose_*`, `hestia_post_upgrade_checklist`).
+- Bundled 3-layer knowledge guides (`hestia_get_guide`, `hestia://knowledge/{topic}`, `hestia://capabilities`) and 7 diagnostic MCP Prompts (`hestia_diagnose_*`, `hestia_post_upgrade_checklist`, `hestia_routine_maintenance`, `hestia_wordpress_security_checklist`).
 
 ## Development & Verification
 

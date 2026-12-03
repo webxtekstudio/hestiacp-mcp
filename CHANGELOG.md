@@ -2,6 +2,17 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.5.0] - 2026-12-03
+
+### Added
+
+- Read-only SSH/API diagnostic tools (`src/tools/diagnostics.ts`): `hestia_tail_log` (hardcoded 10-log allowlist, `1..200` lines, `128 KiB` cap, strict `domain-error` and `phpVersion` validation), `hestia_exim_queue_status` (SSH `exim -bpc` and bounded `exim -bp | head -n 50`), `hestia_health_snapshot` (uptime, disk, memory, failed systemd units, Hestia services, active firewall bans), and `hestia_ssl_expiry_audit` (web and mail certificate expiry audit with private keys and certificates stripped).
+- 6 new curated read-only tools (`CURATED_TOOL_COUNT` `17` -> `23`): `hestia_list_restic_backups` (`v-list-user-backups-restic`), `hestia_get_web_domain_ssl` (`v-list-web-domain-ssl` with private key redaction), `hestia_get_mail_domain_ssl` (`v-list-mail-domain-ssl` with private key redaction), `hestia_list_php_versions` (`v-list-sys-php`), `hestia_list_user_packages` (`v-list-user-packages`), and `hestia_get_user_stats` (`v-list-user-stats`).
+- 6 new curated mutation tools (`14` -> `20` total): write-tier `hestia_change_web_domain_php`, `hestia_change_web_domain_tpl`, `hestia_change_mail_account_quota`, and `hestia_add_cron_job` (`9` -> `13`), plus system-tier `hestia_add_firewall_ban` and `hestia_update_letsencrypt_ssl` (`2` -> `4`) behind dual-era elicitation and HMAC confirmation.
+- 3 opt-in companion toolkit mutation wrappers (`HestiaExecutor.executeToolkitMutation` + `registerUsefulMutationTools`): write-tier `hestia_fix_web_permissions` (`v-fix-web-permissions`, single-user scoped with `--all` disallowed, `audit`/`dry`/`apply` modes, `dryRun` preview) and system-tier `hestia_clean_garbage` (`v-clean-garbage`) and `hestia_harden_heal` (`v-harden-server --cron-heal`) behind human confirmation.
+- 2 new operational MCP Prompts (`5` -> `7` total): `hestia_routine_maintenance` and `hestia_wordpress_security_checklist`.
+- Public `examples/` directory packaged with the distribution (`README.md`, `servers.example.json`, `overlay/commands.example.json`, `overlay/status-files.example.json`, `sudoers.hestiacp-mcp.example`, `mcp-clients.example.json`).
+
 ## [0.4.0] - 2026-12-03
 
 ### Security & Hardening

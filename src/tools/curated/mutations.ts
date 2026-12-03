@@ -57,9 +57,9 @@ export function packPositionalArgs(values: readonly (string | undefined)[]): str
   return packed.map((item) => (item === undefined ? '' : item));
 }
 
-export const WRITE_CURATED_TOOL_COUNT = 9;
+export const WRITE_CURATED_TOOL_COUNT = 13;
 export const DESTRUCTIVE_CURATED_TOOL_COUNT = 3;
-export const SYSTEM_CURATED_TOOL_COUNT = 2;
+export const SYSTEM_CURATED_TOOL_COUNT = 4;
 
 export function countCuratedMutationTools(caps: EffectiveSurfaceCapabilities): number {
   return (
@@ -321,6 +321,115 @@ export function registerCuratedMutationTools(
           autoJson: false,
         }),
     );
+
+    server.registerTool(
+      'hestia_change_web_domain_php',
+      {
+        title: 'Change Web Domain PHP Version',
+        description: 'Switch the PHP-FPM backend template for a web domain (v-change-web-domain-backend-tpl). Requires HESTIACP_ALLOW_WRITE=true.',
+        inputSchema: z.object({
+          user: userField,
+          domain: domainField,
+          template: z.string().min(1).max(64).describe('PHP backend template name (e.g., PHP-8_3, PHP-8_4, default).'),
+          restart: restartField,
+          dryRun: dryRunField,
+          targetId: targetIdField,
+        }),
+        annotations: WRITE_ANNOTATIONS,
+      },
+      async ({ user, domain, template, restart, dryRun, targetId }) =>
+        executor.execute({
+          targetId,
+          commandName: 'v-change-web-domain-backend-tpl',
+          rawArgs: packPositionalArgs([user, domain, template, restart]),
+          expectedRisk: 'write',
+          dryRun,
+          autoJson: false,
+        }),
+    );
+
+    server.registerTool(
+      'hestia_change_web_domain_tpl',
+      {
+        title: 'Change Web Domain Template',
+        description: 'Switch the web server template for a web domain (v-change-web-domain-tpl). Requires HESTIACP_ALLOW_WRITE=true.',
+        inputSchema: z.object({
+          user: userField,
+          domain: domainField,
+          template: z.string().min(1).max(64).describe('Web template name (e.g., default, wordpress, caching).'),
+          restart: restartField,
+          dryRun: dryRunField,
+          targetId: targetIdField,
+        }),
+        annotations: WRITE_ANNOTATIONS,
+      },
+      async ({ user, domain, template, restart, dryRun, targetId }) =>
+        executor.execute({
+          targetId,
+          commandName: 'v-change-web-domain-tpl',
+          rawArgs: packPositionalArgs([user, domain, template, restart]),
+          expectedRisk: 'write',
+          dryRun,
+          autoJson: false,
+        }),
+    );
+
+    server.registerTool(
+      'hestia_change_mail_account_quota',
+      {
+        title: 'Change Mail Account Quota',
+        description: 'Update the storage quota for an existing mailbox (v-change-mail-account-quota). Requires HESTIACP_ALLOW_WRITE=true.',
+        inputSchema: z.object({
+          user: userField,
+          domain: domainField,
+          account: z.string().min(1).max(128).describe('Mailbox local-part username.'),
+          quota: z.string().min(1).max(32).describe('Mailbox quota in MB or "unlimited".'),
+          dryRun: dryRunField,
+          targetId: targetIdField,
+        }),
+        annotations: WRITE_ANNOTATIONS,
+      },
+      async ({ user, domain, account, quota, dryRun, targetId }) =>
+        executor.execute({
+          targetId,
+          commandName: 'v-change-mail-account-quota',
+          rawArgs: [user, domain, account, quota],
+          expectedRisk: 'write',
+          dryRun,
+          autoJson: false,
+        }),
+    );
+
+    server.registerTool(
+      'hestia_add_cron_job',
+      {
+        title: 'Add Cron Job',
+        description: 'Schedule a user cron job in HestiaCP (v-add-cron-job). Requires HESTIACP_ALLOW_WRITE=true.',
+        inputSchema: z.object({
+          user: userField,
+          min: z.string().min(1).max(32).describe('Cron minute field (e.g., "*/5", "0", "*").'),
+          hour: z.string().min(1).max(32).describe('Cron hour field (e.g., "2", "*").'),
+          day: z.string().min(1).max(32).describe('Cron day-of-month field (e.g., "*").'),
+          month: z.string().min(1).max(32).describe('Cron month field (e.g., "*").'),
+          wday: z.string().min(1).max(32).describe('Cron day-of-week field (e.g., "*").'),
+          command: z.string().min(1).max(1024).describe('Command string executed by cron.'),
+          job: z.string().min(1).max(64).optional().describe('Optional explicit cron job ID.'),
+          restart: restartField,
+          dryRun: dryRunField,
+          targetId: targetIdField,
+        }),
+        annotations: WRITE_ANNOTATIONS,
+      },
+      async ({ user, min, hour, day, month, wday, command, job, restart, dryRun, targetId }) =>
+        executor.execute({
+          targetId,
+          commandName: 'v-add-cron-job',
+          rawArgs: packPositionalArgs([user, min, hour, day, month, wday, command, job, restart]),
+          expectedRisk: 'write',
+          dryRun,
+          autoJson: false,
+        }),
+    );
   }
 
   if (caps.allowDestructive) {
@@ -470,6 +579,64 @@ export function registerCuratedMutationTools(
           targetId,
           commandName: 'v-delete-firewall-ban',
           rawArgs: [ip, chain],
+          expectedRisk: 'system',
+          dryRun,
+          confirm,
+          confirmationToken,
+          autoJson: false,
+          mcpContext: buildExecutorMcpContext(server, ctx),
+        }),
+    );
+
+    server.registerTool(
+      'hestia_add_firewall_ban',
+      {
+        title: 'Add Firewall Ban',
+        description:
+          'Ban an IPv4/IPv6 address or CIDR in a HestiaCP Fail2Ban/firewall chain (v-add-firewall-ban). Requires HESTIACP_ALLOW_SYSTEM=true and human confirmation.',
+        inputSchema: z.object({
+          ip: z.string().min(1).max(64).describe('IPv4/IPv6 address or CIDR to ban.'),
+          chain: z.string().min(1).max(64).describe('Firewall ban chain name (e.g., SSH, MAIL, WEB, HESTIA).'),
+          dryRun: dryRunField,
+          confirm: confirmField,
+          confirmationToken: confirmationTokenField,
+          targetId: targetIdField,
+        }),
+        annotations: DESTRUCTIVE_OR_SYSTEM_ANNOTATIONS,
+      },
+      async ({ ip, chain, dryRun, confirm, confirmationToken, targetId }, ctx) =>
+        executor.execute({
+          targetId,
+          commandName: 'v-add-firewall-ban',
+          rawArgs: [ip, chain],
+          expectedRisk: 'system',
+          dryRun,
+          confirm,
+          confirmationToken,
+          autoJson: false,
+          mcpContext: buildExecutorMcpContext(server, ctx),
+        }),
+    );
+
+    server.registerTool(
+      'hestia_update_letsencrypt_ssl',
+      {
+        title: 'Renew Let\'s Encrypt SSL Certificates',
+        description:
+          'Run Let\'s Encrypt certificate renewal across managed domains (v-update-letsencrypt-ssl). Requires HESTIACP_ALLOW_SYSTEM=true and human confirmation.',
+        inputSchema: z.object({
+          dryRun: dryRunField,
+          confirm: confirmField,
+          confirmationToken: confirmationTokenField,
+          targetId: targetIdField,
+        }),
+        annotations: DESTRUCTIVE_OR_SYSTEM_ANNOTATIONS,
+      },
+      async ({ dryRun, confirm, confirmationToken, targetId }, ctx) =>
+        executor.execute({
+          targetId,
+          commandName: 'v-update-letsencrypt-ssl',
+          rawArgs: [],
           expectedRisk: 'system',
           dryRun,
           confirm,

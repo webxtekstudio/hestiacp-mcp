@@ -1,8 +1,18 @@
 import { Client, InMemoryTransport } from '@modelcontextprotocol/client';
+import {
+  McpServer,
+  type ElicitRequestFormParams,
+  type ElicitResult,
+} from '@modelcontextprotocol/server';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { ApiTargetConfig, SshTargetConfig } from '../src/config/env.js';
 import { TargetRegistry } from '../src/config/target-registry.js';
 import { createHestiaMcpServer } from '../src/server.js';
+import { createHestiaExecutor } from '../src/tools/executor.js';
+import {
+  countToolkitMutationTools,
+  registerUsefulMutationTools,
+} from '../src/tools/useful-tools/index.js';
 import type { SshCommandRunner } from '../src/transport/ssh-transport.js';
 import { SshHestiaTransport } from '../src/transport/ssh-transport.js';
 import type { ExecutionRequest, HestiaTransport } from '../src/transport/types.js';
@@ -253,5 +263,240 @@ describe('hestiacp-useful-tools integration & upgrade assistant', () => {
     expect(postData.checks).toHaveLength(5);
     expect(postData.hardenStatus.ok).toBe(true);
     expect(postData.backupVerify.ok).toBe(true);
+  });
+
+  it('registers toolkit mutation wrappers fail-closed and enforces write/system gates, validation, dryRun, and confirmation', async () => {
+    const baseTarget = makeSshTarget();
+    expect(
+      countToolkitMutationTools({
+        allowWrite: false,
+        allowDestructive: false,
+        allowSystem: false,
+        allowNonInteractiveConfirm: false,
+      }),
+    ).toBe(0);
+    expect(
+      countToolkitMutationTools({
+        allowWrite: true,
+        allowDestructive: false,
+        allowSystem: true,
+        allowNonInteractiveConfirm: false,
+      }),
+    ).toBe(3);
+
+    async function setupMutationSurface(options: {
+      readonly allowWrite?: boolean;
+      readonly allowSystem?: boolean;
+      readonly allowNonInteractiveConfirm?: boolean;
+      readonly binaries?: readonly string[];
+      readonly elicitationHandler?: (params: ElicitRequestFormParams) => ElicitResult;
+    }) {
+      const executed: string[] = [];
+      const runner: SshCommandRunner = async (_file, argv) => {
+        const cmd = argv[argv.length - 1] ?? '';
+        executed.push(cmd);
+        if (cmd.includes('hestia.conf')) {
+          return { exitCode: 0, stdout: "VERSION='1.10.10'\n", stderr: '' };
+        }
+        if (cmd === 'ls -1 /usr/local/hestia/bin') {
+          return {
+            exitCode: 0,
+            stdout: `${(options.binaries ?? ['v-fix-web-permissions', 'v-clean-garbage', 'v-harden-server']).join('\n')}\n`,
+            stderr: '',
+          };
+        }
+        return { exitCode: 0, stdout: 'OK', stderr: '' };
+      };
+
+      const target: SshTargetConfig = {
+        ...baseTarget,
+        policy: {
+          ...baseTarget.policy,
+          allowWrite: options.allowWrite ?? false,
+          allowSystem: options.allowSystem ?? false,
+          allowNonInteractiveConfirm: options.allowNonInteractiveConfirm ?? false,
+        },
+      };
+      const registry = new TargetRegistry(target.policy, [target]);
+      const executor = createHestiaExecutor({
+        registry,
+        transportFactory: (cfg) => new SshHestiaTransport(cfg as SshTargetConfig, runner),
+      });
+      const server = new McpServer(
+        { name: 'useful-mutation-test', version: '0.5.0' },
+        { capabilities: { tools: { listChanged: false } } },
+      );
+      registerUsefulMutationTools(server, registry, executor);
+
+      const client = new Client(
+        { name: 'useful-mutation-client', version: '0.5.0' },
+        options.elicitationHandler
+          ? { capabilities: { elicitation: { form: {} } } }
+          : undefined,
+      );
+      if (options.elicitationHandler) {
+        const handler = options.elicitationHandler;
+        client.setRequestHandler('elicitation/create', async (req) =>
+          handler(req.params as ElicitRequestFormParams),
+        );
+      }
+      const [cTx, sTx] = InMemoryTransport.createLinkedPair();
+      await server.connect(sTx);
+      await client.connect(cTx);
+      cleanups.push(async () => {
+        await client.close();
+        await server.close();
+        await executor.close();
+      });
+
+      return { client, executor, executed };
+    }
+
+    const defaultSurface = await setupMutationSurface({});
+    const defaultListed = await defaultSurface.client.listTools();
+    expect(defaultListed.tools).toHaveLength(0);
+    const directDenied = await defaultSurface.executor.executeToolkitMutation({
+      scriptName: 'v-fix-web-permissions',
+      args: ['opsuser', '--dry'],
+      risk: 'write',
+    });
+    expect(directDenied).toMatchObject({
+      isError: true,
+      structuredContent: { reasonCode: 'RISK_NOT_ALLOWED' },
+    });
+
+    const writeSurface = await setupMutationSurface({ allowWrite: true });
+    const writeListed = await writeSurface.client.listTools();
+    expect(writeListed.tools.map((t) => t.name)).toEqual(['hestia_fix_web_permissions']);
+
+    const badUser = await writeSurface.client.callTool({
+      name: 'hestia_fix_web_permissions',
+      arguments: { user: '--all' },
+    });
+    expect(badUser.isError).toBe(true);
+    expect((badUser.structuredContent as { reasonCode: string }).reasonCode).toBe(
+      'INVALID_ARGUMENTS',
+    );
+
+    const badDomain = await writeSurface.client.callTool({
+      name: 'hestia_fix_web_permissions',
+      arguments: { user: 'opsuser', domain: '../evil.com' },
+    });
+    expect(badDomain.isError).toBe(true);
+    expect((badDomain.structuredContent as { reasonCode: string }).reasonCode).toBe(
+      'INVALID_ARGUMENTS',
+    );
+
+    const dryRunFix = await writeSurface.client.callTool({
+      name: 'hestia_fix_web_permissions',
+      arguments: { user: 'opsuser', domain: 'example.com', cms: 'wordpress', dryRun: true },
+    });
+    expect(dryRunFix.isError).not.toBe(true);
+    expect((dryRunFix.structuredContent as { posixCommandPreview: string }).posixCommandPreview).toBe(
+      "sudo -n /usr/local/hestia/bin/v-fix-web-permissions 'opsuser' 'example.com' '--dry' '--wordpress'",
+    );
+    expect(
+      writeSurface.executed.some((c) => c.includes('v-fix-web-permissions')),
+    ).toBe(false);
+
+    const execFix = await writeSurface.client.callTool({
+      name: 'hestia_fix_web_permissions',
+      arguments: { user: 'opsuser', domain: 'example.com', mode: 'apply', cms: 'drupal' },
+    });
+    expect(execFix.isError).not.toBe(true);
+    expect(
+      writeSurface.executed.some(
+        (c) =>
+          c ===
+          "sudo -n /usr/local/hestia/bin/v-fix-web-permissions 'opsuser' 'example.com' '--drupal'",
+      ),
+    ).toBe(true);
+
+    const strictSystem = await setupMutationSurface({
+      allowSystem: true,
+      allowNonInteractiveConfirm: false,
+    });
+    expect((await strictSystem.client.listTools()).tools.map((t) => t.name).sort()).toEqual([
+      'hestia_clean_garbage',
+      'hestia_harden_heal',
+    ]);
+    const elicitRequired = await strictSystem.client.callTool({
+      name: 'hestia_clean_garbage',
+      arguments: {},
+    });
+    expect(elicitRequired.isError).toBe(true);
+    expect((elicitRequired.structuredContent as { reasonCode: string }).reasonCode).toBe(
+      'ELICITATION_REQUIRED',
+    );
+
+    const tokenSystem = await setupMutationSurface({
+      allowSystem: true,
+      allowNonInteractiveConfirm: true,
+    });
+    const step1 = await tokenSystem.client.callTool({
+      name: 'hestia_clean_garbage',
+      arguments: { forceNotification: true },
+    });
+    expect(step1.isError).toBe(true);
+    const step1Data = step1.structuredContent as {
+      reasonCode: string;
+      confirmationToken: string;
+    };
+    expect(step1Data.reasonCode).toBe('CONFIRMATION_REQUIRED');
+    expect(step1Data.confirmationToken).toBeTruthy();
+
+    const step2 = await tokenSystem.client.callTool({
+      name: 'hestia_clean_garbage',
+      arguments: {
+        forceNotification: true,
+        confirm: true,
+        confirmationToken: step1Data.confirmationToken,
+      },
+    });
+    expect(step2.isError).not.toBe(true);
+    expect(
+      tokenSystem.executed.some(
+        (c) => c === "sudo -n /usr/local/hestia/bin/v-clean-garbage '--force-notification'",
+      ),
+    ).toBe(true);
+
+    const replay = await tokenSystem.client.callTool({
+      name: 'hestia_clean_garbage',
+      arguments: {
+        forceNotification: true,
+        confirm: true,
+        confirmationToken: step1Data.confirmationToken,
+      },
+    });
+    expect(replay.isError).toBe(true);
+    expect((replay.structuredContent as { reasonCode: string }).reasonCode).toBe(
+      'INVALID_CONFIRMATION_TOKEN',
+    );
+
+    let decision: ElicitResult = { action: 'accept', content: { confirm: true } };
+    const elicitSystem = await setupMutationSurface({
+      allowSystem: true,
+      elicitationHandler: () => decision,
+    });
+    const healOk = await elicitSystem.client.callTool({
+      name: 'hestia_harden_heal',
+      arguments: {},
+    });
+    expect(healOk.isError).not.toBe(true);
+    expect(
+      elicitSystem.executed.some(
+        (c) => c === "sudo -n /usr/local/hestia/bin/v-harden-server '--cron-heal'",
+      ),
+    ).toBe(true);
+
+    decision = { action: 'decline' };
+    const healDeclined = await elicitSystem.client.callTool({
+      name: 'hestia_harden_heal',
+      arguments: {},
+    });
+    expect(healDeclined.isError).toBe(true);
+    expect((healDeclined.structuredContent as { reasonCode: string }).reasonCode).toBe(
+      'ELICITATION_DECLINED',
+    );
   });
 });

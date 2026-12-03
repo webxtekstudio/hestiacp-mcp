@@ -1,0 +1,18 @@
+[
+  {
+    "name": "site_cache_summary",
+    "binaryPath": "/opt/ops-scripts/hestia-cache-summary.sh",
+    "fixedArgs": ["--json"],
+    "risk": "read",
+    "description": "Report Nginx FastCGI cache utilization across hosted domains.",
+    "timeoutMs": 15000
+  },
+  {
+    "name": "flush_site_cache",
+    "binaryPath": "/opt/ops-scripts/hestia-flush-cache.sh",
+    "fixedArgs": ["--scope", "fastcgi"],
+    "risk": "write",
+    "description": "Flush FastCGI page cache cleanly without restarting Nginx.",
+    "timeoutMs": 30000
+  }
+]

@@ -1,0 +1,38 @@
+{
+  "mcpServers": {
+    "hestiacp-ssh-readonly": {
+      "command": "npx",
+      "args": ["-y", "@webxtekstudio/hestiacp-mcp"],
+      "env": {
+        "HESTIACP_TRANSPORT": "ssh",
+        "HESTIACP_SSH_HOST": "203.0.113.10",
+        "HESTIACP_SSH_PORT": "22",
+        "HESTIACP_SSH_USER": "hestia-mcp",
+        "HESTIACP_SSH_EXEC_MODE": "sudo",
+        "HESTIACP_SSH_STRICT_HOST_KEY_CHECKING": "yes",
+        "HESTIACP_SSH_PRIVATE_KEY_PATH": "/etc/hestiacp-mcp/keys/id_ed25519",
+        "HESTIACP_SSH_KNOWN_HOSTS_PATH": "/etc/hestiacp-mcp/known_hosts"
+      }
+    },
+    "hestiacp-api-readonly": {
+      "command": "npx",
+      "args": ["-y", "@webxtekstudio/hestiacp-mcp"],
+      "env": {
+        "HESTIACP_TRANSPORT": "api",
+        "HESTIACP_API_URL": "https://panel.example.com:8083",
+        "HESTIACP_ACCESS_KEY": "REPLACE_WITH_ACCESS_KEY",
+        "HESTIACP_SECRET_KEY": "REPLACE_WITH_SECRET_KEY"
+      }
+    },
+    "hestiacp-multi-server": {
+      "command": "node",
+      "args": ["/opt/hestiacp-mcp/dist/index.js"],
+      "env": {
+        "HESTIACP_SERVERS_FILE": "/etc/hestiacp-mcp/servers.json",
+        "HESTIACP_OVERLAY_DIR": "/etc/hestiacp-mcp/overlay",
+        "STAGING_HESTIA_ACCESS_KEY": "REPLACE_WITH_STAGING_ACCESS_KEY",
+        "STAGING_HESTIA_SECRET_KEY": "REPLACE_WITH_STAGING_SECRET_KEY"
+      }
+    }
+  }
+}

@@ -1,8 +1,13 @@
 import type { CallToolResult, McpServer, ToolAnnotations } from '@modelcontextprotocol/server';
 import { z } from 'zod';
+import type {
+  EffectiveSurfaceCapabilities,
+  TargetRegistry,
+} from '../../config/target-registry.js';
 import { redactError } from '../../security/redact.js';
 import { validateArgValue } from '../../security/validators.js';
 import type { HestiaExecutor } from '../executor.js';
+import { buildExecutorMcpContext } from '../mcp-context.js';
 import type { ToolkitScriptName } from './catalog.js';
 import { detectToolkitCapabilities } from './detect.js';
 
@@ -13,12 +18,55 @@ const TOOLKIT_READ_ANNOTATIONS: ToolAnnotations = {
   openWorldHint: false,
 };
 
+const TOOLKIT_WRITE_ANNOTATIONS: ToolAnnotations = {
+  readOnlyHint: false,
+  destructiveHint: false,
+  idempotentHint: false,
+  openWorldHint: false,
+};
+
+const TOOLKIT_SYSTEM_ANNOTATIONS: ToolAnnotations = {
+  readOnlyHint: false,
+  destructiveHint: true,
+  idempotentHint: false,
+  openWorldHint: false,
+};
+
+const ALLOWED_CMS_PRESETS = [
+  'wordpress',
+  'laravel',
+  'drupal',
+  'joomla',
+  'magento',
+  'prestashop',
+  'opencart',
+  'symfony',
+  'generic',
+] as const;
+
 const targetIdField = z
   .string()
   .min(1)
   .max(64)
   .optional()
   .describe('Configured target identifier (defaults to "default").');
+
+const dryRunField = z
+  .boolean()
+  .optional()
+  .describe('When true, validates policy and arguments and returns a redacted command preview without executing.');
+
+const confirmField = z
+  .boolean()
+  .optional()
+  .describe('Explicit confirmation flag for non-interactive 2-step approval when elicitation is unavailable.');
+
+const confirmationTokenField = z
+  .string()
+  .min(1)
+  .max(256)
+  .optional()
+  .describe('Single-use HMAC confirmation token issued by the preview/confirmation step.');
 
 async function executeCheckedToolkitScript(options: {
   readonly executor: HestiaExecutor;
@@ -391,4 +439,189 @@ export function registerUsefulTools(
         longRunning: false,
       }),
   );
+}
+
+export const WRITE_TOOLKIT_TOOL_COUNT = 1;
+export const SYSTEM_TOOLKIT_TOOL_COUNT = 2;
+
+export function countToolkitMutationTools(caps: EffectiveSurfaceCapabilities): number {
+  return (
+    (caps.allowWrite ? WRITE_TOOLKIT_TOOL_COUNT : 0) +
+    (caps.allowSystem ? SYSTEM_TOOLKIT_TOOL_COUNT : 0)
+  );
+}
+
+/**
+ * Registers write and system-tier companion toolkit mutation wrappers only when
+ * explicitly opted in by target policy (fail-closed by default, SSH-only).
+ */
+export function registerUsefulMutationTools(
+  server: McpServer,
+  registry: TargetRegistry,
+  executor: HestiaExecutor,
+): void {
+  const caps = registry.getEffectiveSurfaceCapabilities();
+
+  if (caps.allowWrite) {
+    server.registerTool(
+      'hestia_fix_web_permissions',
+      {
+        title: 'Fix Web Domain Permissions (Toolkit)',
+        description:
+          'Run v-fix-web-permissions for a single HestiaCP user (and optional domain) in audit, dry, or apply mode. Requires HESTIACP_ALLOW_WRITE=true and SSH transport.',
+        inputSchema: z.object({
+          user: z
+            .string()
+            .min(1)
+            .max(64)
+            .describe('Required HestiaCP account username (global --all mode is disallowed).'),
+          domain: z
+            .string()
+            .max(255)
+            .optional()
+            .describe('Optional domain owned by the user.'),
+          mode: z
+            .enum(['audit', 'dry', 'apply'])
+            .optional()
+            .describe('Execution mode: "audit" (--audit), "dry" (--dry, default), or "apply" (applies fixes).'),
+          cms: z
+            .enum(ALLOWED_CMS_PRESETS)
+            .optional()
+            .describe('Optional CMS preset override (--wordpress, --laravel, --drupal, --joomla, --magento, --prestashop, --opencart, --symfony, --generic).'),
+          dryRun: dryRunField,
+          targetId: targetIdField,
+        }),
+        annotations: TOOLKIT_WRITE_ANNOTATIONS,
+      },
+      async ({ user, domain, mode, cms, dryRun, targetId }) => {
+        const userCheck = validateArgValue('user', user);
+        if (!userCheck.ok) {
+          return {
+            content: [{ type: 'text', text: userCheck.error }],
+            structuredContent: {
+              ok: false,
+              reasonCode: 'INVALID_ARGUMENTS',
+              reason: userCheck.error,
+            },
+            isError: true,
+          };
+        }
+
+        const args: string[] = [userCheck.value];
+
+        if (domain !== undefined) {
+          const domainCheck = validateArgValue('domain', domain);
+          if (!domainCheck.ok || domainCheck.value.startsWith('*.')) {
+            const msg = domainCheck.ok
+              ? 'Wildcard domains are not allowed for v-fix-web-permissions.'
+              : domainCheck.error;
+            return {
+              content: [{ type: 'text', text: msg }],
+              structuredContent: {
+                ok: false,
+                reasonCode: 'INVALID_ARGUMENTS',
+                reason: msg,
+              },
+              isError: true,
+            };
+          }
+          args.push(domainCheck.value);
+        }
+
+        const effectiveMode = mode ?? 'dry';
+        if (effectiveMode === 'audit') {
+          args.push('--audit');
+        } else if (effectiveMode === 'dry') {
+          args.push('--dry');
+        }
+
+        if (cms !== undefined) {
+          if (!ALLOWED_CMS_PRESETS.includes(cms)) {
+            const msg = `Disallowed CMS preset: ${String(cms)}`;
+            return {
+              content: [{ type: 'text', text: msg }],
+              structuredContent: {
+                ok: false,
+                reasonCode: 'INVALID_ARGUMENTS',
+                reason: msg,
+              },
+              isError: true,
+            };
+          }
+          args.push(`--${cms}`);
+        }
+
+        return executor.executeToolkitMutation({
+          targetId,
+          scriptName: 'v-fix-web-permissions',
+          args,
+          risk: 'write',
+          longRunning: true,
+          dryRun,
+        });
+      },
+    );
+  }
+
+  if (caps.allowSystem) {
+    server.registerTool(
+      'hestia_clean_garbage',
+      {
+        title: 'Clean System Garbage & Old Logs (Toolkit)',
+        description:
+          'Run v-clean-garbage over SSH to clean expired temporary files and rotated logs. Requires HESTIACP_ALLOW_SYSTEM=true and human confirmation.',
+        inputSchema: z.object({
+          forceNotification: z
+            .boolean()
+            .optional()
+            .describe('Pass --force-notification to send a summary notification.'),
+          dryRun: dryRunField,
+          confirm: confirmField,
+          confirmationToken: confirmationTokenField,
+          targetId: targetIdField,
+        }),
+        annotations: TOOLKIT_SYSTEM_ANNOTATIONS,
+      },
+      async ({ forceNotification, dryRun, confirm, confirmationToken, targetId }, ctx) =>
+        executor.executeToolkitMutation({
+          targetId,
+          scriptName: 'v-clean-garbage',
+          args: forceNotification ? ['--force-notification'] : [],
+          risk: 'system',
+          longRunning: true,
+          dryRun,
+          confirm,
+          confirmationToken,
+          mcpContext: buildExecutorMcpContext(server, ctx),
+        }),
+    );
+
+    server.registerTool(
+      'hestia_harden_heal',
+      {
+        title: 'Heal Server Hardening Pillars (Toolkit)',
+        description:
+          'Run v-harden-server --cron-heal over SSH to synchronize IPv6, Fail2Ban, Nginx hardening, and CrowdSec SSH rules. Requires HESTIACP_ALLOW_SYSTEM=true and human confirmation.',
+        inputSchema: z.object({
+          dryRun: dryRunField,
+          confirm: confirmField,
+          confirmationToken: confirmationTokenField,
+          targetId: targetIdField,
+        }),
+        annotations: TOOLKIT_SYSTEM_ANNOTATIONS,
+      },
+      async ({ dryRun, confirm, confirmationToken, targetId }, ctx) =>
+        executor.executeToolkitMutation({
+          targetId,
+          scriptName: 'v-harden-server',
+          args: ['--cron-heal'],
+          risk: 'system',
+          longRunning: false,
+          dryRun,
+          confirm,
+          confirmationToken,
+          mcpContext: buildExecutorMcpContext(server, ctx),
+        }),
+    );
+  }
 }

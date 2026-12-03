@@ -1,0 +1,43 @@
+{
+  "defaultTarget": "prod-ssh",
+  "targets": {
+    "prod-ssh": {
+      "transport": "ssh",
+      "host": "203.0.113.10",
+      "port": 22,
+      "user": "hestia-mcp",
+      "privateKeyPath": "/etc/hestiacp-mcp/keys/id_ed25519",
+      "knownHostsPath": "/etc/hestiacp-mcp/known_hosts",
+      "sshExecMode": "sudo",
+      "strictHostKeyChecking": "yes",
+      "expectedVersion": "1.10.10",
+      "policy": {
+        "allowWrite": false,
+        "allowDestructive": false,
+        "allowSystem": false,
+        "allowNonInteractiveConfirm": false,
+        "allowUnverifiedVersion": false,
+        "timeoutMs": 30000,
+        "longRunningTimeoutMs": 300000,
+        "maxOutputBytes": 1048576
+      }
+    },
+    "staging-api": {
+      "transport": "api",
+      "apiUrl": "https://panel.example.com:8083",
+      "accessKeyEnv": "STAGING_HESTIA_ACCESS_KEY",
+      "secretKeyEnv": "STAGING_HESTIA_SECRET_KEY",
+      "expectedVersion": "1.10.10",
+      "policy": {
+        "allowWrite": true,
+        "allowDestructive": false,
+        "allowSystem": false,
+        "allowNonInteractiveConfirm": false,
+        "allowUnverifiedVersion": false,
+        "timeoutMs": 30000,
+        "longRunningTimeoutMs": 300000,
+        "maxOutputBytes": 1048576
+      }
+    }
+  }
+}

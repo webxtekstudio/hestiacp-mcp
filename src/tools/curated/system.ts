@@ -45,6 +45,13 @@ const SYSTEM_TOOLS: readonly CuratedToolDefinition[] = [
     description: 'List active Fail2Ban / firewall IP bans tracked by HestiaCP via v-list-firewall-ban.',
     commandName: 'v-list-firewall-ban',
   },
+  {
+    kind: 'none',
+    name: 'hestia_list_php_versions',
+    title: 'List Installed PHP Versions',
+    description: 'List PHP versions installed and managed on the HestiaCP server via v-list-sys-php.',
+    commandName: 'v-list-sys-php',
+  },
 ];
 
 /**
