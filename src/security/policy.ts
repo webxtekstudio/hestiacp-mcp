@@ -1,0 +1,211 @@
+import { BLOCKED_COMMANDS } from '../catalog/overrides.js';
+import { getCommand } from '../catalog/query.js';
+import type { RiskClass } from '../catalog/types.js';
+import type { TargetConfig } from '../config/env.js';
+import { buildDryRunPreview, HESTIA_COMMAND_NAME_REGEX } from './posix-quote.js';
+import type {
+  DryRunPreview,
+  PolicyDecision,
+  ValidatedInvocation,
+} from './types.js';
+import { validateCommandArgs } from './validators.js';
+
+export interface EvaluatePolicyInput {
+  readonly target: Pick<TargetConfig, 'id' | 'expectedVersion' | 'policy'>;
+  readonly commandName: string;
+  readonly detectedVersion?: string | null;
+}
+
+export interface EvaluateInvocationInput {
+  readonly target: TargetConfig;
+  readonly commandName: string;
+  readonly rawArgs: readonly string[];
+  readonly detectedVersion?: string | null;
+  readonly dryRun?: boolean;
+}
+
+export type EvaluateInvocationResult =
+  | {
+      readonly allowed: true;
+      readonly decision: Extract<PolicyDecision, { readonly allowed: true }>;
+      readonly invocation: ValidatedInvocation;
+      readonly dryRunPreview?: DryRunPreview;
+    }
+  | {
+      readonly allowed: false;
+      readonly decision: Extract<PolicyDecision, { readonly allowed: false }>;
+    };
+
+function isRiskAllowed(risk: RiskClass, target: TargetConfig['policy']): boolean {
+  switch (risk) {
+    case 'read':
+      return true;
+    case 'write':
+      return target.allowWrite;
+    case 'destructive':
+      return target.allowDestructive;
+    case 'system':
+      return target.allowSystem;
+    case 'blocked':
+      return false;
+  }
+}
+
+function getRiskFlagHint(risk: Exclude<RiskClass, 'read' | 'blocked'>): string {
+  switch (risk) {
+    case 'write':
+      return 'HESTIACP_ALLOW_WRITE=true';
+    case 'destructive':
+      return 'HESTIACP_ALLOW_DESTRUCTIVE=true';
+    case 'system':
+      return 'HESTIACP_ALLOW_SYSTEM=true';
+  }
+}
+
+/**
+ * Evaluates command authorization against the catalog and target policy (fail-closed).
+ */
+export function evaluatePolicy(input: EvaluatePolicyInput): PolicyDecision {
+  const normalizedName = input.commandName.trim();
+  if (!HESTIA_COMMAND_NAME_REGEX.test(normalizedName)) {
+    return {
+      allowed: false,
+      reasonCode: 'UNKNOWN_COMMAND',
+      reason: `Unknown or malformed command name: ${normalizedName}`,
+    };
+  }
+
+  const command = getCommand(normalizedName);
+
+  if (Object.hasOwn(BLOCKED_COMMANDS, normalizedName)) {
+    const blockedDetail =
+      command?.blockedReason ??
+      BLOCKED_COMMANDS[normalizedName] ??
+      'Blocked by security policy.';
+    return {
+      allowed: false,
+      reasonCode: 'BLOCKED_COMMAND',
+      reason: `Command "${normalizedName}" is blocked: ${blockedDetail}`,
+      ...(command ? { command } : {}),
+    };
+  }
+
+  if (!command) {
+    return {
+      allowed: false,
+      reasonCode: 'UNKNOWN_COMMAND',
+      reason: `Command "${normalizedName}" does not exist in the verified HestiaCP catalog.`,
+    };
+  }
+
+  if (command.risk === 'blocked') {
+    const blockedDetail = command.blockedReason ?? 'Blocked by security policy.';
+    return {
+      allowed: false,
+      reasonCode: 'BLOCKED_COMMAND',
+      reason: `Command "${command.name}" is blocked: ${blockedDetail}`,
+      command,
+    };
+  }
+
+  if (!isRiskAllowed(command.risk, input.target.policy)) {
+    const flagHint = getRiskFlagHint(
+      command.risk as Exclude<RiskClass, 'read' | 'blocked'>,
+    );
+    return {
+      allowed: false,
+      reasonCode: 'RISK_NOT_ALLOWED',
+      reason: `Command "${command.name}" has risk "${command.risk}", which is denied by target "${input.target.id}" policy. Set ${flagHint} to opt in.`,
+      command,
+    };
+  }
+
+  if (
+    command.risk !== 'read' &&
+    typeof input.detectedVersion === 'string' &&
+    input.detectedVersion.length > 0 &&
+    input.detectedVersion !== input.target.expectedVersion &&
+    !input.target.policy.allowUnverifiedVersion
+  ) {
+    return {
+      allowed: false,
+      reasonCode: 'UNVERIFIED_VERSION',
+      reason: `Non-read command "${command.name}" blocked because detected HestiaCP version (${input.detectedVersion}) differs from expected version (${input.target.expectedVersion}).`,
+      command,
+    };
+  }
+
+  const effectiveTimeoutMs = command.longRunning
+    ? input.target.policy.longRunningTimeoutMs
+    : input.target.policy.timeoutMs;
+
+  return {
+    allowed: true,
+    command,
+    effectiveTimeoutMs,
+    maxOutputBytes: input.target.policy.maxOutputBytes,
+  };
+}
+
+/**
+ * Evaluates target policy and validates all command arguments before execution.
+ */
+export function evaluateAndValidateInvocation(
+  input: EvaluateInvocationInput,
+): EvaluateInvocationResult {
+  const decision = evaluatePolicy({
+    target: input.target,
+    commandName: input.commandName,
+    detectedVersion: input.detectedVersion,
+  });
+
+  if (!decision.allowed) {
+    return {
+      allowed: false,
+      decision,
+    };
+  }
+
+  const argResult = validateCommandArgs(decision.command, input.rawArgs);
+  if (!argResult.ok) {
+    return {
+      allowed: false,
+      decision: {
+        allowed: false,
+        reasonCode: 'INVALID_ARGUMENTS',
+        reason: argResult.errors.join(' '),
+        command: decision.command,
+      },
+    };
+  }
+
+  const invocation: ValidatedInvocation = {
+    targetId: input.target.id,
+    command: decision.command,
+    args: argResult.args,
+    validatedArgs: argResult.validatedArgs,
+    redactedArgs: argResult.redactedArgs,
+    timeoutMs: decision.effectiveTimeoutMs,
+    maxOutputBytes: decision.maxOutputBytes,
+    ...(input.dryRun ? { dryRun: true } : {}),
+  };
+
+  const dryRunPreview = input.dryRun
+    ? buildDryRunPreview(
+        invocation,
+        input.target.transport === 'ssh'
+          ? {
+              binDir: input.target.binDir,
+              execMode: input.target.sshExecMode,
+            }
+          : {},
+      )
+    : undefined;
+
+  return {
+    allowed: true,
+    decision,
+    invocation,
+    ...(dryRunPreview ? { dryRunPreview } : {}),
+  };
+}

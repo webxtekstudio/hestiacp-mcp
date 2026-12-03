@@ -1,0 +1,415 @@
+import { readFileSync } from 'node:fs';
+import { Client, InMemoryTransport } from '@modelcontextprotocol/client';
+import { afterEach, describe, expect, it } from 'vitest';
+import { getHestiaExitCode } from '../src/catalog/exit-codes.js';
+import type { TargetConfig } from '../src/config/env.js';
+import { TargetRegistry } from '../src/config/target-registry.js';
+import { REDACTED_MARKER } from '../src/security/redact.js';
+import { createHestiaMcpServer } from '../src/server.js';
+import { createHestiaExecutor } from '../src/tools/executor.js';
+import type {
+  ExecutionRequest,
+  ExecutionResult,
+  HestiaTransport,
+} from '../src/transport/types.js';
+
+function loadFixture(name: string): string {
+  return readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8');
+}
+
+function createApiTarget(overrides: Partial<TargetConfig> = {}): TargetConfig {
+  const basePolicy = {
+    allowWrite: false,
+    allowDestructive: false,
+    allowSystem: false,
+    allowUnverifiedVersion: false,
+    allowInsecureHttp: false,
+    timeoutMs: 30_000,
+    longRunningTimeoutMs: 300_000,
+    maxOutputBytes: 1_048_576,
+  };
+
+  return {
+    id: 'default',
+    transport: 'api',
+    apiUrl: 'https://panel.example.com:8083',
+    accessKey: 'mock-access-key-12345',
+    secretKey: 'mock-secret-key-67890',
+    expectedVersion: '1.10.10',
+    policy: basePolicy,
+    ...overrides,
+  } as TargetConfig;
+}
+
+interface MockTransportController {
+  readonly requests: ExecutionRequest[];
+  readonly factory: (target: TargetConfig) => HestiaTransport;
+}
+
+function createMockTransport(options: {
+  detectedVersion?: string | null;
+  handler?: (req: ExecutionRequest) => Partial<ExecutionResult>;
+} = {}): MockTransportController {
+  const requests: ExecutionRequest[] = [];
+  const fixtureMap: Record<string, string> = {
+    'v-list-sys-info': loadFixture('sys-info.json'),
+    'v-list-sys-services': loadFixture('sys-services.json'),
+    'v-list-users': loadFixture('users.json'),
+    'v-list-web-domains': loadFixture('web-domains.json'),
+    'v-list-dns-records': loadFixture('dns-records.json'),
+  };
+
+  const factory = (target: TargetConfig): HestiaTransport => ({
+    kind: target.transport,
+    targetId: target.id,
+    async detectVersion(): Promise<string | null> {
+      return options.detectedVersion === undefined ? '1.10.10' : options.detectedVersion;
+    },
+    async execute(request: ExecutionRequest): Promise<ExecutionResult> {
+      requests.push(request);
+      const custom = options.handler?.(request);
+      const defaultStdout = fixtureMap[request.command.name] ?? '{"status":"ok"}';
+      const exitCode = custom?.exitCode ?? 0;
+      return {
+        ok: custom?.ok ?? exitCode === 0,
+        transport: target.transport,
+        targetId: target.id,
+        command: request.command.name,
+        exitCode,
+        exitCodeInfo: getHestiaExitCode(exitCode),
+        stdout: custom?.stdout ?? defaultStdout,
+        stderr: custom?.stderr ?? '',
+        parsedJson: custom?.parsedJson,
+        truncated: custom?.truncated ?? false,
+        durationMs: custom?.durationMs ?? 5,
+      };
+    },
+  });
+
+  return { requests, factory };
+}
+
+describe('HestiaCP MCP server and tools', () => {
+  const cleanups: Array<() => Promise<void>> = [];
+
+  afterEach(async () => {
+    while (cleanups.length > 0) {
+      const fn = cleanups.pop();
+      if (fn) {
+        await fn();
+      }
+    }
+  });
+
+  async function setupConnectedClient(options: {
+    target?: TargetConfig | null;
+    detectedVersion?: string | null;
+    handler?: (req: ExecutionRequest) => Partial<ExecutionResult>;
+    maxToolInputElements?: number;
+  } = {}) {
+    const target = options.target === undefined ? createApiTarget() : options.target;
+    const registry = new TargetRegistry(createApiTarget().policy, target ? [target] : []);
+    const mock = createMockTransport({
+      detectedVersion: options.detectedVersion,
+      handler: options.handler,
+    });
+    const server = createHestiaMcpServer({
+      registry,
+      transportFactory: mock.factory,
+      serverVersion: '0.1.0-test',
+      maxToolInputElements: options.maxToolInputElements,
+    });
+
+    const client = new Client({
+      name: 'hestiacp-mcp-test-client',
+      version: '0.1.0',
+    });
+
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+
+    cleanups.push(async () => {
+      await client.close();
+      await server.close();
+    });
+
+    return { client, mock, registry };
+  }
+
+  it('lists all 17 curated tools and 4 meta-tools with readOnlyHint annotations', async () => {
+    const { client } = await setupConnectedClient();
+    const result = await client.listTools();
+    const names = result.tools.map((tool) => tool.name);
+
+    expect(names).toHaveLength(21);
+    expect(names).toEqual(
+      expect.arrayContaining([
+        'hestia_get_system_overview',
+        'hestia_list_services',
+        'hestia_get_sys_config',
+        'hestia_list_sys_ips',
+        'hestia_list_firewall_rules',
+        'hestia_list_firewall_bans',
+        'hestia_list_users',
+        'hestia_get_user',
+        'hestia_list_web_domains',
+        'hestia_get_web_domain',
+        'hestia_list_dns_domains',
+        'hestia_list_dns_records',
+        'hestia_list_mail_domains',
+        'hestia_list_mail_accounts',
+        'hestia_list_databases',
+        'hestia_list_cron_jobs',
+        'hestia_list_backups',
+        'hestia_search_commands',
+        'hestia_describe_command',
+        'hestia_run_read',
+        'hestia_get_capabilities',
+      ]),
+    );
+
+    for (const tool of result.tools) {
+      expect(tool.annotations?.readOnlyHint).toBe(true);
+      expect(tool.annotations?.destructiveHint).toBe(false);
+    }
+  });
+
+  it('supports search, describe, and redacted capabilities meta-tools', async () => {
+    const { client } = await setupConnectedClient();
+
+    const searchRes = await client.callTool({
+      name: 'hestia_search_commands',
+      arguments: { query: 'dns', domain: 'dns', risk: 'read', limit: 10 },
+    });
+    expect(searchRes.isError).toBeFalsy();
+    const searchStructured = searchRes.structuredContent as {
+      ok: boolean;
+      returned: number;
+      commands: Array<{ name: string; risk: string }>;
+    };
+    expect(searchStructured.ok).toBe(true);
+    expect(searchStructured.returned).toBeGreaterThan(0);
+    expect(searchStructured.commands.some((cmd) => cmd.name === 'v-list-dns-records')).toBe(true);
+
+    const describeValid = await client.callTool({
+      name: 'hestia_describe_command',
+      arguments: { command: 'v-list-web-domains' },
+    });
+    expect(describeValid.isError).toBeFalsy();
+    expect((describeValid.structuredContent as { isExecutable: boolean }).isExecutable).toBe(true);
+
+    const describeBlocked = await client.callTool({
+      name: 'hestia_describe_command',
+      arguments: { command: 'v-run-cli-cmd' },
+    });
+    expect(describeBlocked.isError).toBeFalsy();
+    expect((describeBlocked.structuredContent as { isExecutable: boolean }).isExecutable).toBe(false);
+
+    const describeMissing = await client.callTool({
+      name: 'hestia_describe_command',
+      arguments: { command: 'v-nonexistent-cmd' },
+    });
+    expect(describeMissing.isError).toBe(true);
+
+    const capsRes = await client.callTool({
+      name: 'hestia_get_capabilities',
+      arguments: {},
+    });
+    const capsText = JSON.stringify(capsRes);
+    expect(capsText).not.toContain('mock-access-key-12345');
+    expect(capsText).not.toContain('mock-secret-key-67890');
+    const capsData = capsRes.structuredContent as {
+      catalog: { total: number; verifiedHestiaVersion: string };
+      defaultPolicy: { allowWrite: boolean; allowDestructive: boolean; allowSystem: boolean };
+    };
+    expect(capsData.catalog.total).toBe(526);
+    expect(capsData.catalog.verifiedHestiaVersion).toBe('1.10.10');
+    expect(capsData.defaultPolicy.allowWrite).toBe(false);
+    expect(capsData.defaultPolicy.allowDestructive).toBe(false);
+    expect(capsData.defaultPolicy.allowSystem).toBe(false);
+  });
+
+  it('executes curated tools with auto-appended json and parses fixture responses', async () => {
+    const { client, mock } = await setupConnectedClient();
+
+    const sysRes = await client.callTool({
+      name: 'hestia_get_system_overview',
+      arguments: {},
+    });
+    expect(sysRes.isError).toBeFalsy();
+    expect(mock.requests[0]?.command.name).toBe('v-list-sys-info');
+    expect(mock.requests[0]?.args).toEqual(['json']);
+    expect(
+      (sysRes.structuredContent as { data: { sysinfo: { HOSTNAME: string } } }).data.sysinfo
+        .HOSTNAME,
+    ).toBe('panel.example.com');
+
+    const dnsRes = await client.callTool({
+      name: 'hestia_list_dns_records',
+      arguments: { user: 'appuser', domain: 'example.com' },
+    });
+    expect(dnsRes.isError).toBeFalsy();
+    expect(mock.requests[1]?.command.name).toBe('v-list-dns-records');
+    expect(mock.requests[1]?.args).toEqual(['appuser', 'example.com', 'json']);
+    expect(
+      (dnsRes.structuredContent as { data: Record<string, { VALUE: string }> }).data['1']?.VALUE,
+    ).toBe('192.0.2.10');
+  });
+
+  it('executes valid read commands through hestia_run_read and denies non-read/blocked/invalid commands', async () => {
+    const { client, mock } = await setupConnectedClient();
+
+    const okRead = await client.callTool({
+      name: 'hestia_run_read',
+      arguments: { command: 'v-list-web-domains', args: ['appuser'] },
+    });
+    expect(okRead.isError).toBeFalsy();
+    expect(mock.requests).toHaveLength(1);
+    expect(mock.requests[0]?.args).toEqual(['appuser', 'json']);
+
+    const deniedCommands = [
+      { command: 'v-add-user', expectedCode: 'RISK_NOT_ALLOWED' },
+      { command: 'v-delete-user', expectedCode: 'RISK_NOT_ALLOWED' },
+      { command: 'v-update-sys-hestia', expectedCode: 'RISK_NOT_ALLOWED' },
+      { command: 'v-run-cli-cmd', expectedCode: 'BLOCKED_COMMAND' },
+      { command: 'v-check-api-key', expectedCode: 'BLOCKED_COMMAND' },
+      { command: 'v-does-not-exist', expectedCode: 'UNKNOWN_COMMAND' },
+    ];
+
+    for (const testCase of deniedCommands) {
+      const res = await client.callTool({
+        name: 'hestia_run_read',
+        arguments: { command: testCase.command, args: ['appuser'] },
+      });
+      expect(res.isError).toBe(true);
+      expect((res.structuredContent as { reasonCode: string }).reasonCode).toBe(
+        testCase.expectedCode,
+      );
+    }
+
+    const flagInjection = await client.callTool({
+      name: 'hestia_list_web_domains',
+      arguments: { user: '-rf' },
+    });
+    expect(flagInjection.isError).toBe(true);
+    expect((flagInjection.structuredContent as { reasonCode: string }).reasonCode).toBe(
+      'INVALID_ARGUMENTS',
+    );
+
+    // Ensure no denied invocation reached the transport.
+    expect(mock.requests).toHaveLength(1);
+  });
+
+  it('redacts target credentials, bearer tokens, and PEM keys from text and structuredContent', async () => {
+    const { client } = await setupConnectedClient({
+      handler: () => ({
+        stdout: JSON.stringify({
+          leakedKey: 'mock-secret-key-67890',
+          leakedHeader: 'Authorization: Bearer super_secret_token_value',
+          pem: '-----BEGIN PRIVATE KEY-----\nSECRET_BODY\n-----END PRIVATE KEY-----',
+        }),
+        stderr: 'debug access_key=mock-access-key-12345',
+      }),
+    });
+
+    const res = await client.callTool({
+      name: 'hestia_list_services',
+      arguments: {},
+    });
+    const serialized = JSON.stringify(res);
+    expect(serialized).not.toContain('mock-secret-key-67890');
+    expect(serialized).not.toContain('mock-access-key-12345');
+    expect(serialized).not.toContain('super_secret_token_value');
+    expect(serialized).not.toContain('SECRET_BODY');
+    expect(serialized).toContain(REDACTED_MARKER);
+  });
+
+  it('adds a version drift banner when detectedVersion differs from 1.10.10', async () => {
+    const { client } = await setupConnectedClient({
+      detectedVersion: '1.9.4',
+    });
+
+    const res = await client.callTool({
+      name: 'hestia_list_users',
+      arguments: {},
+    });
+    expect(res.isError).toBeFalsy();
+    const structured = res.structuredContent as { versionDriftWarning?: string };
+    expect(structured.versionDriftWarning).toContain('1.9.4');
+    expect(structured.versionDriftWarning).toContain('1.10.10');
+
+    const textBlock = res.content[0];
+    expect(textBlock?.type).toBe('text');
+    if (textBlock?.type === 'text') {
+      expect(textBlock.text).toContain('[VERSION DRIFT WARNING]');
+    }
+  });
+
+  it('fails closed for unconfigured targets and enforces maxToolInputElements', async () => {
+    const { client } = await setupConnectedClient({ target: null });
+    const missingTarget = await client.callTool({
+      name: 'hestia_list_users',
+      arguments: {},
+    });
+    expect(missingTarget.isError).toBe(true);
+    expect((missingTarget.structuredContent as { reasonCode: string }).reasonCode).toBe(
+      'TARGET_NOT_CONFIGURED',
+    );
+
+    const bounded = await setupConnectedClient({ maxToolInputElements: 3 });
+    const oversized = await bounded.client.callTool({
+      name: 'hestia_run_read',
+      arguments: {
+        command: 'v-list-sys-info',
+        args: ['a', 'b', 'c', 'd'],
+      },
+    });
+    expect(oversized.isError).toBe(true);
+  });
+
+  it('enforces executor policy directly for write/destructive/system/unverified-version denials', async () => {
+    const target = createApiTarget();
+    const registry = new TargetRegistry(target.policy, [target]);
+    const mock = createMockTransport({ detectedVersion: '1.9.4' });
+    const executor = createHestiaExecutor({
+      registry,
+      transportFactory: mock.factory,
+    });
+
+    const writeDenied = await executor.execute({
+      commandName: 'v-add-user',
+      rawArgs: ['appuser', 'SecretPass123!', 'user@example.com'],
+    });
+    expect(writeDenied.isError).toBe(true);
+    expect((writeDenied.structuredContent as { reasonCode: string }).reasonCode).toBe(
+      'RISK_NOT_ALLOWED',
+    );
+    expect(JSON.stringify(writeDenied)).not.toContain('SecretPass123!');
+
+    const optInTarget = createApiTarget({
+      policy: {
+        ...target.policy,
+        allowWrite: true,
+        allowUnverifiedVersion: false,
+      },
+    });
+    const optInRegistry = new TargetRegistry(optInTarget.policy, [optInTarget]);
+    const optInExecutor = createHestiaExecutor({
+      registry: optInRegistry,
+      transportFactory: mock.factory,
+    });
+    const driftDenied = await optInExecutor.execute({
+      commandName: 'v-add-user',
+      rawArgs: ['appuser', 'SecretPass123!', 'user@example.com'],
+    });
+    expect(driftDenied.isError).toBe(true);
+    expect((driftDenied.structuredContent as { reasonCode: string }).reasonCode).toBe(
+      'UNVERIFIED_VERSION',
+    );
+    expect(mock.requests).toHaveLength(0);
+
+    await executor.close();
+    await optInExecutor.close();
+  });
+});

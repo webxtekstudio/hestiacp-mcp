@@ -1,0 +1,75 @@
+import type { ArgSpec, CommandDomain, CommandSpec, RiskClass } from '../catalog/types.js';
+
+export const STATIC_HEALTH_CHECK_IDS = [
+  'nginx_test',
+  'apache_test',
+  'fail2ban_test',
+  'crowdsec_test',
+  'sshd_test',
+  'hestia_conf_version',
+  'hestia_bin_list',
+  'toolkit_hold_state',
+] as const;
+
+export type StaticHealthCheckId = (typeof STATIC_HEALTH_CHECK_IDS)[number];
+
+export interface TargetPolicy {
+  readonly allowWrite: boolean;
+  readonly allowDestructive: boolean;
+  readonly allowSystem: boolean;
+  readonly allowUnverifiedVersion: boolean;
+  readonly allowInsecureHttp: boolean;
+  readonly timeoutMs: number;
+  readonly longRunningTimeoutMs: number;
+  readonly maxOutputBytes: number;
+}
+
+export type PolicyDenialReason =
+  | 'UNKNOWN_COMMAND'
+  | 'BLOCKED_COMMAND'
+  | 'RISK_NOT_ALLOWED'
+  | 'UNVERIFIED_VERSION'
+  | 'INVALID_ARGUMENTS'
+  | 'TARGET_NOT_CONFIGURED';
+
+export type PolicyDecision =
+  | {
+      readonly allowed: true;
+      readonly command: CommandSpec;
+      readonly effectiveTimeoutMs: number;
+      readonly maxOutputBytes: number;
+    }
+  | {
+      readonly allowed: false;
+      readonly reasonCode: PolicyDenialReason;
+      readonly reason: string;
+      readonly command?: CommandSpec;
+    };
+
+export interface ValidatedArg {
+  readonly spec: ArgSpec;
+  readonly rawValue: string;
+  readonly redactedValue: string;
+  readonly isSecret: boolean;
+}
+
+export interface ValidatedInvocation {
+  readonly targetId: string;
+  readonly command: CommandSpec;
+  readonly args: readonly string[];
+  readonly validatedArgs: readonly ValidatedArg[];
+  readonly redactedArgs: readonly string[];
+  readonly timeoutMs: number;
+  readonly maxOutputBytes: number;
+  readonly dryRun?: boolean;
+}
+
+export interface DryRunPreview {
+  readonly targetId: string;
+  readonly command: string;
+  readonly risk: RiskClass;
+  readonly domain: CommandDomain;
+  readonly redactedArgs: readonly string[];
+  readonly posixCommandPreview: string;
+  readonly timeoutMs: number;
+}

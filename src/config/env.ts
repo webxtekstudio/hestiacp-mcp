@@ -1,0 +1,255 @@
+import { z } from 'zod';
+import type { TargetPolicy } from '../security/types.js';
+import type { TransportKind } from '../transport/types.js';
+
+export type SshExecMode = 'direct' | 'sudo';
+export type StrictHostKeyCheckingMode = 'yes' | 'accept-new';
+
+export interface ApiTargetConfig {
+  readonly id: string;
+  readonly transport: 'api';
+  readonly apiUrl: string;
+  readonly accessKey: string;
+  readonly secretKey: string;
+  readonly expectedVersion: string;
+  readonly policy: TargetPolicy;
+}
+
+export interface SshTargetConfig {
+  readonly id: string;
+  readonly transport: 'ssh';
+  readonly host: string;
+  readonly port: number;
+  readonly user: string;
+  readonly privateKeyPath?: string;
+  readonly knownHostsPath?: string;
+  readonly sshExecMode: SshExecMode;
+  readonly strictHostKeyChecking: StrictHostKeyCheckingMode;
+  readonly binDir: string;
+  readonly expectedVersion: string;
+  readonly policy: TargetPolicy;
+}
+
+export type TargetConfig = ApiTargetConfig | SshTargetConfig;
+
+export interface LoadedEnvConfig {
+  readonly defaultPolicy: TargetPolicy;
+  readonly expectedVersion: string;
+  readonly defaultTarget?: TargetConfig;
+}
+
+function envBoolean(defaultValue: boolean) {
+  return z.preprocess((val) => {
+    if (val === undefined || val === '') return defaultValue;
+    if (typeof val === 'boolean') return val;
+    if (typeof val === 'string') {
+      const lower = val.trim().toLowerCase();
+      if (lower === 'true' || lower === '1' || lower === 'yes') return true;
+      if (lower === 'false' || lower === '0' || lower === 'no') return false;
+    }
+    return val;
+  }, z.boolean());
+}
+
+function envPositiveInt(defaultValue: number, max?: number) {
+  return z.preprocess(
+    (val) => {
+      if (val === undefined || val === '') return defaultValue;
+      if (typeof val === 'number') return val;
+      if (typeof val === 'string' && /^[0-9]+$/.test(val.trim())) {
+        return Number(val.trim());
+      }
+      return val;
+    },
+    max !== undefined ? z.number().int().min(1).max(max) : z.number().int().min(1),
+  );
+}
+
+function optionalNonEmptyString() {
+  return z.preprocess((val) => {
+    if (typeof val !== 'string') return val;
+    const trimmed = val.trim();
+    return trimmed.length === 0 ? undefined : trimmed;
+  }, z.string().min(1).optional());
+}
+
+export const TargetPolicySchema = z.object({
+  allowWrite: envBoolean(false),
+  allowDestructive: envBoolean(false),
+  allowSystem: envBoolean(false),
+  allowUnverifiedVersion: envBoolean(false),
+  allowInsecureHttp: envBoolean(false),
+  timeoutMs: envPositiveInt(30_000),
+  longRunningTimeoutMs: envPositiveInt(300_000),
+  maxOutputBytes: envPositiveInt(1_048_576),
+});
+
+const RawEnvSchema = z.object({
+  HESTIACP_TARGET_ID: optionalNonEmptyString(),
+  HESTIACP_TRANSPORT: z.preprocess((val) => {
+    if (typeof val !== 'string' || val.trim() === '') return undefined;
+    return val.trim().toLowerCase();
+  }, z.enum(['api', 'ssh']).optional()),
+  HESTIACP_EXPECTED_VERSION: optionalNonEmptyString(),
+
+  HESTIACP_ALLOW_WRITE: z.unknown().optional(),
+  HESTIACP_ALLOW_DESTRUCTIVE: z.unknown().optional(),
+  HESTIACP_ALLOW_SYSTEM: z.unknown().optional(),
+  HESTIACP_ALLOW_UNVERIFIED_VERSION: z.unknown().optional(),
+  HESTIACP_ALLOW_INSECURE_HTTP: z.unknown().optional(),
+  HESTIACP_TIMEOUT_MS: z.unknown().optional(),
+  HESTIACP_LONG_RUNNING_TIMEOUT_MS: z.unknown().optional(),
+  HESTIACP_MAX_OUTPUT_BYTES: z.unknown().optional(),
+
+  HESTIACP_API_URL: optionalNonEmptyString(),
+  HESTIACP_ACCESS_KEY: optionalNonEmptyString(),
+  HESTIACP_SECRET_KEY: optionalNonEmptyString(),
+
+  HESTIACP_SSH_HOST: optionalNonEmptyString(),
+  HESTIACP_SSH_PORT: envPositiveInt(22, 65535),
+  HESTIACP_SSH_USER: optionalNonEmptyString(),
+  HESTIACP_SSH_PRIVATE_KEY_PATH: optionalNonEmptyString(),
+  HESTIACP_SSH_KNOWN_HOSTS_PATH: optionalNonEmptyString(),
+  HESTIACP_SSH_EXEC_MODE: z.preprocess((val) => {
+    if (typeof val !== 'string' || val.trim() === '') return 'direct';
+    return val.trim().toLowerCase();
+  }, z.enum(['direct', 'sudo'])),
+  HESTIACP_SSH_STRICT_HOST_KEY_CHECKING: z.preprocess((val) => {
+    if (typeof val !== 'string' || val.trim() === '') return 'yes';
+    return val.trim().toLowerCase();
+  }, z.enum(['yes', 'accept-new'])),
+  HESTIACP_BIN_DIR: optionalNonEmptyString(),
+});
+
+const ApiCredentialsSchema = z.object({
+  apiUrl: z.string().url(),
+  accessKey: z.string().min(1),
+  secretKey: z.string().min(1),
+});
+
+const SshTargetFieldsSchema = z.object({
+  host: z.string().min(1),
+  port: z.number().int().min(1).max(65535),
+  user: z.string().min(1),
+  privateKeyPath: z.string().min(1).optional(),
+  knownHostsPath: z.string().min(1).optional(),
+  sshExecMode: z.enum(['direct', 'sudo']),
+  strictHostKeyChecking: z.enum(['yes', 'accept-new']),
+  binDir: z.string().min(1),
+});
+
+function inferTransportKind(
+  explicit: TransportKind | undefined,
+  hasAnyApiVar: boolean,
+  hasAnySshVar: boolean,
+): TransportKind | undefined {
+  if (explicit) {
+    return explicit;
+  }
+  if (hasAnyApiVar && hasAnySshVar) {
+    throw new Error(
+      'Both API and SSH environment variables are set. Specify HESTIACP_TRANSPORT=api or HESTIACP_TRANSPORT=ssh.',
+    );
+  }
+  if (hasAnyApiVar) return 'api';
+  if (hasAnySshVar) return 'ssh';
+  return undefined;
+}
+
+export function loadEnvConfig(env: NodeJS.ProcessEnv = process.env): LoadedEnvConfig {
+  const raw = RawEnvSchema.parse(env);
+
+  const policy = TargetPolicySchema.parse({
+    allowWrite: raw.HESTIACP_ALLOW_WRITE,
+    allowDestructive: raw.HESTIACP_ALLOW_DESTRUCTIVE,
+    allowSystem: raw.HESTIACP_ALLOW_SYSTEM,
+    allowUnverifiedVersion: raw.HESTIACP_ALLOW_UNVERIFIED_VERSION,
+    allowInsecureHttp: raw.HESTIACP_ALLOW_INSECURE_HTTP,
+    timeoutMs: raw.HESTIACP_TIMEOUT_MS,
+    longRunningTimeoutMs: raw.HESTIACP_LONG_RUNNING_TIMEOUT_MS,
+    maxOutputBytes: raw.HESTIACP_MAX_OUTPUT_BYTES,
+  });
+
+  const expectedVersion = raw.HESTIACP_EXPECTED_VERSION ?? '1.10.10';
+  const targetId = raw.HESTIACP_TARGET_ID ?? 'default';
+
+  const hasAnyApiVar = Boolean(
+    raw.HESTIACP_API_URL || raw.HESTIACP_ACCESS_KEY || raw.HESTIACP_SECRET_KEY,
+  );
+  const hasAnySshVar = Boolean(
+    raw.HESTIACP_SSH_HOST ||
+      raw.HESTIACP_SSH_USER ||
+      raw.HESTIACP_SSH_PRIVATE_KEY_PATH ||
+      raw.HESTIACP_SSH_KNOWN_HOSTS_PATH,
+  );
+
+  const transportKind = inferTransportKind(raw.HESTIACP_TRANSPORT, hasAnyApiVar, hasAnySshVar);
+
+  if (!transportKind) {
+    return {
+      defaultPolicy: policy,
+      expectedVersion,
+    };
+  }
+
+  if (transportKind === 'api') {
+    const parsedApi = ApiCredentialsSchema.parse({
+      apiUrl: raw.HESTIACP_API_URL,
+      accessKey: raw.HESTIACP_ACCESS_KEY,
+      secretKey: raw.HESTIACP_SECRET_KEY,
+    });
+    const url = new URL(parsedApi.apiUrl);
+    if (url.protocol !== 'https:' && url.protocol !== 'http:') {
+      throw new Error(`Unsupported HESTIACP_API_URL protocol: ${url.protocol}`);
+    }
+    if (url.protocol === 'http:' && !policy.allowInsecureHttp) {
+      throw new Error(
+        'Insecure HTTP HESTIACP_API_URL is blocked by default. Use https:// or set HESTIACP_ALLOW_INSECURE_HTTP=true.',
+      );
+    }
+
+    return {
+      defaultPolicy: policy,
+      expectedVersion,
+      defaultTarget: {
+        id: targetId,
+        transport: 'api',
+        apiUrl: parsedApi.apiUrl,
+        accessKey: parsedApi.accessKey,
+        secretKey: parsedApi.secretKey,
+        expectedVersion,
+        policy,
+      },
+    };
+  }
+
+  const parsedSsh = SshTargetFieldsSchema.parse({
+    host: raw.HESTIACP_SSH_HOST,
+    port: raw.HESTIACP_SSH_PORT,
+    user: raw.HESTIACP_SSH_USER,
+    privateKeyPath: raw.HESTIACP_SSH_PRIVATE_KEY_PATH,
+    knownHostsPath: raw.HESTIACP_SSH_KNOWN_HOSTS_PATH,
+    sshExecMode: raw.HESTIACP_SSH_EXEC_MODE,
+    strictHostKeyChecking: raw.HESTIACP_SSH_STRICT_HOST_KEY_CHECKING,
+    binDir: raw.HESTIACP_BIN_DIR ?? '/usr/local/hestia/bin',
+  });
+
+  return {
+    defaultPolicy: policy,
+    expectedVersion,
+    defaultTarget: {
+      id: targetId,
+      transport: 'ssh',
+      host: parsedSsh.host,
+      port: parsedSsh.port,
+      user: parsedSsh.user,
+      ...(parsedSsh.privateKeyPath ? { privateKeyPath: parsedSsh.privateKeyPath } : {}),
+      ...(parsedSsh.knownHostsPath ? { knownHostsPath: parsedSsh.knownHostsPath } : {}),
+      sshExecMode: parsedSsh.sshExecMode,
+      strictHostKeyChecking: parsedSsh.strictHostKeyChecking,
+      binDir: parsedSsh.binDir,
+      expectedVersion,
+      policy,
+    },
+  };
+}

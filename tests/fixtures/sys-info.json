@@ -1,0 +1,11 @@
+{
+  "sysinfo": {
+    "HOSTNAME": "panel.example.com",
+    "OS": "Debian",
+    "OS_VERSION": "12",
+    "ARCH": "x86_64",
+    "HESTIA": "1.10.10",
+    "UPTIME": "42 days, 11 hours",
+    "LOADAVERAGE": "0.18 / 0.22 / 0.19"
+  }
+}

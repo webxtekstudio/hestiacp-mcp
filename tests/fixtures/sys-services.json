@@ -1,0 +1,23 @@
+{
+  "nginx": {
+    "SYSTEM": "web server",
+    "STATE": "running",
+    "CPU": "0.1",
+    "MEM": "18",
+    "RTIME": "1420"
+  },
+  "mariadb": {
+    "SYSTEM": "database server",
+    "STATE": "running",
+    "CPU": "0.4",
+    "MEM": "210",
+    "RTIME": "1420"
+  },
+  "exim4": {
+    "SYSTEM": "mail server",
+    "STATE": "running",
+    "CPU": "0.0",
+    "MEM": "12",
+    "RTIME": "1420"
+  }
+}

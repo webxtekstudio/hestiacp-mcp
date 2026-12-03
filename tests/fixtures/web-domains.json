@@ -1,0 +1,22 @@
+{
+  "example.com": {
+    "IP": "192.0.2.10",
+    "IP6": "",
+    "ALIAS": "www.example.com",
+    "TPL": "default",
+    "SSL": "yes",
+    "LETSENCRYPT": "yes",
+    "BACKEND": "PHP-8_3",
+    "SUSPENDED": "no"
+  },
+  "app.example.org": {
+    "IP": "192.0.2.10",
+    "IP6": "",
+    "ALIAS": "",
+    "TPL": "default",
+    "SSL": "yes",
+    "LETSENCRYPT": "yes",
+    "BACKEND": "PHP-8_4",
+    "SUSPENDED": "no"
+  }
+}

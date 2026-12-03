@@ -1,0 +1,54 @@
+{
+  "name": "@webxtekstudio/hestiacp-mcp",
+  "version": "0.1.0",
+  "description": "Clean-room TypeScript MCP server for HestiaCP administration",
+  "license": "MIT",
+  "author": "Josué Trindade <jt@webxtek.com>",
+  "homepage": "https://github.com/webxtekstudio/hestiacp-mcp#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/webxtekstudio/hestiacp-mcp.git"
+  },
+  "bugs": {
+    "url": "https://github.com/webxtekstudio/hestiacp-mcp/issues"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "bin": {
+    "hestiacp-mcp": "./dist/index.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "SECURITY.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.check.json",
+    "lint": "eslint src scripts",
+    "test": "vitest run",
+    "generate:catalog": "tsx scripts/generate-catalog.ts",
+    "check:catalog": "tsx scripts/check-catalog-drift.ts"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "^2.4.0",
+    "zod": "^4.2.0"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.0",
+    "@modelcontextprotocol/client": "^2.4.0",
+    "@modelcontextprotocol/core": "^2.4.0",
+    "@types/node": "^22.15.0",
+    "eslint": "^9.39.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.8.0",
+    "typescript-eslint": "^8.30.0",
+    "vitest": "^3.1.0"
+  }
+}

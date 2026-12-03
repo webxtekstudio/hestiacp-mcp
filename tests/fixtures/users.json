@@ -1,0 +1,22 @@
+{
+  "admin": {
+    "NAME": "Administrator",
+    "PACKAGE": "default",
+    "WEB_DOMAINS": "1",
+    "DNS_DOMAINS": "1",
+    "MAIL_DOMAINS": "1",
+    "DATABASES": "1",
+    "CRON_JOBS": "2",
+    "SUSPENDED": "no"
+  },
+  "appuser": {
+    "NAME": "App User",
+    "PACKAGE": "default",
+    "WEB_DOMAINS": "2",
+    "DNS_DOMAINS": "1",
+    "MAIL_DOMAINS": "0",
+    "DATABASES": "2",
+    "CRON_JOBS": "1",
+    "SUSPENDED": "no"
+  }
+}

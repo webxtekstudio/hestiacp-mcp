@@ -1,0 +1,20 @@
+{
+  "1": {
+    "ID": "1",
+    "RECORD": "@",
+    "TYPE": "A",
+    "VALUE": "192.0.2.10",
+    "PRIORITY": "",
+    "TTL": "14400",
+    "SUSPENDED": "no"
+  },
+  "2": {
+    "ID": "2",
+    "RECORD": "www",
+    "TYPE": "CNAME",
+    "VALUE": "example.com.",
+    "PRIORITY": "",
+    "TTL": "14400",
+    "SUSPENDED": "no"
+  }
+}
