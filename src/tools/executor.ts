@@ -37,6 +37,7 @@ import {
   redactText,
 } from '../security/redact.js';
 import { createTransport } from '../transport/factory.js';
+import type { PlatformProfile } from '../platform/profile.js';
 import type { ExecutionResult, HestiaTransport } from '../transport/types.js';
 import { redactJsonValue, safeJsonParseStrict } from './shared.js';
 import type { ToolkitScriptName } from './useful-tools/catalog.js';
@@ -164,6 +165,7 @@ export interface HestiaExecutor {
   }): CallToolResult;
   recordAuditEvent(event: RecordAuditEventInput): void;
   getRecentAuditEvents(limit?: number): readonly AuditEvent[];
+  getCachedPlatformProfile?(targetId?: string): PlatformProfile | undefined;
   close(): Promise<void>;
 }
 
@@ -618,6 +620,15 @@ export function createHestiaExecutor(options: CreateHestiaExecutorOptions): Hest
 
     getRecentAuditEvents(limit?: number): readonly AuditEvent[] {
       return auditLogger.getRecent(limit);
+    },
+
+    getCachedPlatformProfile(targetId?: string): PlatformProfile | undefined {
+      const requested = targetId?.trim() || registry.getDefaultTargetId();
+      const target = registry.find(requested);
+      if (!target) {
+        return undefined;
+      }
+      return transports.get(target.id)?.getCachedPlatformProfile?.();
     },
 
     formatExternalResult(opts): CallToolResult {

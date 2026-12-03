@@ -1,0 +1,30 @@
+{
+  "id": "debian-12",
+  "expected": {
+    "osId": "debian",
+    "versionId": "12",
+    "codename": "bookworm",
+    "prettyName": "Debian GNU/Linux 12 (bookworm)",
+    "supported": true,
+    "sudoFlavour": "sudo",
+    "sudoVersion": "1.9.13p3",
+    "sudoSupportsRegex": true,
+    "coreutils": "gnu",
+    "usrMerged": true,
+    "firewallBackend": "nftables"
+  },
+  "osRelease": "PRETTY_NAME=\"Debian GNU/Linux 12 (bookworm)\"\nNAME=\"Debian GNU/Linux\"\nVERSION_ID=\"12\"\nVERSION=\"12 (bookworm)\"\nVERSION_CODENAME=bookworm\nID=debian\nHOME_URL=\"https://www.debian.org/\"\nSUPPORT_URL=\"https://www.debian.org/support\"\nBUG_REPORT_URL=\"https://bugs.debian.org/\"\n",
+  "sudoVersion": "Sudo version 1.9.13p3\nSudoers policy plugin version 1.9.13p3\nSudoers file grammar version 48\nSudoers I/O plugin version 1.9.13p3\nSudoers audit plugin version 1.9.13p3\n",
+  "lsVersion": "ls (GNU coreutils) 9.1\nCopyright (C) 2022 Free Software Foundation, Inc.\nLicense GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.\nThis is free software: you are free to change and redistribute it.\nThere is NO WARRANTY, to the extent permitted by law.\n\nWritten by Richard M. Stallman and David MacKenzie.\n",
+  "dfOutput": "Filesystem     Size  Used Avail Use% Mounted on\nudev           1.9G     0  1.9G   0% /dev\ntmpfs          393M  1.1M  392M   1% /run\n/dev/vda1       78G   21G   53G  29% /\ntmpfs          2.0G     0  2.0G   0% /dev/shm\ntmpfs          5.0M     0  5.0M   0% /run/lock\n/dev/vda15     124M  5.9M  118M   5% /boot/efi\n/dev/vdb1      196G   64G  122G  35% /home\n",
+  "duOutput": "312\t/var/log\n148\t/var/log/nginx\n96\t/var/log/journal\n38\t/var/log/exim4\n14\t/var/log/hestia\n6\t/var/log/apt\n",
+  "statCronOutput": "/etc/cron.d/hestia|root:root|644|412|1733184000\n/etc/cron.d/php|root:root|644|712|1733097600\n/etc/cron.daily/apt-compat|root:root|755|1478|1732924800\n/etc/cron.daily/logrotate|root:root|755|377|1732924800\n",
+  "psOutput": "    PID    PPID USER                 %CPU %MEM        RSS     ELAPSED COMMAND\n   1240       1 mysql                 4.2  9.8     401200  5-04:12:33 mariadbd\n   1892    1890 www-data              2.1  1.9      78420    12:41:09 php-fpm8.2\n   1405       1 www-data              0.8  0.5      21504  5-04:12:28 nginx\n   1511       1 Debian-exim           0.3  0.4      16820  5-04:12:20 exim4\n   1102       1 root                  0.2  0.9      38400  5-04:12:35 fail2ban-server\n    945       1 root                  0.1  0.3      11400  5-04:12:38 sshd\n",
+  "ipAddrOutput": "lo               UNKNOWN        127.0.0.1/8 ::1/128 \neth0             UP             192.0.2.12/24 2001:db8:10::12/64 fe80::216:3eff:fe00:12/64 \n",
+  "ssOutput": "Netid State  Recv-Q Send-Q Local Address:Port  Peer Address:Port\nudp   UNCONN 0      0          127.0.0.1:323        0.0.0.0:*    \ntcp   LISTEN 0      511          0.0.0.0:80         0.0.0.0:*    \ntcp   LISTEN 0      511          0.0.0.0:443        0.0.0.0:*    \ntcp   LISTEN 0      128          0.0.0.0:22         0.0.0.0:*    \ntcp   LISTEN 0      80         127.0.0.1:3306       0.0.0.0:*    \ntcp   LISTEN 0      511             [::]:80            [::]:*    \ntcp   LISTEN 0      511             [::]:443           [::]:*    \ntcp   LISTEN 0      128             [::]:22            [::]:*    \n",
+  "sshdT": "port 22\naddressfamily any\npermitrootlogin prohibit-password\npubkeyauthentication yes\npasswordauthentication no\npermitemptypasswords no\nkbdinteractiveauthentication no\nusepam yes\nmaxauthtries 4\nx11forwarding no\nallowtcpforwarding no\nclientaliveinterval 300\nclientalivecountmax 2\nloglevel INFO\n",
+  "sysctlOutput": "net.ipv4.tcp_congestion_control = bbr\nnet.ipv4.tcp_syncookies = 1\nnet.ipv4.conf.all.rp_filter = 1\nnet.ipv4.conf.all.accept_redirects = 0\nnet.ipv4.conf.all.send_redirects = 0\nnet.ipv4.conf.all.accept_source_route = 0\nnet.ipv6.conf.all.accept_redirects = 0\nfs.suid_dumpable = 0\nkernel.kptr_restrict = 1\nkernel.dmesg_restrict = 1\nkernel.yama.ptrace_scope = 1\nkernel.panic = 10\nvm.swappiness = 10\nnet.core.somaxconn = 4096\nnet.core.default_qdisc = fq\n",
+  "passwdLines": "root:x:0:0:root:/root:/bin/bash\ndaemon:x:1:1:daemon:/usr/sbin:/usr/sbin/nologin\nwww-data:x:33:33:www-data:/var/www:/usr/sbin/nologin\nDebian-exim:x:106:112::/var/spool/exim4:/usr/sbin/nologin\nmysql:x:108:114:MySQL Server,,,:/nonexistent:/bin/false\nsshd:x:109:65534::/run/sshd:/usr/sbin/nologin\nhestiaweb:x:1000:1000::/usr/local/hestia:/usr/sbin/nologin\nhestia-mcp:x:1001:1001::/home/hestia-mcp:/bin/bash\nadmin:x:1002:1002:Administrator:/home/admin:/usr/local/hestia/bin/nologin\n",
+  "aptUpgradable": "Inst libssl3 [3.0.15-1~deb12u1] (3.0.16-1~deb12u1 Debian-Security:12/stable-security [amd64])\nInst curl [7.88.1-10+deb12u8] (7.88.1-10+deb12u12 Debian:12.10/stable [amd64])\n",
+  "systemdAnalyze": "UNIT                           LOAD   ACTIVE SUB     EXPOSURE PREDICATE HAPPY\nnginx.service                  loaded active running      8.9 EXPOSED   \nssh.service                    loaded active running      9.2 UNSAFE    \nmariadb.service                loaded active running      6.4 MEDIUM    \nexim4.service                  loaded active running      7.8 EXPOSED   \nfail2ban.service               loaded active running      6.9 MEDIUM    \ncron.service                   loaded active running      9.6 UNSAFE    \n"
+}

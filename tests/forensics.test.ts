@@ -149,13 +149,14 @@ describe('forensics read-only tools', () => {
     return { client };
   }
 
-  it('registers all 8 forensics tools with readOnlyHint annotations', async () => {
+  it('registers all 9 forensics tools with readOnlyHint annotations', async () => {
     const { client } = await setupSshForensics(() => ({ exitCode: 0, stdout: '', stderr: '' }));
     const listed = await client.listTools();
     expect(listed.tools).toHaveLength(FORENSICS_TOOL_COUNT);
     expect(listed.tools.map((t) => t.name).sort()).toEqual([
       'hestia_cross_log_correlate',
       'hestia_crowdsec_status',
+      'hestia_docroot_exposure_scan',
       'hestia_fail2ban_jails',
       'hestia_php_fpm_status',
       'hestia_search_logs',
@@ -624,9 +625,79 @@ describe('forensics read-only tools', () => {
     expect(vulnSc.issues.length).toBe(5);
     expect(
       executed
-        .filter((c) => !c.includes('hestia.conf'))
+        .filter((c) => !c.includes('hestia.conf') && !c.includes('---OS_RELEASE---'))
         .every((c) => !c.includes('cat ') && !c.includes('head -c') && !c.includes('tail ')),
     ).toBe(true);
+  });
+
+  it('hestia_wordpress_audit detects duplicate WordPress salt hashes without leaking salt values', async () => {
+    const sharedHash = 'a'.repeat(64);
+    const uniqueHash = 'b'.repeat(64);
+    const { client } = await setupSshForensics((cmd) => {
+      if (cmd.includes('---OS_RELEASE---')) {
+        return { exitCode: 0, stdout: "---OS_RELEASE---\nID=debian\nVERSION_ID=\"12\"\n", stderr: '' };
+      }
+      if (cmd.includes('---WP_SALTS---')) {
+        return {
+          exitCode: 0,
+          stdout: [
+            '---WP_SALTS---',
+            `opsuser|cloned.example.com|${sharedHash}`,
+            `otheruser|source.example.com|${sharedHash}`,
+            `opsuser|unique.example.com|${uniqueHash}`,
+          ].join('\n'),
+          stderr: '',
+        };
+      }
+      return {
+        exitCode: 0,
+        stdout: [
+          '---XMLRPC---',
+          'ssl_xmlrpc=1',
+          'plain_xmlrpc=1',
+          '---STAT---',
+          'wp_config=640 opsuser:www-data',
+          'htaccess=644 opsuser:opsuser',
+          '---EXPOSED_FILES---',
+          '---EXPOSED_COUNT---',
+          '0',
+          '---ROOT_OWNED_COUNT---',
+          '0',
+        ].join('\n'),
+        stderr: '',
+      };
+    });
+
+    const dupRes = await client.callTool({
+      name: 'hestia_wordpress_audit',
+      arguments: { user: 'opsuser', domain: 'cloned.example.com' },
+    });
+    expect(dupRes.isError).not.toBe(true);
+    expect(dupRes.structuredContent).toMatchObject({
+      ok: true,
+      duplicateSalts: {
+        checked: true,
+        saltHash: sharedHash,
+        hasDuplicates: true,
+        duplicateDomains: ['otheruser/source.example.com'],
+      },
+    });
+    expect(JSON.stringify(dupRes)).not.toContain('AUTH_KEY');
+    expect((dupRes.structuredContent as { issues: string[] }).issues.some((i) => i.includes('salt hashes'))).toBe(true);
+
+    const uniqueRes = await client.callTool({
+      name: 'hestia_wordpress_audit',
+      arguments: { user: 'opsuser', domain: 'unique.example.com' },
+    });
+    expect(uniqueRes.structuredContent).toMatchObject({
+      duplicateSalts: {
+        checked: true,
+        saltHash: uniqueHash,
+        hasDuplicates: false,
+        duplicateDomains: [],
+      },
+      issues: [],
+    });
   });
 
   it('emits static redacted progress notifications in hestia_cross_log_correlate and hestia_wordpress_audit when requested', async () => {

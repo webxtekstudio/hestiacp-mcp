@@ -1,0 +1,238 @@
+name: Platform Compatibility
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  docker-ssh-compat:
+    name: ${{ matrix.image }} (${{ matrix.expectedSudo }} / ${{ matrix.expectedCoreutils }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: debian:12
+            osId: debian
+            versionId: '12'
+            expectedSudo: sudo
+            expectedCoreutils: gnu
+          - image: debian:13
+            osId: debian
+            versionId: '13'
+            expectedSudo: sudo
+            expectedCoreutils: gnu
+          - image: ubuntu:22.04
+            osId: ubuntu
+            versionId: '22.04'
+            expectedSudo: sudo
+            expectedCoreutils: gnu
+          - image: ubuntu:24.04
+            osId: ubuntu
+            versionId: '24.04'
+            expectedSudo: sudo
+            expectedCoreutils: gnu
+          - image: ubuntu:26.04
+            osId: ubuntu
+            versionId: '26.04'
+            expectedSudo: sudo-rs
+            expectedCoreutils: uutils
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies and build
+        run: |
+          npm ci
+          npm run build
+
+      - name: Start ${{ matrix.image }} SSH target container
+        shell: bash
+        run: |
+          set -euo pipefail
+          SAFE_NAME="$(echo "${{ matrix.image }}" | tr ':/.' '-')"
+          CONTAINER_NAME="hestiacp-compat-${SAFE_NAME}-${{ github.run_id }}"
+          SSH_DIR="$(mktemp -d "${RUNNER_TEMP}/ssh-compat-${SAFE_NAME}.XXXXXX")"
+          chmod 700 "$SSH_DIR"
+          ssh-keygen -t ed25519 -N '' -f "${SSH_DIR}/id_ed25519" -C "ci-compat" >/dev/null
+          chmod 600 "${SSH_DIR}/id_ed25519"
+          PUB_KEY="$(cat "${SSH_DIR}/id_ed25519.pub")"
+
+          echo "CONTAINER_NAME=${CONTAINER_NAME}" >> "$GITHUB_ENV"
+          echo "SSH_DIR=${SSH_DIR}" >> "$GITHUB_ENV"
+          echo "SSH_KEY_PATH=${SSH_DIR}/id_ed25519" >> "$GITHUB_ENV"
+          echo "SSH_KNOWN_HOSTS_PATH=${SSH_DIR}/known_hosts" >> "$GITHUB_ENV"
+
+          docker run -d --name "$CONTAINER_NAME" -p 127.0.0.1:2222:22 "${{ matrix.image }}" sleep infinity
+
+          docker exec \
+            -e DEBIAN_FRONTEND=noninteractive \
+            -e EXPECTED_SUDO="${{ matrix.expectedSudo }}" \
+            -e PUB_KEY="$PUB_KEY" \
+            "$CONTAINER_NAME" bash -lc '
+              set -euo pipefail
+              apt-get update -qq
+              apt-get install -y -qq --no-install-recommends \
+                openssh-server \
+                procps \
+                iproute2 \
+                nftables \
+                openssl \
+                curl \
+                ca-certificates
+              if ! command -v sudo >/dev/null 2>&1; then
+                if [ "$EXPECTED_SUDO" = "sudo-rs" ]; then
+                  apt-get install -y -qq --no-install-recommends sudo-rs || apt-get install -y -qq --no-install-recommends sudo
+                else
+                  apt-get install -y -qq --no-install-recommends sudo
+                fi
+              fi
+
+              id -u hestia-mcp >/dev/null 2>&1 || useradd -m -s /bin/bash hestia-mcp
+              mkdir -p /run/sshd /root/.ssh /home/hestia-mcp/.ssh /etc/cron.d /etc/sudoers.d /etc/ssh/sshd_config.d
+              chmod 700 /root/.ssh /home/hestia-mcp/.ssh
+              printf "%s\n" "$PUB_KEY" > /root/.ssh/authorized_keys
+              printf "%s\n" "$PUB_KEY" > /home/hestia-mcp/.ssh/authorized_keys
+              chmod 600 /root/.ssh/authorized_keys /home/hestia-mcp/.ssh/authorized_keys
+              chown -R hestia-mcp:hestia-mcp /home/hestia-mcp/.ssh
+
+              printf "# ci compat check\n" > /etc/cron.d/ci-check
+              chmod 0644 /etc/cron.d/ci-check
+
+              ssh-keygen -A >/dev/null
+              sed -i "s/^\s*session\s\+required\s\+pam_loginuid\.so/#&/" /etc/pam.d/sshd 2>/dev/null || true
+              printf "PermitRootLogin prohibit-password\nPubkeyAuthentication yes\nPasswordAuthentication no\n" > /etc/ssh/sshd_config.d/99-platform-compat.conf
+              /usr/sbin/sshd
+            '
+
+          for _ in $(seq 1 20); do
+            if ssh-keyscan -p 2222 -T 3 127.0.0.1 > "${SSH_DIR}/known_hosts" 2>/dev/null && [ -s "${SSH_DIR}/known_hosts" ]; then
+              break
+            fi
+            sleep 1
+          done
+          chmod 600 "${SSH_DIR}/known_hosts"
+
+          ssh -i "${SSH_DIR}/id_ed25519" \
+            -o UserKnownHostsFile="${SSH_DIR}/known_hosts" \
+            -o StrictHostKeyChecking=yes \
+            -p 2222 root@127.0.0.1 true
+
+          ssh -i "${SSH_DIR}/id_ed25519" \
+            -o UserKnownHostsFile="${SSH_DIR}/known_hosts" \
+            -o StrictHostKeyChecking=yes \
+            -p 2222 hestia-mcp@127.0.0.1 true
+
+      - name: Probe platform profile via doctor --probe --json
+        shell: bash
+        env:
+          HESTIACP_TRANSPORT: ssh
+          HESTIACP_SSH_HOST: 127.0.0.1
+          HESTIACP_SSH_PORT: '2222'
+          HESTIACP_SSH_USER: root
+          HESTIACP_SSH_PRIVATE_KEY_PATH: ${{ env.SSH_KEY_PATH }}
+          HESTIACP_SSH_KNOWN_HOSTS_PATH: ${{ env.SSH_KNOWN_HOSTS_PATH }}
+          HESTIACP_SSH_EXEC_MODE: direct
+          HESTIACP_SSH_STRICT_HOST_KEY_CHECKING: yes
+          HESTIACP_ALLOW_UNVERIFIED_VERSION: 'true'
+        run: |
+          set -euo pipefail
+          REPORT_PATH="${RUNNER_TEMP}/doctor-probe.json"
+          node dist/index.js doctor --probe --json > "$REPORT_PATH"
+          cat "$REPORT_PATH"
+          node -e '
+            const fs = require("node:fs");
+            const report = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+            if (!report.ok) throw new Error("doctor report.ok is false");
+            const target = report.targets && report.targets[0];
+            if (!target || !target.probe) throw new Error("missing target probe");
+            const probe = target.probe;
+            if (probe.reachable !== true) throw new Error("probe.reachable !== true");
+            if (probe.compatibility !== "supported") {
+              throw new Error(`expected compatibility=supported, got ${probe.compatibility}`);
+            }
+            const p = probe.platform;
+            if (!p) throw new Error("missing probe.platform");
+            if (p.os?.id !== "${{ matrix.osId }}") {
+              throw new Error(`expected os.id=${{ matrix.osId }}, got ${p.os?.id}`);
+            }
+            if (p.os?.versionId !== "${{ matrix.versionId }}") {
+              throw new Error(`expected os.versionId=${{ matrix.versionId }}, got ${p.os?.versionId}`);
+            }
+            if (p.os?.supported !== true) {
+              throw new Error("expected os.supported === true");
+            }
+            if (p.sudo?.flavour !== "${{ matrix.expectedSudo }}") {
+              throw new Error(`expected sudo.flavour=${{ matrix.expectedSudo }}, got ${p.sudo?.flavour}`);
+            }
+            if (p.coreutils !== "${{ matrix.expectedCoreutils }}") {
+              throw new Error(`expected coreutils=${{ matrix.expectedCoreutils }}, got ${p.coreutils}`);
+            }
+          ' "$REPORT_PATH"
+
+      - name: Generate literal sudoers and verify visudo -cf
+        shell: bash
+        env:
+          HESTIACP_TRANSPORT: ssh
+          HESTIACP_SSH_HOST: 127.0.0.1
+          HESTIACP_SSH_PORT: '2222'
+          HESTIACP_SSH_USER: root
+          HESTIACP_SSH_PRIVATE_KEY_PATH: ${{ env.SSH_KEY_PATH }}
+          HESTIACP_SSH_KNOWN_HOSTS_PATH: ${{ env.SSH_KNOWN_HOSTS_PATH }}
+          HESTIACP_SSH_EXEC_MODE: direct
+          HESTIACP_SSH_STRICT_HOST_KEY_CHECKING: yes
+          HESTIACP_ALLOW_UNVERIFIED_VERSION: 'true'
+        run: |
+          set -euo pipefail
+          SUDOERS_LOCAL="${RUNNER_TEMP}/hestiacp-mcp.sudoers"
+          SUDOERS_JSON="${RUNNER_TEMP}/hestiacp-mcp.sudoers.json"
+          node dist/index.js doctor --print-sudoers --probe --user hestia-mcp --json > "$SUDOERS_JSON"
+          node -e '
+            const fs = require("node:fs");
+            const data = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+            if (!data.ok || typeof data.sudoersText !== "string" || data.sudoersText.length === 0) {
+              throw new Error("invalid doctor --print-sudoers --json output");
+            }
+          ' "$SUDOERS_JSON"
+          node dist/index.js doctor --print-sudoers --probe --user hestia-mcp > "$SUDOERS_LOCAL"
+          head -n 40 "$SUDOERS_LOCAL"
+          docker exec -i "$CONTAINER_NAME" bash -lc '
+            set -euo pipefail
+            cat > /etc/sudoers.d/hestiacp-mcp
+            chown root:root /etc/sudoers.d/hestiacp-mcp
+            chmod 0440 /etc/sudoers.d/hestiacp-mcp
+            PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" visudo -cf /etc/sudoers.d/hestiacp-mcp
+          ' < "$SUDOERS_LOCAL"
+
+      - name: Run live MCP platform compatibility runner (direct + sudo)
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/run-platform-compat.mjs \
+            --host 127.0.0.1 \
+            --port 2222 \
+            --direct-user root \
+            --sudo-user hestia-mcp \
+            --key "${{ env.SSH_KEY_PATH }}" \
+            --known-hosts "${{ env.SSH_KNOWN_HOSTS_PATH }}" \
+            --modes direct,sudo \
+            --distro "${{ matrix.image }}"
+
+      - name: Cleanup container and temporary SSH material
+        if: always()
+        shell: bash
+        run: |
+          if [ -n "${CONTAINER_NAME:-}" ]; then
+            docker rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
+          fi
+          if [ -n "${SSH_DIR:-}" ] && [ -d "${SSH_DIR:-}" ]; then
+            rm -rf "$SSH_DIR"
+          fi

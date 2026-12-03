@@ -1,0 +1,238 @@
+import { describe, expect, it } from 'vitest';
+import { runDoctorCli, type DoctorReport, type DoctorSudoersReport } from '../src/cli/doctor.js';
+import { generateLiteralSudoers } from '../src/cli/sudoers.js';
+import type { SshTargetConfig } from '../src/config/env.js';
+import { TargetRegistry } from '../src/config/target-registry.js';
+import { createDefaultPlatformProfile, type PlatformProfile } from '../src/platform/profile.js';
+import type { TargetPolicy } from '../src/security/types.js';
+import { SshHestiaTransport } from '../src/transport/ssh-transport.js';
+
+function makePolicy(): TargetPolicy {
+  return {
+    allowWrite: false,
+    allowDestructive: false,
+    allowSystem: false,
+    allowNonInteractiveConfirm: false,
+    allowUnverifiedVersion: false,
+    allowInsecureHttp: false,
+    timeoutMs: 15_000,
+    longRunningTimeoutMs: 60_000,
+    maxOutputBytes: 1_048_576,
+  };
+}
+
+function makeSshTarget(overrides: Partial<SshTargetConfig> = {}): SshTargetConfig {
+  return {
+    id: 'compat-node',
+    transport: 'ssh',
+    host: '127.0.0.1',
+    port: 2222,
+    user: 'root',
+    sshExecMode: 'direct',
+    strictHostKeyChecking: 'yes',
+    binDir: '/usr/local/hestia/bin',
+    expectedVersion: '1.10.10',
+    policy: makePolicy(),
+    ...overrides,
+  };
+}
+
+function assertStrictlyLiteralSudoers(text: string): void {
+  expect(text).not.toContain('\u2014');
+  expect(text).not.toMatch(/^\s*Defaults\b/m);
+  expect(text).not.toMatch(/^[^#\n]*requiretty/m);
+  expect(text).not.toMatch(/systemctl\s+(?:start|stop|restart|reload)\s+sshd?\b/);
+
+  const ruleLines = text
+    .split(/\r?\n/)
+    .map((line) => line.replace(/^#\s*/, '').trim())
+    .filter((line) => line.includes('NOPASSWD:'));
+  expect(ruleLines.length).toBeGreaterThan(20);
+  expect(ruleLines.some((r) => r.includes('NOPASSWD: ALL'))).toBe(false);
+  expect(ruleLines.some((r) => r.includes('fail2ban-client set'))).toBe(false);
+  expect(ruleLines.some((r) => r.includes('cscli decisions add'))).toBe(false);
+  expect(ruleLines.some((r) => r.includes('cscli decisions delete'))).toBe(false);
+
+  for (const line of ruleLines) {
+    const cmdSpec = line.split('NOPASSWD:')[1]?.trim() ?? '';
+    expect(cmdSpec, `No PCRE ^ anchor allowed: ${line}`).not.toContain('^');
+    expect(cmdSpec, `No PCRE $ anchor allowed: ${line}`).not.toContain('$');
+
+    const tokens = cmdSpec.split(/\s+/);
+    const binPath = tokens[0] ?? '';
+    const isHestiaCli = binPath.startsWith('/usr/local/hestia/bin/v-');
+
+    for (let i = 0; i < tokens.length; i += 1) {
+      const tok = tokens[i]!;
+      if (!tok.includes('*')) continue;
+      expect(isHestiaCli, `Linux utility must have zero wildcards: ${line}`).toBe(true);
+      expect(tok, `Only standalone trailing * allowed: ${line}`).toBe('*');
+      expect(i, `Wildcard must be final token: ${line}`).toBe(tokens.length - 1);
+    }
+  }
+}
+
+describe('sudoers generator & doctor --print-sudoers / --probe', () => {
+  it('generates 100% literal sudoers with filtered PHP/services and zero regexes or mid-arg globs', () => {
+    const defaultText = generateLiteralSudoers();
+    assertStrictlyLiteralSudoers(defaultText);
+    expect(defaultText).toContain('/usr/sbin/php-fpm8.2 -t');
+    expect(defaultText).toContain('/usr/sbin/php-fpm8.3 -t');
+    expect(defaultText).toContain('/usr/sbin/php-fpm8.4 -t');
+    expect(defaultText).not.toContain('/usr/sbin/php-fpm7.4 -t');
+    expect(defaultText).toContain('/usr/bin/tail -n 50 -- /var/log/nginx/error.log');
+    expect(defaultText).toContain('/usr/bin/tail -n 100 -- /var/log/nginx/error.log');
+    expect(defaultText).toContain('/usr/bin/tail -n 200 -- /var/log/nginx/error.log');
+    expect(defaultText).toContain('/usr/bin/tail -n 500 -- /var/log/nginx/error.log');
+    expect(defaultText).toContain('/usr/bin/journalctl --vacuum-time=7d');
+    expect(defaultText).toContain('/usr/bin/journalctl --vacuum-size=500M');
+    expect(defaultText).toContain('/usr/bin/apt-get update');
+    expect(defaultText).toContain('/usr/bin/apt-get clean');
+    expect(defaultText).toContain('visudo -cf');
+    expect(defaultText).toContain('systemd-journal');
+
+    const ubuntu26Profile: PlatformProfile = {
+      ...createDefaultPlatformProfile(),
+      os: {
+        id: 'ubuntu',
+        versionId: '26.04',
+        codename: 'resolute',
+        prettyName: 'Ubuntu 26.04 LTS',
+        supported: true,
+      },
+      sudo: { flavour: 'sudo-rs', version: '0.2.8', supportsRegex: false },
+      coreutils: 'uutils',
+      hestiaStack: {
+        installed: true,
+        web: 'nginx',
+        mail: 'exim4',
+        ftp: 'none',
+        db: ['mariadb'],
+      },
+      phpVersions: ['8.4'],
+      binaries: {
+        ...createDefaultPlatformProfile().binaries,
+        apache2ctl: null,
+        tail: '/usr/bin/tail',
+      },
+    };
+
+    const customText = generateLiteralSudoers({
+      user: 'ops_svc',
+      profile: ubuntu26Profile,
+      includeSystemMutations: true,
+    });
+    assertStrictlyLiteralSudoers(customText);
+    expect(customText).toContain('# Detected sudo: sudo-rs 0.2.8 (supportsRegex=false)');
+    expect(customText).toContain('/usr/sbin/php-fpm8.4 -t');
+    expect(customText).not.toContain('/usr/sbin/php-fpm8.2 -t');
+    expect(customText).not.toContain('apache2ctl');
+    expect(customText).not.toContain('systemctl reload apache2');
+    expect(customText).toContain('ops_svc ALL=(root) NOPASSWD: /usr/bin/systemctl restart nginx');
+    expect(customText).toContain('ops_svc ALL=(root) NOPASSWD: /usr/bin/apt-get clean');
+
+    expect(() => generateLiteralSudoers({ user: 'bad user' })).toThrow(/Invalid sudoers/);
+  });
+
+  it('supports doctor --print-sudoers (offline & live --probe) and exposes platform + compatibility in doctor --probe --json', async () => {
+    let rawOut = '';
+    const rawCode = await runDoctorCli({
+      argv: ['--print-sudoers'],
+      env: {},
+      serverVersion: '0.8.0',
+      stdout: (s) => {
+        rawOut += s;
+      },
+    });
+    expect(rawCode).toBe(0);
+    assertStrictlyLiteralSudoers(rawOut);
+
+    const target = makeSshTarget();
+    const registry = TargetRegistry.fromTargets(target.policy, [target]);
+
+    const probeStdout = [
+      '---OS_RELEASE---',
+      'ID=ubuntu',
+      'VERSION_ID="26.04"',
+      'VERSION_CODENAME=resolute',
+      'PRETTY_NAME="Ubuntu 26.04 LTS"',
+      '---SUDO_VERSION---',
+      'sudo-rs 0.2.8',
+      '---COREUTILS---',
+      'ls (uutils coreutils) 0.2.0',
+      '---USR_MERGED---',
+      'USR_MERGED=yes',
+      '---FIREWALL---',
+      'IPTABLES_VER=',
+      'NFT_BIN=/usr/sbin/nft',
+      'NFT_ACTIVE=inactive',
+      'UFW_STATUS=',
+      '---IPV6---',
+      '',
+      '---HESTIA_CONF---',
+      'INSTALLED=no',
+      '---PHP_VERSIONS---',
+      '',
+      '---BINARIES---',
+      'systemctl=/usr/bin/systemctl',
+      'tail=/usr/bin/tail',
+      '---TOOLKIT---',
+      'TOOLKIT_INSTALLED=no',
+    ].join('\n');
+
+    const transportFactory = () =>
+      new SshHestiaTransport(target, async (_file, argv) => {
+        const cmd = argv[argv.length - 1] ?? '';
+        if (cmd.includes('---OS_RELEASE---')) {
+          return { exitCode: 0, stdout: probeStdout, stderr: '' };
+        }
+        if (cmd.includes('hestia.conf')) {
+          return { exitCode: 2, stdout: '', stderr: 'No such file or directory' };
+        }
+        return { exitCode: 0, stdout: '', stderr: '' };
+      });
+
+    let sudoersJsonOut = '';
+    const sudoersJsonCode = await runDoctorCli({
+      argv: ['--print-sudoers', '--target', 'compat-node', '--probe', '--json'],
+      env: {},
+      serverVersion: '0.8.0',
+      registry,
+      transportFactory,
+      stdout: (s) => {
+        sudoersJsonOut += s;
+      },
+    });
+    expect(sudoersJsonCode).toBe(0);
+    const sudoersReport = JSON.parse(sudoersJsonOut) as DoctorSudoersReport;
+    expect(sudoersReport.ok).toBe(true);
+    expect(sudoersReport.user).toBe('hestia-mcp');
+    expect(sudoersReport.probed).toBe(true);
+    expect(sudoersReport.compatibility).toBe('supported');
+    expect(sudoersReport.platform.os).toMatchObject({ id: 'ubuntu', versionId: '26.04', supported: true });
+    expect(sudoersReport.platform.sudo.flavour).toBe('sudo-rs');
+    expect(sudoersReport.platform.coreutils).toBe('uutils');
+    assertStrictlyLiteralSudoers(sudoersReport.sudoersText);
+
+    let probeJsonOut = '';
+    const probeJsonCode = await runDoctorCli({
+      argv: ['--probe', '--json'],
+      env: {},
+      serverVersion: '0.8.0',
+      registry,
+      transportFactory,
+      stdout: (s) => {
+        probeJsonOut += s;
+      },
+    });
+    expect(probeJsonCode).toBe(0);
+    const doctorReport = JSON.parse(probeJsonOut) as DoctorReport;
+    expect(doctorReport.ok).toBe(true);
+    expect(doctorReport.targets[0]?.probe?.reachable).toBe(true);
+    expect(doctorReport.targets[0]?.probe?.detectedVersion).toBeNull();
+    expect(doctorReport.targets[0]?.probe?.compatibility).toBe('supported');
+    expect(doctorReport.targets[0]?.probe?.platform?.os.id).toBe('ubuntu');
+    expect(doctorReport.targets[0]?.probe?.platform?.sudo.flavour).toBe('sudo-rs');
+    expect(doctorReport.targets[0]?.probe?.platform?.coreutils).toBe('uutils');
+  });
+});

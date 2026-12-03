@@ -9,6 +9,13 @@ import { parseToolsets, type ToolsetName } from './toolsets.js';
 export type SshExecMode = 'direct' | 'sudo';
 export type StrictHostKeyCheckingMode = 'yes' | 'accept-new';
 
+export const ADVISOR_CHECK_ID_REGEX = /^HX-[A-Z]{2,6}-[0-9]{3}$/;
+export const MAX_ADVISOR_ACCEPTED_CHECKS = 100;
+
+export interface AdvisorTargetConfig {
+  readonly acceptedChecks?: readonly string[];
+}
+
 export interface ApiTargetConfig {
   readonly id: string;
   readonly transport: 'api';
@@ -17,6 +24,7 @@ export interface ApiTargetConfig {
   readonly secretKey: string;
   readonly expectedVersion: string;
   readonly policy: TargetPolicy;
+  readonly advisor?: AdvisorTargetConfig;
 }
 
 export interface SshTargetConfig {
@@ -35,6 +43,7 @@ export interface SshTargetConfig {
   readonly sshMaxConcurrent?: number;
   readonly sshReadRetries?: number;
   readonly sshControlMaster?: boolean;
+  readonly advisor?: AdvisorTargetConfig;
 }
 
 export type TargetConfig = ApiTargetConfig | SshTargetConfig;
@@ -47,6 +56,7 @@ export interface LoadedEnvConfig {
   readonly defaultTarget?: TargetConfig;
   readonly serversFilePath?: string;
   readonly overlayDirPath?: string;
+  readonly advisor?: AdvisorTargetConfig;
 }
 
 function envBoolean(defaultValue: boolean) {
@@ -157,6 +167,7 @@ const RawEnvSchema = z.object({
   HESTIACP_OVERLAY_DIR: optionalNonEmptyString(),
   HESTIACP_TOOLSETS: optionalNonEmptyString(),
   HESTIACP_AUDIT_LOG: optionalNonEmptyString(),
+  HESTIACP_ADVISOR_ACCEPTED_CHECKS: optionalNonEmptyString(),
 });
 
 const ApiCredentialsSchema = z.object({
@@ -194,6 +205,33 @@ function inferTransportKind(
   return undefined;
 }
 
+function parseAdvisorAcceptedChecksEnv(rawValue: string | undefined): AdvisorTargetConfig | undefined {
+  if (!rawValue) {
+    return undefined;
+  }
+  const items = rawValue
+    .split(',')
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0);
+  if (items.length === 0) {
+    return undefined;
+  }
+  const deduped = [...new Set(items)];
+  if (deduped.length > MAX_ADVISOR_ACCEPTED_CHECKS) {
+    throw new Error(
+      `HESTIACP_ADVISOR_ACCEPTED_CHECKS exceeds maximum of ${MAX_ADVISOR_ACCEPTED_CHECKS} check IDs.`,
+    );
+  }
+  for (const id of deduped) {
+    if (!ADVISOR_CHECK_ID_REGEX.test(id)) {
+      throw new Error(
+        `Invalid advisor check ID "${id}" in HESTIACP_ADVISOR_ACCEPTED_CHECKS (expected HX-<AREA>-<NNN>).`,
+      );
+    }
+  }
+  return { acceptedChecks: deduped };
+}
+
 export function loadEnvConfig(env: NodeJS.ProcessEnv = process.env): LoadedEnvConfig {
   const raw = RawEnvSchema.parse(env);
 
@@ -217,6 +255,7 @@ export function loadEnvConfig(env: NodeJS.ProcessEnv = process.env): LoadedEnvCo
   const auditLogPath = raw.HESTIACP_AUDIT_LOG
     ? validateAuditLogPath(raw.HESTIACP_AUDIT_LOG)
     : undefined;
+  const advisor = parseAdvisorAcceptedChecksEnv(raw.HESTIACP_ADVISOR_ACCEPTED_CHECKS);
 
   const hasAnyApiVar = Boolean(
     raw.HESTIACP_API_URL || raw.HESTIACP_ACCESS_KEY || raw.HESTIACP_SECRET_KEY,
@@ -238,6 +277,7 @@ export function loadEnvConfig(env: NodeJS.ProcessEnv = process.env): LoadedEnvCo
       ...(auditLogPath ? { auditLogPath } : {}),
       ...(raw.HESTIACP_SERVERS_FILE ? { serversFilePath: raw.HESTIACP_SERVERS_FILE } : {}),
       ...(raw.HESTIACP_OVERLAY_DIR ? { overlayDirPath: raw.HESTIACP_OVERLAY_DIR } : {}),
+      ...(advisor ? { advisor } : {}),
     };
   }
 
@@ -256,6 +296,7 @@ export function loadEnvConfig(env: NodeJS.ProcessEnv = process.env): LoadedEnvCo
       ...(auditLogPath ? { auditLogPath } : {}),
       ...(raw.HESTIACP_SERVERS_FILE ? { serversFilePath: raw.HESTIACP_SERVERS_FILE } : {}),
       ...(raw.HESTIACP_OVERLAY_DIR ? { overlayDirPath: raw.HESTIACP_OVERLAY_DIR } : {}),
+      ...(advisor ? { advisor } : {}),
       defaultTarget: {
         id: targetId,
         transport: 'api',
@@ -264,6 +305,7 @@ export function loadEnvConfig(env: NodeJS.ProcessEnv = process.env): LoadedEnvCo
         secretKey: parsedApi.secretKey,
         expectedVersion,
         policy,
+        ...(advisor ? { advisor } : {}),
       },
     };
   }
@@ -286,6 +328,7 @@ export function loadEnvConfig(env: NodeJS.ProcessEnv = process.env): LoadedEnvCo
     ...(auditLogPath ? { auditLogPath } : {}),
     ...(raw.HESTIACP_SERVERS_FILE ? { serversFilePath: raw.HESTIACP_SERVERS_FILE } : {}),
     ...(raw.HESTIACP_OVERLAY_DIR ? { overlayDirPath: raw.HESTIACP_OVERLAY_DIR } : {}),
+    ...(advisor ? { advisor } : {}),
     defaultTarget: {
       id: targetId,
       transport: 'ssh',
@@ -302,6 +345,7 @@ export function loadEnvConfig(env: NodeJS.ProcessEnv = process.env): LoadedEnvCo
       sshMaxConcurrent: raw.HESTIACP_SSH_MAX_CONCURRENT,
       sshReadRetries: raw.HESTIACP_SSH_READ_RETRIES,
       sshControlMaster: raw.HESTIACP_SSH_CONTROL_MASTER,
+      ...(advisor ? { advisor } : {}),
     },
   };
 }

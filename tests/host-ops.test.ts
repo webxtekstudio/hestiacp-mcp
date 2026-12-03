@@ -374,8 +374,11 @@ describe('host-ops control plane (read + system mutations)', () => {
     expect(journalOk.isError).not.toBe(true);
     expect(journalOk.structuredContent).toMatchObject({
       ok: true,
+      linesRequested: 25,
+      linesBucket: 50,
       lineCount: 1,
     });
+    expect(executed.some((c) => c.includes('-n 50 --since'))).toBe(true);
     const journalText = (journalOk.content[0] as { text: string }).text;
     expect(journalText).toContain('[UNTRUSTED DATA]');
     expect(journalText).toContain(REDACTED_MARKER);
@@ -757,8 +760,13 @@ describe('host-ops control plane (read + system mutations)', () => {
 
   it('aborts reload/restart on pre-flight syntax failure and executes IDS/Exim controls safely', async () => {
     let failNginxTest = true;
-    const { client, executed } = await setupHostSurface({
+    const directTarget = makeSshTarget(
+      { id: 'direct-ssh', sshExecMode: 'direct', user: 'root' },
+      { allowSystem: true },
+    );
+    const { client, executed, executor } = await setupHostSurface({
       policy: { allowSystem: true },
+      extraTargets: [directTarget],
       elicitationHandler: () => ({ action: 'accept', content: { confirm: true } }),
       handler: (cmd) => {
         if (cmd === 'sudo -n /usr/sbin/nginx -t') {
@@ -800,22 +808,51 @@ describe('host-ops control plane (read + system mutations)', () => {
     expect(okReload.isError).not.toBe(true);
     expect(executed).toContain("sudo -n /usr/bin/systemctl reload 'nginx'");
 
-    // Fail2Ban unban
-    const f2b = await client.callTool({
+    // Variable-IP IDS ban control fails closed in SSH sudo mode with SUDO_LITERAL_UNSUPPORTED
+    const f2bSudoDenied = await client.callTool({
       name: 'hestia_host_ids_ban_control',
       arguments: { provider: 'fail2ban', action: 'unban', jail: 'sshd', ip: '198.51.100.77' },
+    });
+    expect(f2bSudoDenied.isError).toBe(true);
+    expect(f2bSudoDenied.structuredContent).toMatchObject({
+      ok: false,
+      reasonCode: 'SUDO_LITERAL_UNSUPPORTED',
+    });
+    expect(
+      executor
+        .getRecentAuditEvents(10)
+        .some((e) => e.decision === 'deny' && e.reasonCode === 'SUDO_LITERAL_UNSUPPORTED'),
+    ).toBe(true);
+    expect(executed.some((c) => c.includes('fail2ban-client set'))).toBe(false);
+
+    // Fail2Ban unban works normally in SSH direct mode
+    const f2b = await client.callTool({
+      name: 'hestia_host_ids_ban_control',
+      arguments: {
+        provider: 'fail2ban',
+        action: 'unban',
+        jail: 'sshd',
+        ip: '198.51.100.77',
+        targetId: 'direct-ssh',
+      },
     });
     expect(f2b.isError).not.toBe(true);
     expect(
       executed.some((c) =>
-        c.includes("sudo -n /usr/bin/fail2ban-client set 'sshd' unbanip '198.51.100.77'"),
+        c.includes("/usr/bin/fail2ban-client set 'sshd' unbanip '198.51.100.77'"),
       ),
     ).toBe(true);
 
-    // CrowdSec graceful CROWDSEC_NOT_INSTALLED
+    // CrowdSec graceful CROWDSEC_NOT_INSTALLED in SSH direct mode
     const csMissing = await client.callTool({
       name: 'hestia_host_ids_ban_control',
-      arguments: { provider: 'crowdsec', action: 'ban', ip: '198.51.100.88', duration: '12h' },
+      arguments: {
+        provider: 'crowdsec',
+        action: 'ban',
+        ip: '198.51.100.88',
+        duration: '12h',
+        targetId: 'direct-ssh',
+      },
     });
     expect(csMissing.isError).toBe(true);
     expect((csMissing.structuredContent as { reasonCode: string }).reasonCode).toBe(
@@ -830,6 +867,97 @@ describe('host-ops control plane (read + system mutations)', () => {
     expect(eximRm.isError).not.toBe(true);
     expect(
       executed.some((c) => c.includes("sudo -n /usr/sbin/exim4 -Mrm '1rAbCd-000123-45'")),
+    ).toBe(true);
+  });
+
+  it('supports systemd-analyze security view (including container degradation) and refresh_package_lists maintenance', async () => {
+    let containerMode = false;
+    const { client, executed, executor } = await setupHostSurface({
+      policy: { allowSystem: true, allowNonInteractiveConfirm: true },
+      elicitationHandler: () => ({ action: 'accept', content: { confirm: true } }),
+      handler: (cmd) => {
+        if (cmd.includes('systemd-analyze security')) {
+          if (containerMode) {
+            return { exitCode: 0, stdout: 'SYSTEMD_UNAVAILABLE\n', stderr: '' };
+          }
+          return {
+            exitCode: 0,
+            stdout: [
+              'NAME                                       DESCRIPTION                               EXPOSURE',
+              '✗ PrivateNetwork=                          Service has access to the host network         0.5',
+              '✗ CapabilityBoundingSet=                   Service may retain capabilities                0.3',
+              '✗ ProtectSystem=                           Service has writable root filesystem           0.4',
+              '✗ NoNewPrivileges=                         Service processes can acquire new privileges   0.2',
+              '✗ RestrictNamespaces=                      Service may create namespaces                  0.1',
+              '✗ PrivateDevices=                          Service has access to physical devices         0.2',
+              '✓ User=/DynamicUser=                       Service runs under non-root user               -',
+              '→ Overall exposure level for nginx.service: 8.9 EXPOSED',
+            ].join('\n'),
+            stderr: '',
+          };
+        }
+        return { exitCode: 0, stdout: 'Hit:1 https://deb.debian.org/debian bookworm InRelease\n', stderr: '' };
+      },
+    });
+
+    const secOk = await client.callTool({
+      name: 'hestia_host_systemd_inspect',
+      arguments: { view: 'security', unit: 'nginx' },
+    });
+    expect(secOk.isError).not.toBe(true);
+    expect(secOk.structuredContent).toMatchObject({
+      ok: true,
+      view: 'security',
+      unit: 'nginx',
+      available: true,
+      exposureScore: 8.9,
+      predicate: 'EXPOSED',
+    });
+    const secSc = secOk.structuredContent as {
+      topMissingDirectives: Array<{ directive: string; exposure: number }>;
+    };
+    expect(secSc.topMissingDirectives).toHaveLength(5);
+    expect(secSc.topMissingDirectives[0]).toMatchObject({ directive: 'PrivateNetwork=', exposure: 0.5 });
+
+    containerMode = true;
+    const secContainer = await client.callTool({
+      name: 'hestia_host_systemd_inspect',
+      arguments: { view: 'security', unit: 'nginx' },
+    });
+    expect(secContainer.isError).not.toBe(true);
+    expect(secContainer.structuredContent).toMatchObject({
+      ok: true,
+      available: false,
+      exposureScore: null,
+      topMissingDirectives: [],
+    });
+
+    const missingUnit = await client.callTool({
+      name: 'hestia_host_systemd_inspect',
+      arguments: { view: 'security' },
+    });
+    expect(missingUnit.isError).toBe(true);
+
+    const refreshDry = await client.callTool({
+      name: 'hestia_host_maintenance_cleanup',
+      arguments: { action: 'refresh_package_lists', dryRun: true },
+    });
+    expect(refreshDry.isError).not.toBe(true);
+    expect(
+      (refreshDry.structuredContent as { posixCommandPreview: string }).posixCommandPreview,
+    ).toBe('sudo -n /usr/bin/apt-get update');
+    expect(executed.some((c) => c.includes('apt-get update'))).toBe(false);
+
+    const refreshExec = await client.callTool({
+      name: 'hestia_host_maintenance_cleanup',
+      arguments: { action: 'refresh_package_lists' },
+    });
+    expect(refreshExec.isError).not.toBe(true);
+    expect(executed).toContain('sudo -n /usr/bin/apt-get update');
+    expect(
+      executor
+        .getRecentAuditEvents(10)
+        .some((e) => e.command === 'maintenance:refresh_package_lists' && e.ok === true),
     ).toBe(true);
   });
 });

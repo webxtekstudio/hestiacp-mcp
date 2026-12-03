@@ -1,5 +1,7 @@
 import type { CallToolResult, McpServer, ToolAnnotations } from '@modelcontextprotocol/server';
 import { z } from 'zod';
+import { runHardeningAdvisor } from '../../advisor/engine.js';
+import { ADVISOR_CATEGORIES, ADVISOR_SEVERITIES } from '../../advisor/types.js';
 import { redactText } from '../../security/redact.js';
 import { validateArgValue } from '../../security/validators.js';
 import type { HestiaExecutor } from '../executor.js';
@@ -68,10 +70,20 @@ const safeSnapshotKeySchema = z
     message: 'Forbidden object property key.',
   });
 
+const HardeningSnapshotEntrySchema = z
+  .object({
+    id: z.string().min(1).max(32),
+    status: z.enum(['pass', 'fail', 'accepted', 'skip']),
+    severity: z.enum(ADVISOR_SEVERITIES),
+  })
+  .strict();
+
+export type HardeningSnapshotEntry = z.infer<typeof HardeningSnapshotEntrySchema>;
+
 export const OpsSnapshotSchema = rejectForbiddenObjectKeys(
   z
     .object({
-      schemaVersion: z.literal(1),
+      schemaVersion: z.union([z.literal(1), z.literal(2)]),
       capturedAt: z.string().min(1).max(64),
       targetId: z.string().min(1).max(64),
       scope: z.enum(['ssh-full', 'api-partial']),
@@ -117,6 +129,7 @@ export const OpsSnapshotSchema = rejectForbiddenObjectKeys(
         })
         .strict(),
       rebootRequired: z.boolean().nullable(),
+      hardening: z.array(HardeningSnapshotEntrySchema).optional(),
       truncated: z.boolean().optional(),
     })
     .strict(),
@@ -165,13 +178,28 @@ interface OpsDiffChange {
     | 'crowdsec'
     | 'domain'
     | 'apt'
-    | 'reboot';
+    | 'reboot'
+    | 'hardening';
   readonly key: string;
   readonly severity: 'critical' | 'warn' | 'info';
   readonly regression: boolean;
   readonly before: unknown;
   readonly after: unknown;
   readonly message: string;
+}
+
+export interface HardeningDiffEntry {
+  readonly id: string;
+  readonly beforeStatus: 'pass' | 'fail' | 'accepted' | 'skip' | null;
+  readonly afterStatus: 'pass' | 'fail' | 'accepted' | 'skip' | null;
+  readonly severity: string;
+  readonly message: string;
+}
+
+function mapAdvisorSeverityToDiff(severity: string): 'critical' | 'warn' | 'info' {
+  if (severity === 'critical' || severity === 'high') return 'critical';
+  if (severity === 'medium' || severity === 'low') return 'warn';
+  return 'info';
 }
 
 function computeOpsDiff(before: OpsSnapshot, after: OpsSnapshot): {
@@ -181,11 +209,17 @@ function computeOpsDiff(before: OpsSnapshot, after: OpsSnapshot): {
     readonly warnCount: number;
     readonly infoCount: number;
     readonly regressionsCount: number;
+    readonly hardeningRegressionsCount: number;
+    readonly hardeningFixesCount: number;
   };
   readonly regressions: readonly OpsDiffChange[];
   readonly changes: readonly OpsDiffChange[];
+  readonly hardeningRegressions: readonly HardeningDiffEntry[];
+  readonly hardeningFixes: readonly HardeningDiffEntry[];
 } {
   const changes: OpsDiffChange[] = [];
+  const hardeningRegressions: HardeningDiffEntry[] = [];
+  const hardeningFixes: HardeningDiffEntry[] = [];
 
   if (before.hestiaVersion !== after.hestiaVersion) {
     changes.push({
@@ -479,6 +513,66 @@ function computeOpsDiff(before: OpsSnapshot, after: OpsSnapshot): {
     });
   }
 
+  // Hardening v2 diff (only when both snapshots carry hardening state; backward-compatible with v1)
+  if (before.hardening && after.hardening) {
+    const beforeHardening = new Map(before.hardening.map((h) => [h.id, h]));
+    const afterHardening = new Map(after.hardening.map((h) => [h.id, h]));
+    const allIds = [...new Set([...beforeHardening.keys(), ...afterHardening.keys()])].sort();
+
+    for (const id of allIds) {
+      const bEntry = beforeHardening.get(id);
+      const aEntry = afterHardening.get(id);
+      const bStatus = bEntry?.status ?? null;
+      const aStatus = aEntry?.status ?? null;
+      if (bStatus === aStatus) continue;
+
+      // Accepted checks are never treated as regressions.
+      if (aStatus === 'accepted') {
+        continue;
+      }
+
+      if (aStatus === 'fail' && (bStatus === 'pass' || bStatus === 'skip' || bStatus === null)) {
+        const severity = aEntry!.severity;
+        const msg = `Hardening check ${id} regressed from ${String(bStatus ?? 'absent')} to fail (severity=${severity}).`;
+        hardeningRegressions.push({
+          id,
+          beforeStatus: bStatus,
+          afterStatus: aStatus,
+          severity,
+          message: msg,
+        });
+        changes.push({
+          category: 'hardening',
+          key: id,
+          severity: mapAdvisorSeverityToDiff(severity),
+          regression: true,
+          before: bStatus,
+          after: aStatus,
+          message: msg,
+        });
+      } else if (bStatus === 'fail' && aStatus === 'pass') {
+        const severity = aEntry!.severity;
+        const msg = `Hardening check ${id} was remediated (fail -> pass).`;
+        hardeningFixes.push({
+          id,
+          beforeStatus: bStatus,
+          afterStatus: aStatus,
+          severity,
+          message: msg,
+        });
+        changes.push({
+          category: 'hardening',
+          key: id,
+          severity: 'info',
+          regression: false,
+          before: bStatus,
+          after: aStatus,
+          message: msg,
+        });
+      }
+    }
+  }
+
   const regressions = changes.filter((c) => c.regression);
   const criticalCount = changes.filter((c) => c.severity === 'critical').length;
   const warnCount = changes.filter((c) => c.severity === 'warn').length;
@@ -491,9 +585,13 @@ function computeOpsDiff(before: OpsSnapshot, after: OpsSnapshot): {
       warnCount,
       infoCount,
       regressionsCount: regressions.length,
+      hardeningRegressionsCount: hardeningRegressions.length,
+      hardeningFixesCount: hardeningFixes.length,
     },
     regressions,
     changes,
+    hardeningRegressions,
+    hardeningFixes,
   };
 }
 
@@ -567,8 +665,33 @@ async function captureOpsSnapshot(
           ? false
           : null;
 
+      let hardening: HardeningSnapshotEntry[] = [];
+      try {
+        const advisorResult = await runHardeningAdvisor({
+          target,
+          transport,
+          categories: ADVISOR_CATEGORIES,
+          includePassed: true,
+          detectedVersion: hestiaVersion,
+          secrets,
+          fallbackSections: {
+            ...sections,
+            CROWDSEC: sections['CROWDSEC_BOUNCERS'] ?? [],
+          },
+        });
+        hardening = advisorResult.allEvaluations
+          .map((item) => ({
+            id: item.id,
+            status: item.status,
+            severity: item.severity,
+          }))
+          .sort((a, b) => a.id.localeCompare(b.id));
+      } catch {
+        hardening = [];
+      }
+
       const snapshot = fitSnapshotToByteLimit({
-        schemaVersion: 1,
+        schemaVersion: 2,
         capturedAt,
         targetId: target.id,
         scope: 'ssh-full',
@@ -586,6 +709,7 @@ async function captureOpsSnapshot(
             securityUpgrades !== null && securityUpgrades >= 0 ? securityUpgrades : null,
         },
         rebootRequired,
+        hardening,
         ...(res.truncated ? { truncated: true } : {}),
       });
 
@@ -674,7 +798,7 @@ async function captureOpsSnapshot(
     }
 
     const snapshot = fitSnapshotToByteLimit({
-      schemaVersion: 1,
+      schemaVersion: 2,
       capturedAt,
       targetId: target.id,
       scope: 'api-partial',
@@ -688,6 +812,7 @@ async function captureOpsSnapshot(
       domains,
       apt: { pendingUpgrades: null, securityUpgrades: null },
       rebootRequired: null,
+      hardening: [],
     });
 
     return { ok: true, snapshot, detectedVersion, versionDriftWarning };
@@ -709,7 +834,7 @@ export function registerSnapshotDiffTools(
     {
       title: 'Capture Baseline Operations Snapshot',
       description:
-        'Capture a compact, redacted baseline operational digest (<= 128 KiB) covering services, listening sockets (without process cmdlines), sshd/sysctl subset, Fail2Ban ban counts (without IP dumps), CrowdSec bouncers, web domain PHP/SSL summary, APT pending counts, and reboot state.',
+        'Capture a compact, redacted baseline operational digest (v2, <= 128 KiB) covering services, listening sockets, sshd/sysctl subset, Fail2Ban ban counts, CrowdSec bouncers, web domain summary, APT pending counts, reboot state, and Hardening Advisor check states.',
       inputSchema: z.object({
         targetId: targetIdField,
       }),
@@ -727,7 +852,7 @@ export function registerSnapshotDiffTools(
         lines.push(`[VERSION DRIFT WARNING] ${versionDriftWarning}`);
       }
       lines.push(
-        `Ops Snapshot (${snapshot.targetId}, scope=${snapshot.scope}): services=${Object.keys(snapshot.services).length}, sockets=${snapshot.listeningSockets.length}, domains=${snapshot.domains.length}, rebootRequired=${String(snapshot.rebootRequired)}`,
+        `Ops Snapshot (${snapshot.targetId}, schemaVersion=${snapshot.schemaVersion}, scope=${snapshot.scope}): services=${Object.keys(snapshot.services).length}, sockets=${snapshot.listeningSockets.length}, domains=${snapshot.domains.length}, hardening=${snapshot.hardening?.length ?? 0}, rebootRequired=${String(snapshot.rebootRequired)}`,
       );
       lines.push(JSON.stringify(snapshot, null, 2));
 
@@ -750,7 +875,7 @@ export function registerSnapshotDiffTools(
     {
       title: 'Diff Baseline Operations Snapshots',
       description:
-        'Compare a baseline hestia_ops_snapshot against a second snapshot (100% locally with zero network calls) or against a live target capture, classifying changes and regressions as critical, warn, or info.',
+        'Compare a baseline hestia_ops_snapshot (v1 or v2) against a second snapshot (100% locally with zero network calls) or against a live target capture, classifying changes, regressions, hardeningRegressions, and hardeningFixes.',
       inputSchema: z.object({
         before: z
           .union([OpsSnapshotSchema, z.string()])
@@ -836,7 +961,7 @@ export function registerSnapshotDiffTools(
 
       const diff = computeOpsDiff(parsedBefore.snapshot, afterSnapshot);
       const lines = [
-        `Ops Diff (${mode}, ${parsedBefore.snapshot.targetId} -> ${afterSnapshot.targetId}): changes=${diff.summary.totalChanges}, regressions=${diff.summary.regressionsCount}, critical=${diff.summary.criticalCount}, warn=${diff.summary.warnCount}, info=${diff.summary.infoCount}`,
+        `Ops Diff (${mode}, ${parsedBefore.snapshot.targetId} -> ${afterSnapshot.targetId}): changes=${diff.summary.totalChanges}, regressions=${diff.summary.regressionsCount}, hardeningRegressions=${diff.summary.hardeningRegressionsCount}, hardeningFixes=${diff.summary.hardeningFixesCount}, critical=${diff.summary.criticalCount}, warn=${diff.summary.warnCount}, info=${diff.summary.infoCount}`,
       ];
       for (const ch of diff.changes) {
         lines.push(`- [${ch.severity.toUpperCase()}${ch.regression ? '/REGRESSION' : ''}] ${ch.message}`);

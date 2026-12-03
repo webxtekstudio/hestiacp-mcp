@@ -1,5 +1,10 @@
 import { isIPv6 } from 'node:net';
 import type { SshExecMode } from '../../config/env.js';
+import {
+  resolvePlatformBinary,
+  type PlatformBinaryName,
+  type PlatformProfile,
+} from '../../platform/profile.js';
 import { posixQuote } from '../../security/posix-quote.js';
 import { isValidCanonicalIpv4, validateArgValue } from '../../security/validators.js';
 import {
@@ -7,6 +12,7 @@ import {
   HOST_MUTABLE_SERVICES,
   HOST_SYSTEMD_UNITS,
   HOST_TLS_PORTS,
+  roundToLineBucket,
   type HostDuRoot,
   type HostJournalPriority,
   type HostJournalSince,
@@ -80,7 +86,7 @@ export const CROWDSEC_REASON_REGEX = /^[a-zA-Z0-9 .,:_-]{3,120}$/;
 const SYSTEMD_SHOW_SAFE_PROPS =
   'Id,Description,LoadState,ActiveState,SubState,UnitFileState,MainPID,ExecMainCode,ExecMainStatus,ActiveEnterTimestamp,MemoryCurrent,TasksCurrent';
 
-const JOURNAL_SINCE_MAP: Readonly<Record<HostJournalSince, string>> = {
+export const JOURNAL_SINCE_MAP: Readonly<Record<HostJournalSince, string>> = {
   '15m': '15 minutes ago',
   '1h': '1 hour ago',
   '6h': '6 hours ago',
@@ -98,52 +104,36 @@ const JOURNAL_PRIORITIES: ReadonlySet<HostJournalPriority> = new Set([
   'info',
 ]);
 
-const VACUUM_TIMES: ReadonlySet<HostVacuumTime> = new Set(['1d', '3d', '7d', '14d', '30d']);
-const VACUUM_SIZES: ReadonlySet<HostVacuumSize> = new Set([
+export const HOST_VACUUM_TIMES: readonly HostVacuumTime[] = ['1d', '3d', '7d', '14d', '30d'];
+export const HOST_VACUUM_SIZES: readonly HostVacuumSize[] = [
   '100M',
   '250M',
   '500M',
   '1G',
   '2G',
-]);
+];
+
+const VACUUM_TIMES: ReadonlySet<HostVacuumTime> = new Set(HOST_VACUUM_TIMES);
+const VACUUM_SIZES: ReadonlySet<HostVacuumSize> = new Set(HOST_VACUUM_SIZES);
 
 const HOST_SYSTEMD_UNIT_SET: ReadonlySet<string> = new Set(HOST_SYSTEMD_UNITS);
 const HOST_MUTABLE_SERVICE_SET: ReadonlySet<string> = new Set(HOST_MUTABLE_SERVICES);
 const HOST_DU_ROOT_SET: ReadonlySet<string> = new Set(HOST_DU_ROOTS);
 const HOST_TLS_PORT_SET: ReadonlySet<string> = new Set(HOST_TLS_PORTS);
 
-const HOST_BINARIES = {
-  systemctl: '/usr/bin/systemctl',
-  journalctl: '/usr/bin/journalctl',
-  ps: '/usr/bin/ps',
-  df: '/usr/bin/df',
-  du: '/usr/bin/du',
-  sort: '/usr/bin/sort',
-  head: '/usr/bin/head',
-  tail: '/usr/bin/tail',
-  grep: '/usr/bin/grep',
-  stat: '/usr/bin/stat',
-  ss: '/usr/bin/ss',
-  aptGet: '/usr/bin/apt-get',
-  aptMark: '/usr/bin/apt-mark',
-  timeout: '/usr/bin/timeout',
-  openssl: '/usr/bin/openssl',
-  nginx: '/usr/sbin/nginx',
-  apache2ctl: '/usr/sbin/apache2ctl',
-  namedCheckconf: '/usr/sbin/named-checkconf',
-  crowdsec: '/usr/bin/crowdsec',
-  exim4: '/usr/sbin/exim4',
-  exim: '/usr/sbin/exim',
-  doveconf: '/usr/bin/doveconf',
-  fail2banClient: '/usr/bin/fail2ban-client',
-  cscli: '/usr/bin/cscli',
-} as const;
+function bin(name: PlatformBinaryName, profile?: PlatformProfile): string {
+  return resolvePlatformBinary(name, profile);
+}
 
 function withSudo(execMode: SshExecMode, binaryPath: string): string {
   return execMode === 'sudo' ? `sudo -n ${binaryPath}` : binaryPath;
 }
 
-function ipBinaryExpr(args: string): string {
+function ipBinaryExpr(args: string, profile?: PlatformProfile): string {
+  const fromProfile = profile?.binaries.ip;
+  if (typeof fromProfile === 'string' && fromProfile.startsWith('/')) {
+    return `${fromProfile} ${args}`;
+  }
   return `(if [ -x /usr/sbin/ip ]; then /usr/sbin/ip ${args}; elif [ -x /sbin/ip ]; then /sbin/ip ${args}; else /usr/bin/ip ${args}; fi)`;
 }
 
@@ -178,31 +168,34 @@ export function isCanonicalSingleHostIp(value: string): boolean {
 export function getServicePreflightCommand(
   unit: HostMutableService,
   execMode: SshExecMode,
+  profile?: PlatformProfile,
 ): string | undefined {
   if (!HOST_MUTABLE_SERVICE_SET.has(unit)) {
     throw new Error(`Service "${String(unit)}" is not in HOST_MUTABLE_SERVICES.`);
   }
 
   if (unit === 'nginx') {
-    return `${withSudo(execMode, HOST_BINARIES.nginx)} -t`;
+    return `${withSudo(execMode, bin('nginx', profile))} -t`;
   }
   if (unit === 'apache2') {
-    return `${withSudo(execMode, HOST_BINARIES.apache2ctl)} -t`;
+    return `${withSudo(execMode, bin('apache2ctl', profile))} -t`;
   }
   if (unit === 'named' || unit === 'bind9') {
-    return withSudo(execMode, HOST_BINARIES.namedCheckconf);
+    return withSudo(execMode, bin('named-checkconf', profile));
   }
   if (unit === 'crowdsec') {
-    return `${withSudo(execMode, HOST_BINARIES.crowdsec)} -t`;
+    return `${withSudo(execMode, bin('crowdsec', profile))} -t`;
   }
   if (unit === 'exim4') {
+    const exim4Bin = bin('exim4', profile);
+    const eximBin = bin('exim', profile);
     if (execMode === 'sudo') {
-      return `(${withSudo(execMode, HOST_BINARIES.exim4)} -bV 2>/dev/null || ${HOST_BINARIES.exim4} -bV 2>/dev/null || ${withSudo(execMode, HOST_BINARIES.exim)} -bV 2>/dev/null || ${HOST_BINARIES.exim} -bV)`;
+      return `(${withSudo(execMode, exim4Bin)} -bV 2>/dev/null || ${exim4Bin} -bV 2>/dev/null || ${withSudo(execMode, eximBin)} -bV 2>/dev/null || ${eximBin} -bV)`;
     }
-    return `(${HOST_BINARIES.exim4} -bV 2>/dev/null || ${HOST_BINARIES.exim} -bV)`;
+    return `(${exim4Bin} -bV 2>/dev/null || ${eximBin} -bV)`;
   }
   if (unit === 'dovecot') {
-    return `${withSudo(execMode, HOST_BINARIES.doveconf)} -n >/dev/null`;
+    return `${withSudo(execMode, bin('doveconf', profile))} -n >/dev/null`;
   }
   const phpMatch = unit.match(/^php(7\.4|8\.[0-6])-fpm$/);
   if (phpMatch?.[1]) {
@@ -218,11 +211,28 @@ export function getServicePreflightCommand(
 export function buildHostReadCommand(
   request: HostReadRequest,
   execMode: SshExecMode,
+  profile?: PlatformProfile,
 ): { readonly commandLabel: string; readonly command: string; readonly boundedBytes: number } {
   const defaultBoundedBytes = Math.min(
     normalizeMaxOutputBytes(request.maxOutputBytes),
     MAX_DIAGNOSTIC_LOG_BYTES,
   );
+  const systemctlBin = bin('systemctl', profile);
+  const journalctlBin = bin('journalctl', profile);
+  const grepBin = bin('grep', profile);
+  const headBin = bin('head', profile);
+  const tailBin = bin('tail', profile);
+  const psBin = bin('ps', profile);
+  const dfBin = bin('df', profile);
+  const duBin = bin('du', profile);
+  const sortBin = bin('sort', profile);
+  const statBin = bin('stat', profile);
+  const ssBin = bin('ss', profile);
+  const aptGetBin = bin('apt-get', profile);
+  const aptMarkBin = bin('apt-mark', profile);
+  const timeoutBin = bin('timeout', profile);
+  const opensslBin = bin('openssl', profile);
+  const systemdAnalyzeBin = bin('systemd-analyze', profile);
 
   switch (request.kind) {
     case 'systemd_inspect': {
@@ -231,9 +241,9 @@ export function buildHostReadCommand(
         const quotedUnits = HOST_CORE_SUMMARY_UNITS.map((u) => posixQuote(u)).join(' ');
         const command = [
           "echo '---UNITS---'",
-          `${HOST_BINARIES.systemctl} show ${quotedUnits} -p Id,LoadState,ActiveState,SubState,UnitFileState --no-pager 2>/dev/null || true`,
+          `${systemctlBin} show ${quotedUnits} -p Id,LoadState,ActiveState,SubState,UnitFileState --no-pager 2>/dev/null || true`,
           "echo '---FAILED---'",
-          `${HOST_BINARIES.systemctl} --failed --no-pager --plain --no-legend 2>/dev/null || true`,
+          `${systemctlBin} --failed --no-pager --plain --no-legend 2>/dev/null || true`,
         ].join('; ');
         return { commandLabel: 'host:systemd:summary', command, boundedBytes: defaultBoundedBytes };
       }
@@ -244,9 +254,9 @@ export function buildHostReadCommand(
         const quotedUnit = posixQuote(unit);
         const command = [
           "echo '---SHOW---'",
-          `${HOST_BINARIES.systemctl} show ${quotedUnit} -p ${SYSTEMD_SHOW_SAFE_PROPS} --no-pager 2>/dev/null || true`,
+          `${systemctlBin} show ${quotedUnit} -p ${SYSTEMD_SHOW_SAFE_PROPS} --no-pager 2>/dev/null || true`,
           "echo '---STATUS---'",
-          `${HOST_BINARIES.systemctl} status ${quotedUnit} --no-pager -n 0 2>/dev/null || true`,
+          `${systemctlBin} status ${quotedUnit} --no-pager -n 0 2>/dev/null || true`,
         ].join('; ');
         return {
           commandLabel: `host:systemd:unit_status:${unit}`,
@@ -257,14 +267,31 @@ export function buildHostReadCommand(
       if (view === 'timers') {
         return {
           commandLabel: 'host:systemd:timers',
-          command: `${HOST_BINARIES.systemctl} list-timers --all --no-pager --plain 2>/dev/null || true`,
+          command: `${systemctlBin} list-timers --all --no-pager --plain 2>/dev/null || true`,
           boundedBytes: defaultBoundedBytes,
         };
       }
       if (view === 'failed') {
         return {
           commandLabel: 'host:systemd:failed',
-          command: `${HOST_BINARIES.systemctl} --failed --no-pager --plain --no-legend 2>/dev/null || true`,
+          command: `${systemctlBin} --failed --no-pager --plain --no-legend 2>/dev/null || true`,
+          boundedBytes: defaultBoundedBytes,
+        };
+      }
+      if (view === 'security') {
+        if (!unit || !HOST_SYSTEMD_UNIT_SET.has(unit)) {
+          throw new Error(`Invalid or missing systemd unit for security: ${String(unit)}`);
+        }
+        const quotedUnit = posixQuote(unit);
+        const command = [
+          "if [ ! -d /run/systemd/system ]; then echo 'SYSTEMD_UNAVAILABLE';",
+          `elif [ -x ${posixQuote(systemdAnalyzeBin)} ] || command -v systemd-analyze >/dev/null 2>&1; then`,
+          `(${systemdAnalyzeBin} security ${quotedUnit} --no-pager 2>&1 || echo 'SYSTEMD_ANALYZE_FAILED');`,
+          "else echo 'SYSTEMD_ANALYZE_UNAVAILABLE'; fi",
+        ].join(' ');
+        return {
+          commandLabel: `host:systemd:security:${unit}`,
+          command,
           boundedBytes: defaultBoundedBytes,
         };
       }
@@ -276,7 +303,7 @@ export function buildHostReadCommand(
       if (!mappedSince) {
         throw new Error(`Invalid journal since window: ${String(request.since)}`);
       }
-      const boundedLines = clampBoundedInt(request.lines, 1, 200, 50);
+      const boundedLines = roundToLineBucket(clampBoundedInt(request.lines, 1, 200, 50));
 
       let scopeFlag: string;
       if (request.scope === 'kernel') {
@@ -300,8 +327,8 @@ export function buildHostReadCommand(
       const journalArgs = `--no-pager --output=short-iso -n ${boundedLines} --since ${posixQuote(mappedSince)} ${scopeFlag}${priorityFlag}`;
       const journalBase =
         execMode === 'sudo'
-          ? `((${withSudo(execMode, HOST_BINARIES.journalctl)} ${journalArgs} 2>/dev/null) || ${HOST_BINARIES.journalctl} ${journalArgs})`
-          : `${HOST_BINARIES.journalctl} ${journalArgs}`;
+          ? `((${withSudo(execMode, journalctlBin)} ${journalArgs} 2>/dev/null) || ${journalctlBin} ${journalArgs})`
+          : `${journalctlBin} ${journalArgs}`;
 
       let command = journalBase;
       if (request.grep !== undefined) {
@@ -315,10 +342,10 @@ export function buildHostReadCommand(
             'Invalid journal grep query: must be 2 to 120 characters without control chars.',
           );
         }
-        command = `${journalBase} | ${HOST_BINARIES.grep} -F -i -- ${posixQuote(request.grep)}`;
+        command = `${journalBase} | ${grepBin} -F -i -- ${posixQuote(request.grep)}`;
       }
 
-      command = `${command} | ${HOST_BINARIES.head} -c ${defaultBoundedBytes}`;
+      command = `${command} | ${headBin} -c ${defaultBoundedBytes}`;
       return {
         commandLabel: `host:journal:${request.scope}`,
         command,
@@ -344,23 +371,23 @@ export function buildHostReadCommand(
       if (view === 'all' || view === 'processes_cpu') {
         parts.push(
           "echo '---PROCESSES_CPU---'",
-          `${HOST_BINARIES.ps} -eo pid,ppid,user:20,%cpu,%mem,rss:10,etime,comm --sort=-%cpu | ${HOST_BINARIES.head} -n ${limit + 1}`,
+          `${psBin} -eo pid,ppid,user:20,%cpu,%mem,rss:10,etime,comm --sort=-%cpu | ${headBin} -n ${limit + 1}`,
         );
       }
       if (view === 'all' || view === 'processes_mem') {
         parts.push(
           "echo '---PROCESSES_MEM---'",
-          `${HOST_BINARIES.ps} -eo pid,ppid,user:20,%cpu,%mem,rss:10,etime,comm --sort=-rss | ${HOST_BINARIES.head} -n ${limit + 1}`,
+          `${psBin} -eo pid,ppid,user:20,%cpu,%mem,rss:10,etime,comm --sort=-rss | ${headBin} -n ${limit + 1}`,
         );
       }
       if (view === 'all' || view === 'mounts') {
-        parts.push("echo '---MOUNTS---'", `${HOST_BINARIES.df} -hP`);
+        parts.push("echo '---MOUNTS---'", `${dfBin} -hP`);
       }
       if (view === 'all' || view === 'disk_hotspots') {
         const quotedRoot = posixQuote(effectiveDuRoot!);
         parts.push(
           "echo '---DISK_HOTSPOTS---'",
-          `(${HOST_BINARIES.du} -x -m --max-depth=${duDepth} -- ${quotedRoot} 2>/dev/null || true) | ${HOST_BINARIES.sort} -rn | ${HOST_BINARIES.head} -n 50`,
+          `(${duBin} -x -m --max-depth=${duDepth} -- ${quotedRoot} 2>/dev/null || true) | ${sortBin} -rn | ${headBin} -n 50`,
         );
       }
 
@@ -379,18 +406,18 @@ export function buildHostReadCommand(
       const { view } = request;
       const parts: string[] = [];
       if (view === 'all' || view === 'interfaces') {
-        parts.push("echo '---INTERFACES---'", `${ipBinaryExpr('-br addr')} 2>/dev/null || true`);
+        parts.push("echo '---INTERFACES---'", `${ipBinaryExpr('-br addr', profile)} 2>/dev/null || true`);
       }
       if (view === 'all' || view === 'routes') {
-        parts.push("echo '---ROUTES---'", `${ipBinaryExpr('route')} 2>/dev/null || true`);
+        parts.push("echo '---ROUTES---'", `${ipBinaryExpr('route', profile)} 2>/dev/null || true`);
       }
       if (view === 'all' || view === 'sockets') {
-        parts.push("echo '---SOCKETS---'", `${HOST_BINARIES.ss} -tuln 2>/dev/null || true`);
+        parts.push("echo '---SOCKETS---'", `${ssBin} -tuln 2>/dev/null || true`);
       }
       if (view === 'all' || view === 'resolv') {
         parts.push(
           "echo '---RESOLV---'",
-          `${HOST_BINARIES.grep} -E '^(nameserver|search|domain)[[:space:]]' /etc/resolv.conf 2>/dev/null || true`,
+          `${grepBin} -E '^(nameserver|search|domain)[[:space:]]' /etc/resolv.conf 2>/dev/null || true`,
         );
       }
 
@@ -411,24 +438,24 @@ export function buildHostReadCommand(
       if (view === 'all' || view === 'cron_metadata') {
         parts.push(
           "echo '---CRON_METADATA---'",
-          `for p in /etc/cron.d/* /etc/cron.hourly/* /etc/cron.daily/* /etc/cron.weekly/* /etc/cron.monthly/*; do [ -e "$p" ] || continue; ${HOST_BINARIES.stat} -c '%n|%U:%G|%a|%s|%Y' -- "$p" 2>/dev/null || true; done`,
+          `for p in /etc/cron.d/* /etc/cron.hourly/* /etc/cron.daily/* /etc/cron.weekly/* /etc/cron.monthly/*; do [ -e "$p" ] || continue; ${statBin} -c '%n|%U:%G|%a|%s|%Y' -- "$p" 2>/dev/null || true; done`,
         );
       }
       if (view === 'all' || view === 'apt_status') {
         parts.push(
           "echo '---APT_UPGRADES---'",
-          `${HOST_BINARIES.aptGet} -s upgrade 2>/dev/null | ${HOST_BINARIES.grep} -E '^Inst ' | ${HOST_BINARIES.head} -n 100 || true`,
+          `${aptGetBin} -s upgrade 2>/dev/null | ${grepBin} -E '^Inst ' | ${headBin} -n 100 || true`,
           "echo '---APT_HOLDS---'",
-          `${HOST_BINARIES.aptMark} showhold 2>/dev/null || true`,
+          `${aptMarkBin} showhold 2>/dev/null || true`,
           "echo '---APT_LAST_HISTORY---'",
-          `${HOST_BINARIES.grep} -E '^End-Date:' /var/log/apt/history.log 2>/dev/null | ${HOST_BINARIES.tail} -n 5 || true`,
+          `${grepBin} -E '^End-Date:' /var/log/apt/history.log 2>/dev/null | ${tailBin} -n 5 || true`,
         );
       }
       if (view === 'all' || view === 'reboot_state') {
         parts.push(
           "echo '---REBOOT_STATE---'",
           "[ -f /var/run/reboot-required ] && echo 'REBOOT_REQUIRED=yes' || echo 'REBOOT_REQUIRED=no'",
-          `${HOST_BINARIES.head} -n 50 -- /var/run/reboot-required.pkgs 2>/dev/null || true`,
+          `${headBin} -n 50 -- /var/run/reboot-required.pkgs 2>/dev/null || true`,
         );
       }
 
@@ -481,14 +508,14 @@ export function buildHostReadCommand(
         const starttlsFlag = port === '587' ? ' -starttls smtp' : '';
         parts.push(
           `echo ${posixQuote(`---PORT:${port}---`)}`,
-          `(${HOST_BINARIES.timeout} 5 ${HOST_BINARIES.openssl} s_client -connect ${posixQuote(`127.0.0.1:${port}`)}${starttlsFlag} </dev/null 2>/dev/null | ${HOST_BINARIES.openssl} x509 -noout -subject -issuer -dates -fingerprint -sha256 2>/dev/null || echo 'UNAVAILABLE')`,
+          `(${timeoutBin} 5 ${opensslBin} s_client -connect ${posixQuote(`127.0.0.1:${port}`)}${starttlsFlag} </dev/null 2>/dev/null | ${opensslBin} x509 -noout -subject -issuer -dates -fingerprint -sha256 2>/dev/null || echo 'UNAVAILABLE')`,
         );
       }
 
       if (validatedDomain && connectTarget) {
         parts.push(
           "echo '---DOMAIN_443---'",
-          `(${HOST_BINARIES.timeout} 5 ${HOST_BINARIES.openssl} s_client -connect ${posixQuote(connectTarget)} -servername ${posixQuote(validatedDomain)} </dev/null 2>/dev/null | ${HOST_BINARIES.openssl} x509 -noout -subject -issuer -dates -fingerprint -sha256 2>/dev/null || echo 'UNAVAILABLE')`,
+          `(${timeoutBin} 5 ${opensslBin} s_client -connect ${posixQuote(connectTarget)} -servername ${posixQuote(validatedDomain)} </dev/null 2>/dev/null | ${opensslBin} x509 -noout -subject -issuer -dates -fingerprint -sha256 2>/dev/null || echo 'UNAVAILABLE')`,
         );
       }
 
@@ -500,7 +527,7 @@ export function buildHostReadCommand(
     }
 
     case 'service_config_test': {
-      const preflight = getServicePreflightCommand(request.unit, execMode);
+      const preflight = getServicePreflightCommand(request.unit, execMode, profile);
       if (!preflight) {
         throw new Error(`Service "${request.unit}" does not define a pre-flight syntax check.`);
       }
@@ -519,6 +546,7 @@ export function buildHostReadCommand(
 export function buildHostMutationCommand(
   request: HostMutationRequest,
   execMode: SshExecMode,
+  profile?: PlatformProfile,
 ): {
   readonly commandLabel: string;
   readonly command: string;
@@ -529,6 +557,13 @@ export function buildHostMutationCommand(
     normalizeMaxOutputBytes(request.maxOutputBytes),
     MAX_DIAGNOSTIC_LOG_BYTES,
   );
+  const systemctlBin = bin('systemctl', profile);
+  const fail2banBin = bin('fail2ban-client', profile);
+  const cscliBin = bin('cscli', profile);
+  const exim4Bin = bin('exim4', profile);
+  const eximBin = bin('exim', profile);
+  const journalctlBin = bin('journalctl', profile);
+  const aptGetBin = bin('apt-get', profile);
 
   switch (request.kind) {
     case 'service_control': {
@@ -545,10 +580,10 @@ export function buildHostMutationCommand(
         throw new Error(`Action "reload" is not permitted for service "${request.unit}".`);
       }
 
-      const systemctlCmd = `${withSudo(execMode, HOST_BINARIES.systemctl)} ${request.action} ${posixQuote(request.unit)}`;
+      const systemctlCmd = `${withSudo(execMode, systemctlBin)} ${request.action} ${posixQuote(request.unit)}`;
       const preflight =
         request.action === 'reload' || request.action === 'restart'
-          ? getServicePreflightCommand(request.unit, execMode)
+          ? getServicePreflightCommand(request.unit, execMode, profile)
           : undefined;
       const preview = preflight ? `${preflight} && ${systemctlCmd}` : systemctlCmd;
 
@@ -576,8 +611,8 @@ export function buildHostMutationCommand(
           throw new Error('duration and reason are not allowed for Fail2Ban unban.');
         }
 
-        const f2bCmd = `${withSudo(execMode, HOST_BINARIES.fail2banClient)} set ${posixQuote(request.jail)} unbanip ${posixQuote(request.ip)}`;
-        const command = `if [ -x ${HOST_BINARIES.fail2banClient} ] || command -v fail2ban-client >/dev/null 2>&1; then ${f2bCmd}; else echo 'FAIL2BAN_UNAVAILABLE' >&2; exit 127; fi`;
+        const f2bCmd = `${withSudo(execMode, fail2banBin)} set ${posixQuote(request.jail)} unbanip ${posixQuote(request.ip)}`;
+        const command = `if [ -x ${fail2banBin} ] || command -v fail2ban-client >/dev/null 2>&1; then ${f2bCmd}; else echo 'FAIL2BAN_UNAVAILABLE' >&2; exit 127; fi`;
         return {
           commandLabel: `host:fail2ban:unban:${request.jail}`,
           command,
@@ -590,7 +625,7 @@ export function buildHostMutationCommand(
         if (request.jail !== undefined) {
           throw new Error('jail is not valid for CrowdSec decisions.');
         }
-        const cscliPrefix = withSudo(execMode, HOST_BINARIES.cscli);
+        const cscliPrefix = withSudo(execMode, cscliBin);
         if (request.action === 'ban') {
           const duration = request.duration ?? '4h';
           if (!CROWDSEC_DURATION_REGEX.test(duration)) {
@@ -601,7 +636,7 @@ export function buildHostMutationCommand(
             throw new Error('Invalid CrowdSec ban reason.');
           }
           const cscliCmd = `${cscliPrefix} decisions add --ip ${posixQuote(request.ip)} --duration ${posixQuote(duration)} --type ban --reason ${posixQuote(reason)}`;
-          const command = `if [ -x ${HOST_BINARIES.cscli} ] || command -v cscli >/dev/null 2>&1; then ${cscliCmd}; else echo 'CROWDSEC_NOT_INSTALLED' >&2; exit 127; fi`;
+          const command = `if [ -x ${cscliBin} ] || command -v cscli >/dev/null 2>&1; then ${cscliCmd}; else echo 'CROWDSEC_NOT_INSTALLED' >&2; exit 127; fi`;
           return {
             commandLabel: 'host:crowdsec:ban',
             command,
@@ -615,7 +650,7 @@ export function buildHostMutationCommand(
             throw new Error('duration and reason are only valid for CrowdSec ban.');
           }
           const cscliCmd = `${cscliPrefix} decisions delete --ip ${posixQuote(request.ip)}`;
-          const command = `if [ -x ${HOST_BINARIES.cscli} ] || command -v cscli >/dev/null 2>&1; then ${cscliCmd}; else echo 'CROWDSEC_NOT_INSTALLED' >&2; exit 127; fi`;
+          const command = `if [ -x ${cscliBin} ] || command -v cscli >/dev/null 2>&1; then ${cscliCmd}; else echo 'CROWDSEC_NOT_INSTALLED' >&2; exit 127; fi`;
           return {
             commandLabel: 'host:crowdsec:unban',
             command,
@@ -631,8 +666,8 @@ export function buildHostMutationCommand(
     }
 
     case 'exim_queue_control': {
-      const exim4Cmd = withSudo(execMode, HOST_BINARIES.exim4);
-      const eximCmd = withSudo(execMode, HOST_BINARIES.exim);
+      const exim4Cmd = withSudo(execMode, exim4Bin);
+      const eximCmd = withSudo(execMode, eximBin);
 
       if (request.action === 'flush_queue') {
         if (request.messageIds !== undefined && request.messageIds.length > 0) {
@@ -640,7 +675,7 @@ export function buildHostMutationCommand(
         }
         return {
           commandLabel: 'host:exim:flush_queue',
-          command: `if [ -x ${HOST_BINARIES.exim4} ]; then ${exim4Cmd} -qff; else ${eximCmd} -qff; fi`,
+          command: `if [ -x ${exim4Bin} ]; then ${exim4Cmd} -qff; else ${eximCmd} -qff; fi`,
           preview: `${exim4Cmd} -qff`,
           boundedBytes,
         };
@@ -669,7 +704,7 @@ export function buildHostMutationCommand(
       const quotedIds = ids.map((id) => posixQuote(id)).join(' ');
       return {
         commandLabel: `host:exim:${request.action}`,
-        command: `if [ -x ${HOST_BINARIES.exim4} ]; then ${exim4Cmd} ${flag} ${quotedIds}; else ${eximCmd} ${flag} ${quotedIds}; fi`,
+        command: `if [ -x ${exim4Bin} ]; then ${exim4Cmd} ${flag} ${quotedIds}; else ${eximCmd} ${flag} ${quotedIds}; fi`,
         preview: `${exim4Cmd} ${flag} ${quotedIds}`,
         boundedBytes,
       };
@@ -683,7 +718,7 @@ export function buildHostMutationCommand(
         if (request.vacuumSize !== undefined) {
           throw new Error('vacuumSize is not allowed when action is journal_vacuum_time.');
         }
-        const cmd = `${withSudo(execMode, HOST_BINARIES.journalctl)} --vacuum-time=${request.vacuumTime}`;
+        const cmd = `${withSudo(execMode, journalctlBin)} --vacuum-time=${request.vacuumTime}`;
         return {
           commandLabel: `host:maintenance:journal_vacuum_time:${request.vacuumTime}`,
           command: cmd,
@@ -699,7 +734,7 @@ export function buildHostMutationCommand(
         if (request.vacuumTime !== undefined) {
           throw new Error('vacuumTime is not allowed when action is journal_vacuum_size.');
         }
-        const cmd = `${withSudo(execMode, HOST_BINARIES.journalctl)} --vacuum-size=${request.vacuumSize}`;
+        const cmd = `${withSudo(execMode, journalctlBin)} --vacuum-size=${request.vacuumSize}`;
         return {
           commandLabel: `host:maintenance:journal_vacuum_size:${request.vacuumSize}`,
           command: cmd,
@@ -712,9 +747,24 @@ export function buildHostMutationCommand(
         if (request.vacuumTime !== undefined || request.vacuumSize !== undefined) {
           throw new Error('vacuumTime and vacuumSize are not allowed when action is apt_clean.');
         }
-        const cmd = `${withSudo(execMode, HOST_BINARIES.aptGet)} clean`;
+        const cmd = `${withSudo(execMode, aptGetBin)} clean`;
         return {
           commandLabel: 'host:maintenance:apt_clean',
+          command: cmd,
+          preview: cmd,
+          boundedBytes,
+        };
+      }
+
+      if (request.action === 'refresh_package_lists') {
+        if (request.vacuumTime !== undefined || request.vacuumSize !== undefined) {
+          throw new Error(
+            'vacuumTime and vacuumSize are not allowed when action is refresh_package_lists.',
+          );
+        }
+        const cmd = `${withSudo(execMode, aptGetBin)} update`;
+        return {
+          commandLabel: 'host:maintenance:refresh_package_lists',
           command: cmd,
           preview: cmd,
           boundedBytes,

@@ -2,7 +2,12 @@ import { z } from 'zod';
 import { VERIFIED_HESTIA_VERSION } from '../catalog/query.js';
 import { safeJsonParse, validateHestiaApiUrl } from '../transport/api-transport.js';
 import type { TargetPolicy } from '../security/types.js';
-import type { TargetConfig } from './env.js';
+import {
+  ADVISOR_CHECK_ID_REGEX,
+  MAX_ADVISOR_ACCEPTED_CHECKS,
+  type AdvisorTargetConfig,
+  type TargetConfig,
+} from './env.js';
 import { readSafeLocalFile } from './safe-fs.js';
 
 const MAX_SERVERS_FILE_BYTES = 262_144;
@@ -23,6 +28,15 @@ const ProfilePolicyOverridesSchema = z
   })
   .strict();
 
+const AdvisorProfileSchema = z
+  .object({
+    acceptedChecks: z
+      .array(z.string().regex(ADVISOR_CHECK_ID_REGEX))
+      .max(MAX_ADVISOR_ACCEPTED_CHECKS)
+      .optional(),
+  })
+  .strict();
+
 const ApiProfileSchema = z
   .object({
     transport: z.literal('api'),
@@ -33,6 +47,7 @@ const ApiProfileSchema = z
     secretKeyEnv: z.string().regex(/^[A-Z_][A-Z0-9_]*$/).optional(),
     expectedVersion: z.string().min(1).max(32).optional(),
     policy: ProfilePolicyOverridesSchema.optional(),
+    advisor: AdvisorProfileSchema.optional(),
   })
   .strict();
 
@@ -50,6 +65,7 @@ const SshProfileSchema = z
     sshControlMaster: z.boolean().optional(),
     expectedVersion: z.string().min(1).max(32).optional(),
     policy: ProfilePolicyOverridesSchema.optional(),
+    advisor: AdvisorProfileSchema.optional(),
   })
   .strict();
 
@@ -144,6 +160,13 @@ export function loadServersFile(
   for (const [id, profile] of entries) {
     const policy = buildProfilePolicy(options.basePolicy, profile.policy);
     const expectedVersion = profile.expectedVersion ?? fallbackVersion;
+    const advisor: AdvisorTargetConfig | undefined = profile.advisor
+      ? {
+          ...(profile.advisor.acceptedChecks !== undefined
+            ? { acceptedChecks: [...new Set(profile.advisor.acceptedChecks)] }
+            : {}),
+        }
+      : undefined;
 
     if (profile.transport === 'api') {
       const sanitizedApiUrl = validateHestiaApiUrl(profile.apiUrl, policy.allowInsecureHttp);
@@ -169,6 +192,7 @@ export function loadServersFile(
         secretKey,
         expectedVersion,
         policy,
+        ...(advisor ? { advisor } : {}),
       });
     } else {
       targets.push({
@@ -187,6 +211,7 @@ export function loadServersFile(
           : {}),
         expectedVersion,
         policy,
+        ...(advisor ? { advisor } : {}),
       });
     }
   }

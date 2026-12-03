@@ -7,6 +7,16 @@ import { HOST_SYSTEMD_UNITS } from '../tools/host-ops.js';
 const PromptUserSchema = ARG_VALIDATORS.user.optional().describe('Optional HestiaCP username.');
 const PromptDomainSchema = ARG_VALIDATORS.domain.optional().describe('Optional domain name.');
 
+const PromptFocusSchema = z
+  .string()
+  .regex(
+    /^(?:all|(?:SSH|KRN|FW|FS|PATCH|WEB)(?:,(?:SSH|KRN|FW|FS|PATCH|WEB))*)$/,
+    'Invalid focus/categories format (expected "all" or comma-separated SSH, KRN, FW, FS, PATCH, WEB).',
+  )
+  .max(40)
+  .optional()
+  .describe('Optional hardening category focus ("all" or comma-separated SSH, KRN, FW, FS, PATCH, WEB).');
+
 const MAX_COMPLETION_ITEMS = 100;
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHAR_REGEX = /[\x00-\x1f\x7f]/;
@@ -412,7 +422,7 @@ export function registerPrompts(server: McpServer, registry?: TargetRegistry): v
     {
       title: 'Linux Host Control Plane Triage',
       description:
-        'Run a read-first Linux host triage across systemd units, journald logs, CPU/memory/disk hotspots, listening sockets, APT/cron metadata, and TLS ports before any dryRun-previewed host mutation.',
+        'Run a read-first Linux host triage starting with hardening advisor and access inventory, then drilling into systemd units, journald logs, CPU/memory/disk hotspots, sockets, APT/cron metadata, and TLS ports before any dryRun-previewed host mutation.',
       argsSchema: {
         unit: z.enum(HOST_SYSTEMD_UNITS).optional().describe('Optional allowlisted systemd unit name.'),
         ip: ARG_VALIDATORS.ip.optional().describe('Optional suspicious IPv4/IPv6.'),
@@ -437,18 +447,60 @@ export function registerPrompts(server: McpServer, registry?: TargetRegistry): v
               type: 'text',
               text: [
                 `Run a read-first Linux host triage${targetNote}${scopeNote}:`,
+                '1. Start with hestia_host_hardening_advisor and hestia_host_access_inventory to surface prioritized host posture findings, active shells/keys, and auth failure correlation.',
                 unit
-                  ? `1. Inspect systemd state with hestia_host_systemd_inspect (view="summary" and view="unit_status", unit="${unit}").`
-                  : '1. Inspect systemd unit health and failed services with hestia_host_systemd_inspect (view="summary").',
+                  ? `2. Inspect systemd state with hestia_host_systemd_inspect (view="summary", view="unit_status", and view="security" for unit="${unit}").`
+                  : '2. Inspect systemd unit health and failed services with hestia_host_systemd_inspect (view="summary").',
                 unit
-                  ? `2. Read bounded journald logs with hestia_host_journal_read (scope="${unit}", since="1h") and check system_errors if needed.`
-                  : '2. Read recent bounded journald errors with hestia_host_journal_read (scope="system_errors", since="1h").',
-                '3. Check CPU/memory processes, mounts, and /var/log hotspots via hestia_host_resources_inspect (view="all").',
-                '4. Inspect interfaces, routes, listening sockets, and resolv.conf via hestia_host_network_inspect (view="all"), plus cron/APT/reboot state via hestia_host_schedule_and_apt_inspect (view="all").',
-                '5. Audit local panel/mail TLS certificates (8083, 465, 587, 993) with hestia_host_tls_audit.',
+                  ? `3. Read bounded journald logs with hestia_host_journal_read (scope="${unit}", since="1h") and check system_errors if needed.`
+                  : '3. Read recent bounded journald errors with hestia_host_journal_read (scope="system_errors", since="1h").',
+                '4. Check CPU/memory processes, mounts, and /var/log hotspots via hestia_host_resources_inspect (view="all").',
+                '5. Inspect interfaces, routes, listening sockets, and resolv.conf via hestia_host_network_inspect (view="all"), plus cron/APT/reboot state via hestia_host_schedule_and_apt_inspect (view="all").',
+                '6. Audit local panel/mail TLS certificates (8083, 465, 587, 993) with hestia_host_tls_audit.',
                 ip
-                  ? `6. If "${ip}" requires IDS review, inspect Fail2Ban/CrowdSec state first before proposing hestia_host_ids_ban_control with dryRun=true.`
-                  : '6. Summarize findings by severity; if any host remediation is needed (service restart/reload, IDS ban/unban, Exim queue control, or journal/APT cleanup), always run dryRun=true first and wait for explicit operator approval.',
+                  ? `7. If "${ip}" requires IDS review, inspect Fail2Ban/CrowdSec state first before proposing hestia_host_ids_ban_control (or v-delete-firewall-ban in sudo mode) with dryRun=true.`
+                  : '7. Summarize findings by severity; if any host remediation is needed (service restart/reload, IDS ban/unban, Exim queue control, or journal/APT cleanup), always run dryRun=true first and wait for explicit operator approval.',
+              ].join('\n'),
+            },
+          },
+        ],
+      };
+    },
+  );
+
+  server.registerPrompt(
+    'hestia_hardening_review',
+    {
+      title: 'Host Hardening Advisor Review',
+      description:
+        'Run a prioritized host hardening review with risk-scored findings, toolkit dry-run or distro-specific manual remediation, and before/after OpsSnapshot v2 comparison.',
+      argsSchema: {
+        focus: PromptFocusSchema,
+        targetId: PromptTargetIdSchema,
+      },
+    },
+    async ({ focus, targetId }) => {
+      const targetNote = targetId ? ` on target "${targetId}"` : '';
+      const focusCategories =
+        focus && focus !== 'all' ? focus.split(',').filter((c) => c.length > 0) : undefined;
+      const focusNote = focusCategories
+        ? ` focusing on categories [${focusCategories.join(', ')}]`
+        : '';
+      return {
+        messages: [
+          {
+            role: 'user',
+            content: {
+              type: 'text',
+              text: [
+                `Run a read-first host hardening review${targetNote}${focusNote}:`,
+                '1. Capture a pre-change baseline with hestia_ops_snapshot (schemaVersion=2) so any hardening changes can be verified afterward.',
+                focusCategories
+                  ? `2. Run hestia_host_hardening_advisor with categories=${JSON.stringify(focusCategories)} and review findings sorted by descending riskScore (respecting any advisor.acceptedChecks).`
+                  : '2. Run hestia_host_hardening_advisor across all categories (SSH, KRN, FW, FS, PATCH, WEB) and review findings sorted by descending riskScore (respecting any advisor.acceptedChecks).',
+                '3. Prioritize critical and high-risk items (especially correlated IPv6 exposure, SSH lockout checks, and world-reachable docroot or web pool risks), noting any lockoutRisk warnings.',
+                '4. Check hestia_useful_tools_status: if v-harden-server is installed, preview remediation safely using hestia_harden_apply with dryRun=true (or hestia_harden_status); otherwise present the distro-specific manual steps from the advisor output.',
+                '5. Recommend capturing another hestia_ops_snapshot (v2) after operator-approved changes and running hestia_ops_diff to confirm hardeningFixes with zero regressions.',
               ].join('\n'),
             },
           },

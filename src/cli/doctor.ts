@@ -6,6 +6,12 @@ import { readSafeLocalFile } from '../config/safe-fs.js';
 import { TargetRegistry } from '../config/target-registry.js';
 import { parseToolsets, TOOLSET_NAMES, type ToolsetName } from '../config/toolsets.js';
 import { KnowledgeRepository } from '../knowledge/loader.js';
+import {
+  createDefaultPlatformProfile,
+  getPlatformCompatibility,
+  type PlatformCompatibility,
+  type PlatformProfile,
+} from '../platform/profile.js';
 import { validateAuditLogPath } from '../security/audit-log.js';
 import { collectTargetSecrets, redactError, redactText } from '../security/redact.js';
 import type { TargetPolicy } from '../security/types.js';
@@ -13,6 +19,7 @@ import { safeJsonParse } from '../transport/api-transport.js';
 import { createTransport } from '../transport/factory.js';
 import type { TransportKind } from '../transport/types.js';
 import type { TransportFactory } from '../tools/executor.js';
+import { generateLiteralSudoers } from './sudoers.js';
 
 export interface DoctorCheckResult {
   readonly name: string;
@@ -33,7 +40,21 @@ export interface DoctorTargetProbeResult {
   readonly reachable: boolean;
   readonly detectedVersion: string | null;
   readonly versionMatch: boolean;
+  readonly platform?: PlatformProfile;
+  readonly compatibility?: PlatformCompatibility;
+  readonly notes?: readonly string[];
   readonly error?: string;
+}
+
+export interface DoctorSudoersReport {
+  readonly ok: boolean;
+  readonly user: string;
+  readonly targetId?: string;
+  readonly probed: boolean;
+  readonly platform: PlatformProfile;
+  readonly compatibility: PlatformCompatibility;
+  readonly notes: readonly string[];
+  readonly sudoersText: string;
 }
 
 export interface DoctorTargetReport {
@@ -683,24 +704,188 @@ function formatHumanReport(report: DoctorReport): string {
         ? `reachable, detected=${target.probe.detectedVersion ?? 'unknown'}, versionMatch=${target.probe.versionMatch}`
         : `unreachable (${target.probe.error ?? 'version probe failed'})`;
       lines.push(`${base} -> ${probeDetail}`);
+      if (target.probe.platform) {
+        const p = target.probe.platform;
+        lines.push(
+          `      platform: ${p.os.prettyName || `${p.os.id} ${p.os.versionId}`} | compatibility=${target.probe.compatibility ?? (p.os.supported ? 'supported' : 'untested')} | sudo=${p.sudo.flavour}${p.sudo.version ? ` ${p.sudo.version}` : ''} | coreutils=${p.coreutils}`,
+        );
+      }
+      if (target.probe.notes && target.probe.notes.length > 0) {
+        for (const note of target.probe.notes) {
+          lines.push(`      note: ${note}`);
+        }
+      }
     }
   }
 
   return `${lines.join('\n')}\n`;
 }
 
+function parseCliFlagValue(
+  argv: readonly string[],
+  flag: string,
+): { readonly present: boolean; readonly value?: string; readonly error?: string } {
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i]!;
+    if (arg === flag) {
+      const next = argv[i + 1];
+      if (!next || next.startsWith('--')) {
+        return { present: true, error: `Missing value for ${flag}.` };
+      }
+      return { present: true, value: next };
+    }
+    if (arg.startsWith(`${flag}=`)) {
+      const val = arg.slice(flag.length + 1);
+      if (val.length === 0) {
+        return { present: true, error: `Missing value for ${flag}.` };
+      }
+      return { present: true, value: val };
+    }
+  }
+  return { present: false };
+}
+
+async function runPrintSudoers(options: {
+  readonly argv: readonly string[];
+  readonly env: NodeJS.ProcessEnv;
+  readonly registry?: TargetRegistry;
+  readonly transportFactory: TransportFactory;
+  readonly writeStdout: (s: string) => void;
+  readonly writeStderr: (s: string) => void;
+  readonly envSecrets: readonly string[];
+}): Promise<number> {
+  const jsonOutput = options.argv.includes('--json');
+  const probeRequested = options.argv.includes('--probe');
+  const includeMutations = options.argv.includes('--include-mutations');
+  const targetFlag = parseCliFlagValue(options.argv, '--target');
+  const userFlag = parseCliFlagValue(options.argv, '--user');
+
+  const emitFailure = (message: string): number => {
+    if (jsonOutput) {
+      options.writeStdout(`${JSON.stringify({ ok: false, error: message }, null, 2)}\n`);
+    } else {
+      options.writeStderr(`${message}\n`);
+    }
+    return 1;
+  };
+
+  if (targetFlag.error) return emitFailure(targetFlag.error);
+  if (userFlag.error) return emitFailure(userFlag.error);
+
+  let registry: TargetRegistry | undefined = options.registry;
+  if (!registry) {
+    try {
+      registry = TargetRegistry.fromEnv(options.env);
+    } catch (error) {
+      return emitFailure(redactError(error, options.envSecrets));
+    }
+  }
+
+  let selectedTarget;
+  try {
+    if (targetFlag.value) {
+      selectedTarget = registry.get(targetFlag.value);
+    } else {
+      selectedTarget = registry.find();
+    }
+  } catch (error) {
+    return emitFailure(redactError(error, options.envSecrets));
+  }
+
+  let profile: PlatformProfile = createDefaultPlatformProfile();
+  if (probeRequested) {
+    if (!selectedTarget) {
+      return emitFailure('Cannot run --print-sudoers --probe without a configured target.');
+    }
+    if (selectedTarget.transport !== 'ssh') {
+      return emitFailure(
+        `Target "${selectedTarget.id}" uses API transport; --print-sudoers --probe requires an SSH target.`,
+      );
+    }
+
+    const secrets = [...options.envSecrets, ...collectTargetSecrets(selectedTarget)];
+    const transport = options.transportFactory(selectedTarget);
+    try {
+      if (!transport.getPlatformProfile) {
+        return emitFailure(`SSH transport for "${selectedTarget.id}" does not support platform probing.`);
+      }
+      profile = await transport.getPlatformProfile(selectedTarget.policy.timeoutMs);
+    } catch (error) {
+      return emitFailure(redactError(error, secrets));
+    } finally {
+      if (transport.close) {
+        await transport.close().catch(() => undefined);
+      }
+    }
+  }
+
+  const effectiveUser =
+    userFlag.value ??
+    (selectedTarget?.transport === 'ssh' && selectedTarget.user !== 'root'
+      ? selectedTarget.user
+      : 'hestia-mcp');
+  const binDir = selectedTarget?.transport === 'ssh' ? selectedTarget.binDir : undefined;
+
+  let sudoersText: string;
+  try {
+    sudoersText = generateLiteralSudoers({
+      user: effectiveUser,
+      profile,
+      includeSystemMutations: includeMutations,
+      ...(binDir ? { binDir } : {}),
+    });
+  } catch (error) {
+    return emitFailure(redactError(error, options.envSecrets));
+  }
+
+  const compat = getPlatformCompatibility(profile);
+  const notes = [...compat.warnings, ...compat.notes];
+
+  if (jsonOutput) {
+    const report: DoctorSudoersReport = {
+      ok: true,
+      user: effectiveUser,
+      ...(selectedTarget ? { targetId: selectedTarget.id } : {}),
+      probed: probeRequested,
+      platform: profile,
+      compatibility: compat.compatibility,
+      notes,
+      sudoersText,
+    };
+    options.writeStdout(`${JSON.stringify(report, null, 2)}\n`);
+  } else {
+    options.writeStdout(sudoersText);
+  }
+
+  return 0;
+}
+
 /**
  * Runs pre-flight diagnostics for hestiacp-mcp configuration, catalog, knowledge,
- * audit log path safety, and optional read-only target version probing.
+ * audit log path safety, and optional read-only target version/platform probing.
  */
 export async function runDoctorCli(options: RunDoctorCliOptions): Promise<number> {
   const writeStdout = options.stdout ?? ((s: string) => process.stdout.write(s));
+  const writeStderr = options.stderr ?? ((s: string) => process.stderr.write(s));
   const jsonOutput = options.argv.includes('--json');
   const probeRequested = options.argv.includes('--probe');
   const securityRequested = options.argv.includes('--security');
+  const printSudoersRequested = options.argv.includes('--print-sudoers');
   const platform = options.platform ?? process.platform;
   const transportFactory = options.transportFactory ?? createTransport;
   const envSecrets = collectEnvSecrets(options.env);
+
+  if (printSudoersRequested) {
+    return runPrintSudoers({
+      argv: options.argv,
+      env: options.env,
+      registry: options.registry,
+      transportFactory,
+      writeStdout,
+      writeStderr,
+      envSecrets,
+    });
+  }
 
   const checks: DoctorCheckResult[] = [];
 
@@ -837,8 +1022,12 @@ export async function runDoctorCli(options: RunDoctorCliOptions): Promise<number
       if (probeRequested) {
         const transport = transportFactory(target);
         let detectedVersion: string | null = null;
+        let platformProfile: PlatformProfile | undefined;
         let probeError: string | undefined;
         try {
+          if (transport.getPlatformProfile) {
+            platformProfile = await transport.getPlatformProfile(target.policy.timeoutMs);
+          }
           const rawVersion = transport.detectVersion
             ? await transport.detectVersion(target.policy.timeoutMs)
             : null;
@@ -854,11 +1043,17 @@ export async function runDoctorCli(options: RunDoctorCliOptions): Promise<number
           }
         }
 
-        const reachable = !probeError && detectedVersion !== null;
+        const reachable =
+          !probeError && (platformProfile !== undefined || detectedVersion !== null);
+        const compat = platformProfile ? getPlatformCompatibility(platformProfile) : undefined;
+        const notes = compat ? [...compat.warnings, ...compat.notes] : [];
         probe = {
           reachable,
           detectedVersion,
-          versionMatch: reachable && detectedVersion === target.expectedVersion,
+          versionMatch: detectedVersion !== null && detectedVersion === target.expectedVersion,
+          ...(platformProfile ? { platform: platformProfile } : {}),
+          ...(compat ? { compatibility: compat.compatibility } : {}),
+          ...(notes.length > 0 ? { notes } : {}),
           ...(probeError ? { error: probeError } : {}),
         };
       }

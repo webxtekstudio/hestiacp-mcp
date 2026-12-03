@@ -1,6 +1,40 @@
 import type { HestiaExitCodeInfo } from '../catalog/exit-codes.js';
 import type { CommandSpec } from '../catalog/types.js';
+import type { PlatformProfile } from '../platform/profile.js';
 import type { DiagnosticLogId, StaticHealthCheckId } from '../security/types.js';
+
+export const LINE_BUCKETS = [50, 100, 200, 500] as const;
+export type LineBucket = (typeof LINE_BUCKETS)[number];
+
+/**
+ * Rounds a requested line count up to the nearest literal sudoers-safe bucket (50, 100, 200, or 500).
+ */
+export function roundToLineBucket(lines: number): LineBucket {
+  if (!Number.isFinite(lines) || lines <= 50) {
+    return 50;
+  }
+  const truncated = Math.trunc(lines);
+  if (truncated <= 50) return 50;
+  if (truncated <= 100) return 100;
+  if (truncated <= 200) return 200;
+  return 500;
+}
+
+export type RegisteredProbeParamValue =
+  | string
+  | number
+  | boolean
+  | readonly string[];
+
+export type RegisteredProbeParams = Readonly<Record<string, RegisteredProbeParamValue>>;
+
+export interface RegisteredProbeRequest {
+  readonly targetId: string;
+  readonly probeId: string;
+  readonly params?: RegisteredProbeParams;
+  readonly timeoutMs: number;
+  readonly maxOutputBytes: number;
+}
 
 export type TransportKind = 'api' | 'ssh';
 
@@ -200,7 +234,7 @@ export type HostDuRoot = (typeof HOST_DU_ROOTS)[number];
 export const HOST_TLS_PORTS = ['8083', '465', '587', '993'] as const;
 export type HostTlsPort = (typeof HOST_TLS_PORTS)[number];
 
-export type HostSystemdInspectView = 'summary' | 'unit_status' | 'timers' | 'failed';
+export type HostSystemdInspectView = 'summary' | 'unit_status' | 'timers' | 'failed' | 'security';
 export type HostJournalSince = '15m' | '1h' | '6h' | '24h' | '7d';
 export type HostJournalPriority =
   | 'emerg'
@@ -320,15 +354,19 @@ export type HostMutationRequest =
       readonly timeoutMs: number;
       readonly maxOutputBytes: number;
     }
-  | {
-      readonly kind: 'maintenance_cleanup';
-      readonly targetId: string;
-      readonly action: 'journal_vacuum_time' | 'journal_vacuum_size' | 'apt_clean';
-      readonly vacuumTime?: HostVacuumTime;
-      readonly vacuumSize?: HostVacuumSize;
-      readonly timeoutMs: number;
-      readonly maxOutputBytes: number;
-    };
+    | {
+        readonly kind: 'maintenance_cleanup';
+        readonly targetId: string;
+        readonly action:
+          | 'journal_vacuum_time'
+          | 'journal_vacuum_size'
+          | 'apt_clean'
+          | 'refresh_package_lists';
+        readonly vacuumTime?: HostVacuumTime;
+        readonly vacuumSize?: HostVacuumSize;
+        readonly timeoutMs: number;
+        readonly maxOutputBytes: number;
+      };
 
 export interface ExecutionResult {
   readonly ok: boolean;
@@ -376,5 +414,8 @@ export interface HestiaTransport {
   probeFleetHostSummary?(request: FleetHostSummaryRequest): Promise<ExecutionResult>;
   executeHostRead?(request: HostReadRequest): Promise<ExecutionResult>;
   executeHostMutation?(request: HostMutationRequest): Promise<ExecutionResult>;
+  getPlatformProfile?(timeoutMs?: number): Promise<PlatformProfile>;
+  getCachedPlatformProfile?(): PlatformProfile | undefined;
+  executeRegisteredProbe?(request: RegisteredProbeRequest): Promise<ExecutionResult>;
   close?(): Promise<void>;
 }

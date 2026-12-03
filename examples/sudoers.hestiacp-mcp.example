@@ -1,18 +1,22 @@
-# Least-privilege sudoers drop-in for hestiacp-mcp (SSH sudo mode)
+# Least-privilege literal sudoers drop-in for hestiacp-mcp (SSH sudo mode)
 #
-# Requirements:
-#   - sudo >= 1.9.10 (standard on Debian 12+ and Ubuntu 24.04+) for anchored ^...$ PCRE argument rules.
-#   - Install as /etc/sudoers.d/hestiacp-mcp with mode 0440 and ALWAYS validate before saving:
+# Target profile: Debian GNU/Linux 12 (bookworm) (supported)
+# Detected sudo: sudo 1.9.13p3 (supportsRegex=true)
+# Detected coreutils: gnu
+#
+# Compatibility & installation:
+#   - 100% literal rules: ZERO ^...$ PCRE regexes, ZERO mid-argument * globs.
+#   - Compatible with classic sudo (1.9.9+, 1.9.10+) AND sudo-rs (Ubuntu 26.04+).
+#   - Note: Defaults !requiretty is intentionally omitted (off by default on Debian/Ubuntu, unsupported in sudo-rs).
+#   - Install as /etc/sudoers.d/hestiacp-mcp with mode 0440 and ALWAYS validate first:
 #       visudo -cf /etc/sudoers.d/hestiacp-mcp
-#   - For read-only journald inspection without sudo on journalctl, add the service account to
-#     the systemd-journal group:
+#   - Recommended for unprivileged journald reads (avoids sudo overhead on journalctl):
 #       usermod -aG systemd-journal hestia-mcp
 #
 # Security policy:
-#   - ZERO wildcard globs on sysctl, tail, systemctl, cscli, or journalctl.
+#   - Trailing standalone * is used ONLY on allowlisted HestiaCP v-* CLI scripts.
+#   - ZERO wildcard globs on Linux utilities (tail, journalctl, systemctl, sysctl, cscli, apt-get).
 #   - NEVER grant NOPASSWD ALL, /bin/sh, /usr/bin/mariadb, or systemctl access for ssh/sshd.
-
-Defaults:hestia-mcp !requiretty
 
 # Core HestiaCP read-only CLI commands
 hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-sys-info *
@@ -44,7 +48,23 @@ hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-user-backups *
 hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-user-backups-restic *
 hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-user-backup-exclusions *
 
-# Read-only Exim queue inspection (used by hestia_exim_queue_status and hestia_mail_deliverability_audit)
+# Optional: uncomment only if companion hestiacp-useful-tools scripts are installed
+# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-add-exim-limit *
+# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-verify-backups *
+# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-security-audit *
+# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-system-report *
+# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-mail-forward-policy *
+# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-optimize-fail2ban *
+# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-optimize-logrotate *
+# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-patch-nginx-txt-nocache *
+# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-github-mirror *
+# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-prune-backups *
+# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-restic-manager *
+# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-harden-server *
+# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-fix-web-permissions *
+# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-clean-garbage *
+
+# Read-only Exim queue inspection
 hestia-mcp ALL=(root) NOPASSWD: /usr/sbin/exim -bpc
 hestia-mcp ALL=(root) NOPASSWD: /usr/sbin/exim -bp
 hestia-mcp ALL=(root) NOPASSWD: /usr/sbin/exim -bpr
@@ -52,7 +72,7 @@ hestia-mcp ALL=(root) NOPASSWD: /usr/sbin/exim4 -bpc
 hestia-mcp ALL=(root) NOPASSWD: /usr/sbin/exim4 -bp
 hestia-mcp ALL=(root) NOPASSWD: /usr/sbin/exim4 -bpr
 
-# Read-only socket, MariaDB health, and bounded journald inspection (used by forensics, serverops, and host tools)
+# Read-only socket and MariaDB/MySQL status
 hestia-mcp ALL=(root) NOPASSWD: /usr/bin/ss -tuln
 hestia-mcp ALL=(root) NOPASSWD: /usr/bin/ss -tulnp
 hestia-mcp ALL=(root) NOPASSWD: /usr/bin/mariadb-admin ping
@@ -61,10 +81,8 @@ hestia-mcp ALL=(root) NOPASSWD: /usr/bin/mariadb-admin extended-status
 hestia-mcp ALL=(root) NOPASSWD: /usr/bin/mysqladmin ping
 hestia-mcp ALL=(root) NOPASSWD: /usr/bin/mysqladmin status
 hestia-mcp ALL=(root) NOPASSWD: /usr/bin/mysqladmin extended-status
-hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl -u mariadb -u mysql --since 24\ hours\ ago --no-pager
-hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl -k --since 24\ hours\ ago --no-pager
 
-# Read-only host hardening & scorecard/snapshot probes (exact per-key sysctl reads; zero wildcards)
+# Read-only host hardening & scorecard/snapshot probes (exact literals; zero wildcards)
 hestia-mcp ALL=(root) NOPASSWD: /usr/sbin/sshd -T
 hestia-mcp ALL=(root) NOPASSWD: /usr/sbin/sysctl -n net.ipv4.tcp_congestion_control
 hestia-mcp ALL=(root) NOPASSWD: /usr/sbin/sysctl -n net.ipv4.tcp_syncookies
@@ -79,7 +97,7 @@ hestia-mcp ALL=(root) NOPASSWD: /usr/sbin/ip6tables -S INPUT
 hestia-mcp ALL=(root) NOPASSWD: /usr/sbin/nft list tables ip6
 hestia-mcp ALL=(root) NOPASSWD: /usr/bin/stat -c %s /var/log/exim4/paniclog
 
-# Read-only service configuration syntax checks (used by hestia_upgrade_verify_post and host pre-flight checks)
+# Read-only service configuration syntax checks
 hestia-mcp ALL=(root) NOPASSWD: /usr/sbin/nginx -t
 hestia-mcp ALL=(root) NOPASSWD: /usr/sbin/apache2ctl -t
 hestia-mcp ALL=(root) NOPASSWD: /usr/sbin/named-checkconf
@@ -89,63 +107,422 @@ hestia-mcp ALL=(root) NOPASSWD: /usr/sbin/exim -bV
 hestia-mcp ALL=(root) NOPASSWD: /usr/bin/fail2ban-client ping
 hestia-mcp ALL=(root) NOPASSWD: /usr/bin/crowdsec -t
 hestia-mcp ALL=(root) NOPASSWD: /usr/sbin/sshd -t
-hestia-mcp ALL=(root) NOPASSWD: /usr/sbin/php-fpm7.4 -t
-hestia-mcp ALL=(root) NOPASSWD: /usr/sbin/php-fpm8.0 -t
-hestia-mcp ALL=(root) NOPASSWD: /usr/sbin/php-fpm8.1 -t
 hestia-mcp ALL=(root) NOPASSWD: /usr/sbin/php-fpm8.2 -t
 hestia-mcp ALL=(root) NOPASSWD: /usr/sbin/php-fpm8.3 -t
 hestia-mcp ALL=(root) NOPASSWD: /usr/sbin/php-fpm8.4 -t
-hestia-mcp ALL=(root) NOPASSWD: /usr/sbin/php-fpm8.5 -t
-hestia-mcp ALL=(root) NOPASSWD: /usr/sbin/php-fpm8.6 -t
 
-# Read-only CrowdSec & Fail2Ban status inspection (anchored PCRE for jail name, sudo >= 1.9.10)
+# Read-only CrowdSec & Fail2Ban status inspection (100% literal; zero PCRE regexes)
 hestia-mcp ALL=(root) NOPASSWD: /usr/bin/cscli decisions list -o json
 hestia-mcp ALL=(root) NOPASSWD: /usr/bin/cscli bouncers list -o json
 hestia-mcp ALL=(root) NOPASSWD: /usr/bin/cscli alerts list -l 20 -o json
 hestia-mcp ALL=(root) NOPASSWD: /usr/bin/fail2ban-client status
-hestia-mcp ALL=(root) NOPASSWD: /usr/bin/fail2ban-client ^status [a-z0-9][a-z0-9_-]{0,63}$
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/fail2ban-client status sshd
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/fail2ban-client status recidive
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/fail2ban-client status exim-iptables
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/fail2ban-client status dovecot-iptables
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/fail2ban-client status vsftpd-iptables
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/fail2ban-client status hestia-iptables
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/fail2ban-client status mysqld-auth
 
-# Note on privileged forensics and ServerOps probes:
-# - hestia_security_posture, hestia_web_attack_digest, hestia_search_logs,
-#   hestia_cross_log_correlate, hestia_wordpress_audit, hestia_threat_hunt_snapshot,
-#   hestia_mail_deliverability_audit, and hestia_mariadb_health inspect root-owned
-#   configs, socket/process metadata, MariaDB status, or /var/log and web metadata.
-# - In HESTIACP_SSH_EXEC_MODE=direct (root), those probes work out of the box.
-# - In least-privilege sudo mode, grant only explicit read-only paths (never unrestricted
-#   shells, editors, or database clients).
+# Read-only bucketed log tailing (50/100/200/500 lines; zero regexes or wildcards)
+# Note: per-domain logs (/var/log/nginx/domains/*) have dynamic filenames and require direct mode or explicit per-domain rules.
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n 50 -- /var/log/nginx/error.log
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n 100 -- /var/log/nginx/error.log
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n 200 -- /var/log/nginx/error.log
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n 500 -- /var/log/nginx/error.log
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n 50 -- /var/log/apache2/error.log
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n 100 -- /var/log/apache2/error.log
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n 200 -- /var/log/apache2/error.log
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n 500 -- /var/log/apache2/error.log
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n 50 -- /var/log/exim4/mainlog
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n 100 -- /var/log/exim4/mainlog
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n 200 -- /var/log/exim4/mainlog
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n 500 -- /var/log/exim4/mainlog
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n 50 -- /var/log/exim4/rejectlog
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n 100 -- /var/log/exim4/rejectlog
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n 200 -- /var/log/exim4/rejectlog
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n 500 -- /var/log/exim4/rejectlog
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n 50 -- /var/log/dovecot.log
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n 100 -- /var/log/dovecot.log
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n 200 -- /var/log/dovecot.log
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n 500 -- /var/log/dovecot.log
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n 50 -- /var/log/fail2ban.log
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n 100 -- /var/log/fail2ban.log
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n 200 -- /var/log/fail2ban.log
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n 500 -- /var/log/fail2ban.log
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n 50 -- /var/log/mysql/error.log
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n 100 -- /var/log/mysql/error.log
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n 200 -- /var/log/mysql/error.log
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n 500 -- /var/log/mysql/error.log
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n 50 -- /usr/local/hestia/log/system.log
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n 100 -- /usr/local/hestia/log/system.log
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n 200 -- /usr/local/hestia/log/system.log
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n 500 -- /usr/local/hestia/log/system.log
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n 50 -- /usr/local/hestia/log/error.log
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n 100 -- /usr/local/hestia/log/error.log
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n 200 -- /usr/local/hestia/log/error.log
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n 500 -- /usr/local/hestia/log/error.log
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n 50 -- /usr/local/hestia/log/backup.log
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n 100 -- /usr/local/hestia/log/backup.log
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n 200 -- /usr/local/hestia/log/backup.log
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n 500 -- /usr/local/hestia/log/backup.log
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n 50 -- /var/log/hestia/restic-daily.log
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n 100 -- /var/log/hestia/restic-daily.log
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n 200 -- /var/log/hestia/restic-daily.log
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n 500 -- /var/log/hestia/restic-daily.log
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n 50 -- /var/log/hestia/server-hardening.log
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n 100 -- /var/log/hestia/server-hardening.log
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n 200 -- /var/log/hestia/server-hardening.log
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n 500 -- /var/log/hestia/server-hardening.log
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n 50 -- /var/log/hestia/clean-garbage.log
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n 100 -- /var/log/hestia/clean-garbage.log
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n 200 -- /var/log/hestia/clean-garbage.log
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n 500 -- /var/log/hestia/clean-garbage.log
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n 50 -- /var/log/hestia/github-mirror.log
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n 100 -- /var/log/hestia/github-mirror.log
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n 200 -- /var/log/hestia/github-mirror.log
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n 500 -- /var/log/hestia/github-mirror.log
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n 50 -- /var/log/php8.2-fpm.log
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n 100 -- /var/log/php8.2-fpm.log
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n 200 -- /var/log/php8.2-fpm.log
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n 500 -- /var/log/php8.2-fpm.log
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n 50 -- /var/log/php8.3-fpm.log
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n 100 -- /var/log/php8.3-fpm.log
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n 200 -- /var/log/php8.3-fpm.log
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n 500 -- /var/log/php8.3-fpm.log
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n 50 -- /var/log/php8.4-fpm.log
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n 100 -- /var/log/php8.4-fpm.log
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n 200 -- /var/log/php8.4-fpm.log
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n 500 -- /var/log/php8.4-fpm.log
 
-# Optional (sudo >= 1.9.10): uncomment only if using hestia_tail_log in SSH sudo mode.
-# Anchored ^...$ regexes strictly constrain line count and exact log path so extra files cannot be appended.
-# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail ^-n [0-9]{1,4} -- /var/log/nginx/error\.log$
-# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail ^-n [0-9]{1,4} -- /var/log/apache2/error\.log$
-# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail ^-n [0-9]{1,4} -- /var/log/exim4/mainlog$
-# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail ^-n [0-9]{1,4} -- /var/log/exim4/rejectlog$
-# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail ^-n [0-9]{1,4} -- /var/log/dovecot\.log$
-# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail ^-n [0-9]{1,4} -- /var/log/fail2ban\.log$
-# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail ^-n [0-9]{1,4} -- /var/log/mysql/error\.log$
-# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail ^-n [0-9]{1,4} -- /usr/local/hestia/log/(system|error|backup)\.log$
-# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail ^-n [0-9]{1,4} -- /var/log/hestia/(restic-daily|server-hardening|clean-garbage|github-mirror)\.log$
-# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail ^-n [0-9]{1,4} -- /var/log/php(7\.4|8\.[0-6])-fpm\.log$
-# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail ^-n [0-9]{1,4} -- /var/log/(nginx|apache2)/domains/([a-zA-Z0-9-]+\.)+[a-zA-Z]{2,63}(\.error)?\.log$
-
-# Optional: uncomment only if companion hestiacp-useful-tools scripts are installed
-# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-verify-backups *
-# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-security-audit *
-# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-system-report *
-# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-mail-forward-policy *
-# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-optimize-fail2ban *
-# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-restic-manager *
-# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-harden-server *
-# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-fix-web-permissions *
-# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-clean-garbage *
+# Read-only bounded journald inspection (100% literal; add user to systemd-journal group to avoid sudo)
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl -u mariadb -u mysql --since 24\ hours\ ago --no-pager
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl -k --since 24\ hours\ ago --no-pager
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 15\ minutes\ ago -k
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 15\ minutes\ ago -k
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 15\ minutes\ ago -k
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 1\ hour\ ago -k
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 1\ hour\ ago -k
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 1\ hour\ ago -k
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 6\ hours\ ago -k
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 6\ hours\ ago -k
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 6\ hours\ ago -k
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 24\ hours\ ago -k
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 24\ hours\ ago -k
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 24\ hours\ ago -k
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 7\ days\ ago -k
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 7\ days\ ago -k
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 7\ days\ ago -k
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 15\ minutes\ ago -p err
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 15\ minutes\ ago -p err
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 15\ minutes\ ago -p err
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 1\ hour\ ago -p err
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 1\ hour\ ago -p err
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 1\ hour\ ago -p err
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 6\ hours\ ago -p err
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 6\ hours\ ago -p err
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 6\ hours\ ago -p err
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 24\ hours\ ago -p err
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 24\ hours\ ago -p err
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 24\ hours\ ago -p err
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 7\ days\ ago -p err
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 7\ days\ ago -p err
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 7\ days\ ago -p err
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 15\ minutes\ ago -u nginx
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 15\ minutes\ ago -u nginx
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 15\ minutes\ ago -u nginx
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 1\ hour\ ago -u nginx
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 1\ hour\ ago -u nginx
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 1\ hour\ ago -u nginx
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 6\ hours\ ago -u nginx
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 6\ hours\ ago -u nginx
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 6\ hours\ ago -u nginx
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 24\ hours\ ago -u nginx
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 24\ hours\ ago -u nginx
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 24\ hours\ ago -u nginx
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 7\ days\ ago -u nginx
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 7\ days\ ago -u nginx
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 7\ days\ ago -u nginx
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 15\ minutes\ ago -u apache2
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 15\ minutes\ ago -u apache2
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 15\ minutes\ ago -u apache2
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 1\ hour\ ago -u apache2
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 1\ hour\ ago -u apache2
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 1\ hour\ ago -u apache2
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 6\ hours\ ago -u apache2
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 6\ hours\ ago -u apache2
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 6\ hours\ ago -u apache2
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 24\ hours\ ago -u apache2
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 24\ hours\ ago -u apache2
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 24\ hours\ ago -u apache2
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 7\ days\ ago -u apache2
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 7\ days\ ago -u apache2
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 7\ days\ ago -u apache2
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 15\ minutes\ ago -u mariadb
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 15\ minutes\ ago -u mariadb
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 15\ minutes\ ago -u mariadb
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 1\ hour\ ago -u mariadb
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 1\ hour\ ago -u mariadb
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 1\ hour\ ago -u mariadb
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 6\ hours\ ago -u mariadb
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 6\ hours\ ago -u mariadb
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 6\ hours\ ago -u mariadb
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 24\ hours\ ago -u mariadb
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 24\ hours\ ago -u mariadb
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 24\ hours\ ago -u mariadb
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 7\ days\ ago -u mariadb
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 7\ days\ ago -u mariadb
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 7\ days\ ago -u mariadb
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 15\ minutes\ ago -u exim4
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 15\ minutes\ ago -u exim4
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 15\ minutes\ ago -u exim4
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 1\ hour\ ago -u exim4
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 1\ hour\ ago -u exim4
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 1\ hour\ ago -u exim4
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 6\ hours\ ago -u exim4
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 6\ hours\ ago -u exim4
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 6\ hours\ ago -u exim4
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 24\ hours\ ago -u exim4
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 24\ hours\ ago -u exim4
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 24\ hours\ ago -u exim4
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 7\ days\ ago -u exim4
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 7\ days\ ago -u exim4
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 7\ days\ ago -u exim4
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 15\ minutes\ ago -u dovecot
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 15\ minutes\ ago -u dovecot
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 15\ minutes\ ago -u dovecot
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 1\ hour\ ago -u dovecot
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 1\ hour\ ago -u dovecot
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 1\ hour\ ago -u dovecot
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 6\ hours\ ago -u dovecot
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 6\ hours\ ago -u dovecot
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 6\ hours\ ago -u dovecot
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 24\ hours\ ago -u dovecot
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 24\ hours\ ago -u dovecot
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 24\ hours\ ago -u dovecot
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 7\ days\ ago -u dovecot
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 7\ days\ ago -u dovecot
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 7\ days\ ago -u dovecot
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 15\ minutes\ ago -u clamav-daemon
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 15\ minutes\ ago -u clamav-daemon
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 15\ minutes\ ago -u clamav-daemon
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 1\ hour\ ago -u clamav-daemon
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 1\ hour\ ago -u clamav-daemon
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 1\ hour\ ago -u clamav-daemon
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 6\ hours\ ago -u clamav-daemon
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 6\ hours\ ago -u clamav-daemon
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 6\ hours\ ago -u clamav-daemon
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 24\ hours\ ago -u clamav-daemon
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 24\ hours\ ago -u clamav-daemon
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 24\ hours\ ago -u clamav-daemon
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 7\ days\ ago -u clamav-daemon
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 7\ days\ ago -u clamav-daemon
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 7\ days\ ago -u clamav-daemon
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 15\ minutes\ ago -u clamav-freshclam
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 15\ minutes\ ago -u clamav-freshclam
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 15\ minutes\ ago -u clamav-freshclam
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 1\ hour\ ago -u clamav-freshclam
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 1\ hour\ ago -u clamav-freshclam
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 1\ hour\ ago -u clamav-freshclam
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 6\ hours\ ago -u clamav-freshclam
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 6\ hours\ ago -u clamav-freshclam
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 6\ hours\ ago -u clamav-freshclam
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 24\ hours\ ago -u clamav-freshclam
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 24\ hours\ ago -u clamav-freshclam
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 24\ hours\ ago -u clamav-freshclam
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 7\ days\ ago -u clamav-freshclam
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 7\ days\ ago -u clamav-freshclam
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 7\ days\ ago -u clamav-freshclam
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 15\ minutes\ ago -u spamassassin
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 15\ minutes\ ago -u spamassassin
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 15\ minutes\ ago -u spamassassin
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 1\ hour\ ago -u spamassassin
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 1\ hour\ ago -u spamassassin
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 1\ hour\ ago -u spamassassin
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 6\ hours\ ago -u spamassassin
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 6\ hours\ ago -u spamassassin
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 6\ hours\ ago -u spamassassin
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 24\ hours\ ago -u spamassassin
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 24\ hours\ ago -u spamassassin
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 24\ hours\ ago -u spamassassin
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 7\ days\ ago -u spamassassin
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 7\ days\ ago -u spamassassin
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 7\ days\ ago -u spamassassin
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 15\ minutes\ ago -u vsftpd
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 15\ minutes\ ago -u vsftpd
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 15\ minutes\ ago -u vsftpd
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 1\ hour\ ago -u vsftpd
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 1\ hour\ ago -u vsftpd
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 1\ hour\ ago -u vsftpd
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 6\ hours\ ago -u vsftpd
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 6\ hours\ ago -u vsftpd
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 6\ hours\ ago -u vsftpd
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 24\ hours\ ago -u vsftpd
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 24\ hours\ ago -u vsftpd
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 24\ hours\ ago -u vsftpd
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 7\ days\ ago -u vsftpd
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 7\ days\ ago -u vsftpd
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 7\ days\ ago -u vsftpd
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 15\ minutes\ ago -u hestia
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 15\ minutes\ ago -u hestia
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 15\ minutes\ ago -u hestia
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 1\ hour\ ago -u hestia
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 1\ hour\ ago -u hestia
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 1\ hour\ ago -u hestia
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 6\ hours\ ago -u hestia
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 6\ hours\ ago -u hestia
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 6\ hours\ ago -u hestia
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 24\ hours\ ago -u hestia
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 24\ hours\ ago -u hestia
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 24\ hours\ ago -u hestia
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 7\ days\ ago -u hestia
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 7\ days\ ago -u hestia
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 7\ days\ ago -u hestia
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 15\ minutes\ ago -u named
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 15\ minutes\ ago -u named
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 15\ minutes\ ago -u named
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 1\ hour\ ago -u named
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 1\ hour\ ago -u named
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 1\ hour\ ago -u named
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 6\ hours\ ago -u named
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 6\ hours\ ago -u named
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 6\ hours\ ago -u named
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 24\ hours\ ago -u named
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 24\ hours\ ago -u named
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 24\ hours\ ago -u named
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 7\ days\ ago -u named
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 7\ days\ ago -u named
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 7\ days\ ago -u named
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 15\ minutes\ ago -u bind9
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 15\ minutes\ ago -u bind9
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 15\ minutes\ ago -u bind9
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 1\ hour\ ago -u bind9
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 1\ hour\ ago -u bind9
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 1\ hour\ ago -u bind9
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 6\ hours\ ago -u bind9
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 6\ hours\ ago -u bind9
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 6\ hours\ ago -u bind9
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 24\ hours\ ago -u bind9
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 24\ hours\ ago -u bind9
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 24\ hours\ ago -u bind9
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 7\ days\ ago -u bind9
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 7\ days\ ago -u bind9
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 7\ days\ ago -u bind9
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 15\ minutes\ ago -u fail2ban
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 15\ minutes\ ago -u fail2ban
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 15\ minutes\ ago -u fail2ban
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 1\ hour\ ago -u fail2ban
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 1\ hour\ ago -u fail2ban
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 1\ hour\ ago -u fail2ban
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 6\ hours\ ago -u fail2ban
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 6\ hours\ ago -u fail2ban
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 6\ hours\ ago -u fail2ban
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 24\ hours\ ago -u fail2ban
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 24\ hours\ ago -u fail2ban
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 24\ hours\ ago -u fail2ban
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 7\ days\ ago -u fail2ban
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 7\ days\ ago -u fail2ban
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 7\ days\ ago -u fail2ban
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 15\ minutes\ ago -u crowdsec
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 15\ minutes\ ago -u crowdsec
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 15\ minutes\ ago -u crowdsec
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 1\ hour\ ago -u crowdsec
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 1\ hour\ ago -u crowdsec
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 1\ hour\ ago -u crowdsec
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 6\ hours\ ago -u crowdsec
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 6\ hours\ ago -u crowdsec
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 6\ hours\ ago -u crowdsec
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 24\ hours\ ago -u crowdsec
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 24\ hours\ ago -u crowdsec
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 24\ hours\ ago -u crowdsec
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 7\ days\ ago -u crowdsec
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 7\ days\ ago -u crowdsec
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 7\ days\ ago -u crowdsec
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 15\ minutes\ ago -u crowdsec-firewall-bouncer
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 15\ minutes\ ago -u crowdsec-firewall-bouncer
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 15\ minutes\ ago -u crowdsec-firewall-bouncer
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 1\ hour\ ago -u crowdsec-firewall-bouncer
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 1\ hour\ ago -u crowdsec-firewall-bouncer
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 1\ hour\ ago -u crowdsec-firewall-bouncer
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 6\ hours\ ago -u crowdsec-firewall-bouncer
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 6\ hours\ ago -u crowdsec-firewall-bouncer
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 6\ hours\ ago -u crowdsec-firewall-bouncer
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 24\ hours\ ago -u crowdsec-firewall-bouncer
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 24\ hours\ ago -u crowdsec-firewall-bouncer
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 24\ hours\ ago -u crowdsec-firewall-bouncer
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 7\ days\ ago -u crowdsec-firewall-bouncer
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 7\ days\ ago -u crowdsec-firewall-bouncer
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 7\ days\ ago -u crowdsec-firewall-bouncer
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 15\ minutes\ ago -u cron
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 15\ minutes\ ago -u cron
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 15\ minutes\ ago -u cron
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 1\ hour\ ago -u cron
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 1\ hour\ ago -u cron
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 1\ hour\ ago -u cron
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 6\ hours\ ago -u cron
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 6\ hours\ ago -u cron
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 6\ hours\ ago -u cron
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 24\ hours\ ago -u cron
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 24\ hours\ ago -u cron
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 24\ hours\ ago -u cron
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 7\ days\ ago -u cron
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 7\ days\ ago -u cron
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 7\ days\ ago -u cron
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 15\ minutes\ ago -u php8.2-fpm
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 15\ minutes\ ago -u php8.2-fpm
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 15\ minutes\ ago -u php8.2-fpm
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 1\ hour\ ago -u php8.2-fpm
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 1\ hour\ ago -u php8.2-fpm
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 1\ hour\ ago -u php8.2-fpm
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 6\ hours\ ago -u php8.2-fpm
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 6\ hours\ ago -u php8.2-fpm
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 6\ hours\ ago -u php8.2-fpm
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 24\ hours\ ago -u php8.2-fpm
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 24\ hours\ ago -u php8.2-fpm
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 24\ hours\ ago -u php8.2-fpm
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 7\ days\ ago -u php8.2-fpm
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 7\ days\ ago -u php8.2-fpm
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 7\ days\ ago -u php8.2-fpm
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 15\ minutes\ ago -u php8.3-fpm
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 15\ minutes\ ago -u php8.3-fpm
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 15\ minutes\ ago -u php8.3-fpm
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 1\ hour\ ago -u php8.3-fpm
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 1\ hour\ ago -u php8.3-fpm
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 1\ hour\ ago -u php8.3-fpm
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 6\ hours\ ago -u php8.3-fpm
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 6\ hours\ ago -u php8.3-fpm
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 6\ hours\ ago -u php8.3-fpm
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 24\ hours\ ago -u php8.3-fpm
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 24\ hours\ ago -u php8.3-fpm
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 24\ hours\ ago -u php8.3-fpm
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 7\ days\ ago -u php8.3-fpm
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 7\ days\ ago -u php8.3-fpm
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 7\ days\ ago -u php8.3-fpm
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 15\ minutes\ ago -u php8.4-fpm
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 15\ minutes\ ago -u php8.4-fpm
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 15\ minutes\ ago -u php8.4-fpm
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 1\ hour\ ago -u php8.4-fpm
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 1\ hour\ ago -u php8.4-fpm
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 1\ hour\ ago -u php8.4-fpm
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 6\ hours\ ago -u php8.4-fpm
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 6\ hours\ ago -u php8.4-fpm
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 6\ hours\ ago -u php8.4-fpm
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 24\ hours\ ago -u php8.4-fpm
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 24\ hours\ ago -u php8.4-fpm
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 24\ hours\ ago -u php8.4-fpm
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 50 --since 7\ days\ ago -u php8.4-fpm
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 100 --since 7\ days\ ago -u php8.4-fpm
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-iso -n 200 --since 7\ days\ ago -u php8.4-fpm
 
 # ==============================================================================
 # Optional Opt-In Host Control Plane Mutations (HESTIACP_ALLOW_SYSTEM=true)
-# Uncomment ONLY the exact operations authorized for your host.
+# Uncomment ONLY the exact operations authorized for your host (or pass --include-mutations).
 # Notice:
 #   - ssh, sshd, systemd-journald, and rsyslog are intentionally omitted.
 #   - Critical security/scheduler units (hestia, fail2ban, crowdsec, cron) omit stop.
 #   - Non-reloadable services omit reload.
+#   - Variable-IP fail2ban-client set / cscli decisions and per-ID Exim queue actions are
+#     intentionally omitted to avoid wildcards/PCRE; use direct mode or v-delete-firewall-ban.
 # ==============================================================================
 
 # --- hestia_host_service_control (explicit unit/verb literals) ---
@@ -160,9 +537,6 @@ hestia-mcp ALL=(root) NOPASSWD: /usr/bin/fail2ban-client ^status [a-z0-9][a-z0-9
 # hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl start mariadb
 # hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl stop mariadb
 # hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl restart mariadb
-# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl start mysql
-# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl stop mysql
-# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl restart mysql
 # hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl start exim4
 # hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl stop exim4
 # hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl restart exim4
@@ -180,16 +554,9 @@ hestia-mcp ALL=(root) NOPASSWD: /usr/bin/fail2ban-client ^status [a-z0-9][a-z0-9
 # hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl start spamassassin
 # hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl stop spamassassin
 # hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl restart spamassassin
-# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl start spamd
-# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl stop spamd
-# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl restart spamd
-# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl start fail2ban
-# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl restart fail2ban
-# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl start crowdsec
-# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl restart crowdsec
-# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl reload crowdsec
-# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl start crowdsec-firewall-bouncer
-# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl restart crowdsec-firewall-bouncer
+# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl start vsftpd
+# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl stop vsftpd
+# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl restart vsftpd
 # hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl start hestia
 # hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl restart hestia
 # hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl start named
@@ -200,33 +567,16 @@ hestia-mcp ALL=(root) NOPASSWD: /usr/bin/fail2ban-client ^status [a-z0-9][a-z0-9
 # hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl stop bind9
 # hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl restart bind9
 # hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl reload bind9
-# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl start vsftpd
-# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl stop vsftpd
-# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl restart vsftpd
-# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl start proftpd
-# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl stop proftpd
-# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl restart proftpd
-# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl start redis-server
-# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl stop redis-server
-# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl restart redis-server
-# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl start memcached
-# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl stop memcached
-# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl restart memcached
+# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl start fail2ban
+# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl restart fail2ban
+# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl start crowdsec
+# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl restart crowdsec
+# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl reload crowdsec
+# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl start crowdsec-firewall-bouncer
+# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl restart crowdsec-firewall-bouncer
 # hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl start cron
 # hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl restart cron
 # hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl reload cron
-# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl start php7.4-fpm
-# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl stop php7.4-fpm
-# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl restart php7.4-fpm
-# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl reload php7.4-fpm
-# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl start php8.0-fpm
-# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl stop php8.0-fpm
-# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl restart php8.0-fpm
-# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl reload php8.0-fpm
-# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl start php8.1-fpm
-# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl stop php8.1-fpm
-# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl restart php8.1-fpm
-# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl reload php8.1-fpm
 # hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl start php8.2-fpm
 # hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl stop php8.2-fpm
 # hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl restart php8.2-fpm
@@ -239,27 +589,12 @@ hestia-mcp ALL=(root) NOPASSWD: /usr/bin/fail2ban-client ^status [a-z0-9][a-z0-9
 # hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl stop php8.4-fpm
 # hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl restart php8.4-fpm
 # hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl reload php8.4-fpm
-# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl start php8.5-fpm
-# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl stop php8.5-fpm
-# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl restart php8.5-fpm
-# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl reload php8.5-fpm
-# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl start php8.6-fpm
-# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl stop php8.6-fpm
-# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl restart php8.6-fpm
-# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/systemctl reload php8.6-fpm
 
-# --- hestia_host_ids_ban_control (anchored PCRE, sudo >= 1.9.10) ---
-# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/fail2ban-client ^set [a-z0-9][a-z0-9_-]{0,63} unbanip [0-9a-fA-F.:]{3,45}$
-# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/cscli ^decisions add --ip [0-9a-fA-F.:]{3,45} --duration ([1-9]|[1-9][0-9]|1[0-6][0-8])h --type ban --reason [a-zA-Z0-9 .,:_-]{3,120}$
-# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/cscli ^decisions delete --ip [0-9a-fA-F.:]{3,45}$
-
-# --- hestia_host_exim_queue_control (exact flags + anchored PCRE message IDs) ---
+# --- hestia_host_exim_queue_control (queue flush literal; per-message actions require direct mode) ---
 # hestia-mcp ALL=(root) NOPASSWD: /usr/sbin/exim4 -qff
-# hestia-mcp ALL=(root) NOPASSWD: /usr/sbin/exim4 ^-(Mt|M|Mrm)( [a-zA-Z0-9]{6}-[a-zA-Z0-9]{6,8}-[a-zA-Z0-9]{2,4}){1,20}$
 # hestia-mcp ALL=(root) NOPASSWD: /usr/sbin/exim -qff
-# hestia-mcp ALL=(root) NOPASSWD: /usr/sbin/exim ^-(Mt|M|Mrm)( [a-zA-Z0-9]{6}-[a-zA-Z0-9]{6,8}-[a-zA-Z0-9]{2,4}){1,20}$
 
-# --- hestia_host_maintenance_cleanup (exact literals; zero wildcards) ---
+# --- hestia_host_maintenance_cleanup & APT index refresh (exact literals; zero wildcards) ---
 # hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --vacuum-time=1d
 # hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --vacuum-time=3d
 # hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --vacuum-time=7d
@@ -270,4 +605,5 @@ hestia-mcp ALL=(root) NOPASSWD: /usr/bin/fail2ban-client ^status [a-z0-9][a-z0-9
 # hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --vacuum-size=500M
 # hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --vacuum-size=1G
 # hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --vacuum-size=2G
+# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/apt-get update
 # hestia-mcp ALL=(root) NOPASSWD: /usr/bin/apt-get clean

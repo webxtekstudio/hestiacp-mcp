@@ -1510,7 +1510,7 @@ describe('security hardening regressions', () => {
     expect(typeof mcpCtx.reportProgress).toBe('function');
   });
 
-  it('keeps examples/sudoers.hestiacp-mcp.example free of unsafe globs, privescs, and ssh/sshd service mutations', () => {
+  it('keeps examples/sudoers.hestiacp-mcp.example 100% literal, free of PCRE regexes, unsafe globs, privescs, and ssh/sshd service mutations', () => {
     const sudoersPath = path.resolve(import.meta.dirname, '..', 'examples', 'sudoers.hestiacp-mcp.example');
     const sudoersText = readFileSync(sudoersPath, 'utf8');
 
@@ -1522,13 +1522,43 @@ describe('security hardening regressions', () => {
     expect(sudoersText).not.toContain('journalctl *');
     expect(sudoersText).not.toContain('hestia_ipv6_guard');
     expect(sudoersText).not.toMatch(/systemctl\s+(?:start|stop|restart|reload)\s+sshd?\b/);
+    expect(sudoersText).not.toMatch(/^\s*Defaults\b/m);
+    expect(sudoersText).not.toMatch(/^[^#\n]*requiretty/m);
+
+    const ruleLines = sudoersText
+      .split(/\r?\n/)
+      .map((line) => line.replace(/^#\s*/, '').trim())
+      .filter((line) => line.includes('NOPASSWD:'));
+    expect(ruleLines.length).toBeGreaterThan(0);
+
+    for (const rule of ruleLines) {
+      const cmdSpec = rule.split('NOPASSWD:')[1]?.trim() ?? '';
+      expect(cmdSpec, `Rule must not contain ^ PCRE regex: ${rule}`).not.toContain('^');
+      expect(cmdSpec, `Rule must not contain $ PCRE anchor: ${rule}`).not.toContain('$');
+
+      const tokens = cmdSpec.split(/\s+/);
+      const binPath = tokens[0] ?? '';
+      const isHestiaCli = binPath.startsWith('/usr/local/hestia/bin/v-');
+      for (let i = 0; i < tokens.length; i += 1) {
+        const tok = tokens[i]!;
+        if (!tok.includes('*')) continue;
+        expect(isHestiaCli, `Non-v-* utility must not contain wildcard: ${rule}`).toBe(true);
+        expect(tok, `Only standalone trailing * allowed: ${rule}`).toBe('*');
+        expect(i, `Wildcard must be final argument: ${rule}`).toBe(tokens.length - 1);
+      }
+    }
 
     expect(sudoersText).toContain('/usr/sbin/sysctl -n net.ipv4.tcp_syncookies');
     expect(sudoersText).toContain('/usr/sbin/ip6tables -S INPUT');
     expect(sudoersText).toContain('/usr/sbin/nft list tables ip6');
     expect(sudoersText).toContain('/usr/bin/mariadb-admin status');
     expect(sudoersText).toContain('/usr/bin/mariadb-admin extended-status');
+    expect(sudoersText).toContain('/usr/bin/apt-get update');
     expect(sudoersText).toContain('/usr/bin/apt-get clean');
+    expect(sudoersText).toContain('/usr/bin/tail -n 50 -- /var/log/nginx/error.log');
+    expect(sudoersText).toContain('/usr/bin/tail -n 500 -- /var/log/nginx/error.log');
+    expect(ruleLines.some((r) => r.includes('fail2ban-client set'))).toBe(false);
+    expect(ruleLines.some((r) => r.includes('cscli decisions add'))).toBe(false);
     expect(sudoersText).toContain('visudo -cf');
     expect(sudoersText).not.toContain('\u2014');
   });
@@ -1559,7 +1589,9 @@ describe('security hardening regressions', () => {
       'README.md',
       'SECURITY.md',
       'CHANGELOG.md',
+      'examples/README.md',
       'docs/tools-reference.md',
+      'docs/platform-compatibility.md',
       'docs/security-and-sudoers.md',
       'docs/multi-server-and-overlays.md',
     ]) {

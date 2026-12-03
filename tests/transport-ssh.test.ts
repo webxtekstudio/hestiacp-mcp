@@ -340,7 +340,7 @@ describe('transport/ssh-transport', () => {
     expect(nginxRes.stdout).not.toContain('secret_token_123');
     expect(nginxRes.stdout).toContain(REDACTED_MARKER);
     expect(executedCommands[0]).toBe(
-      "sudo -n /usr/bin/tail -n 200 -- '/var/log/nginx/error.log' | head -c 131072",
+      "sudo -n /usr/bin/tail -n 500 -- '/var/log/nginx/error.log' | head -c 131072",
     );
 
     await directTransport.readDiagnosticLog({
@@ -351,7 +351,7 @@ describe('transport/ssh-transport', () => {
       maxOutputBytes: 2048,
     });
     expect(executedCommands[1]).toBe(
-      "tail -n 1 -- '/usr/local/hestia/log/system.log' | head -c 2048",
+      "tail -n 50 -- '/usr/local/hestia/log/system.log' | head -c 2048",
     );
 
     await sudoTransport.readDiagnosticLog({
@@ -363,7 +363,7 @@ describe('transport/ssh-transport', () => {
       maxOutputBytes: 4096,
     });
     expect(executedCommands[2]).toBe(
-      "sudo -n /usr/bin/tail -n 25 -- '/var/log/php8.4-fpm.log' | head -c 4096",
+      "sudo -n /usr/bin/tail -n 50 -- '/var/log/php8.4-fpm.log' | head -c 4096",
     );
 
     await sudoTransport.readDiagnosticLog({
@@ -378,13 +378,13 @@ describe('transport/ssh-transport', () => {
     await sudoTransport.readDiagnosticLog({
       targetId: 'prod-ssh',
       logId: 'domain-error',
-      lines: 30,
+      lines: 120,
       domain: 'example.com',
       timeoutMs: 5_000,
       maxOutputBytes: 4096,
     });
     expect(executedCommands[4]).toBe(
-      "(sudo -n /usr/bin/tail -n 30 -- '/var/log/nginx/domains/example.com.error.log' 2>/dev/null || sudo -n /usr/bin/tail -n 30 -- '/var/log/apache2/domains/example.com.error.log') | head -c 4096",
+      "(sudo -n /usr/bin/tail -n 200 -- '/var/log/nginx/domains/example.com.error.log' 2>/dev/null || sudo -n /usr/bin/tail -n 200 -- '/var/log/apache2/domains/example.com.error.log') | head -c 4096",
     );
 
     await expect(
@@ -485,7 +485,7 @@ describe('transport/ssh-transport', () => {
       maxOutputBytes: 4096,
     });
     expect(executedCommands[0]).toBe(
-      "sudo -n /usr/bin/tail -n 20 -- '/var/log/hestia/restic-daily.log' | head -c 4096",
+      "sudo -n /usr/bin/tail -n 50 -- '/var/log/hestia/restic-daily.log' | head -c 4096",
     );
 
     await transport.readDiagnosticLog({
@@ -497,7 +497,7 @@ describe('transport/ssh-transport', () => {
       maxOutputBytes: 4096,
     });
     expect(executedCommands[1]).toBe(
-      "(sudo -n /usr/bin/tail -n 20 -- '/var/log/nginx/domains/example.com.log' 2>/dev/null || sudo -n /usr/bin/tail -n 20 -- '/var/log/apache2/domains/example.com.log' 2>/dev/null || true) | head -c 4096",
+      "(sudo -n /usr/bin/tail -n 50 -- '/var/log/nginx/domains/example.com.log' 2>/dev/null || sudo -n /usr/bin/tail -n 50 -- '/var/log/apache2/domains/example.com.log' 2>/dev/null || true) | head -c 4096",
     );
 
     const noMatchRes = await transport.searchDiagnosticLog({
@@ -1411,5 +1411,43 @@ describe('transport/ssh-transport', () => {
         maxOutputBytes: 4096,
       }),
     ).rejects.toThrow(/Invalid IP address/);
+
+    const journalBucketRes = await transport.executeHostRead({
+      kind: 'journal_read',
+      targetId: 'prod-ssh',
+      scope: 'nginx',
+      since: '1h',
+      lines: 75,
+      timeoutMs: 5_000,
+      maxOutputBytes: 4096,
+    });
+    expect(journalBucketRes.ok).toBe(true);
+  });
+
+  it('buckets journal_read line arguments to 50, 100, and 200', async () => {
+    const cmds: string[] = [];
+    const transport = new SshHestiaTransport(makeSshTarget(), async (_f, argv) => {
+      cmds.push(argv[argv.length - 1] ?? '');
+      return { exitCode: 0, stdout: '', stderr: '' };
+    });
+
+    for (const [requested, expected] of [
+      [1, 50],
+      [50, 50],
+      [51, 100],
+      [120, 200],
+      [999, 200],
+    ] as const) {
+      await transport.executeHostRead({
+        kind: 'journal_read',
+        targetId: 'prod-ssh',
+        scope: 'nginx',
+        since: '1h',
+        lines: requested,
+        timeoutMs: 5_000,
+        maxOutputBytes: 4096,
+      });
+      expect(cmds[cmds.length - 1]).toContain(`-n ${expected} --since`);
+    }
   });
 });

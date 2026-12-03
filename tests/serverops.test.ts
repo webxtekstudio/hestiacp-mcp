@@ -992,13 +992,14 @@ describe('serverops read-only tools', () => {
 
     const beforeSnap = (snapRes.structuredContent as { snapshot: Record<string, unknown> }).snapshot;
     expect(beforeSnap).toMatchObject({
-      schemaVersion: 1,
+      schemaVersion: 2,
       scope: 'ssh-full',
       hestiaVersion: '1.10.10',
       services: { mariadb: 'running', nginx: 'running' },
       fail2banJails: { sshd: 4 },
       rebootRequired: false,
     });
+    expect(Array.isArray(beforeSnap['hardening'])).toBe(true);
 
     // Mutate local copy to introduce critical & warn regressions (100% local, zero SSH calls)
     const afterSnap = structuredClone(beforeSnap) as {
@@ -1257,6 +1258,179 @@ describe('serverops read-only tools', () => {
     };
     expect(sc.pillars.ssh_kernel.details.ipv6GuardPresent).toBe(true);
     expect(sc.findings.some((f) => f.id === 'IPV6_GUARD_ABSENT')).toBe(false);
+    expect(sc.score).toBe(100);
+  });
+
+  it('hestia_ops_diff v2 reports hardeningRegressions and hardeningFixes, excludes acceptedChecks, and remains backward-compatible with v1 snapshots', async () => {
+    const { client } = await setupSshServerOps(() => ({ exitCode: 0, stdout: '', stderr: '' }));
+
+    const baseV1 = {
+      schemaVersion: 1,
+      capturedAt: '2026-12-03T00:00:00.000Z',
+      targetId: 'default',
+      scope: 'ssh-full',
+      hestiaVersion: '1.10.10',
+      services: { nginx: 'running' },
+      listeningSockets: [],
+      sshd: { permitrootlogin: 'no' },
+      sysctl: { 'net.ipv4.tcp_syncookies': '1' },
+      fail2banJails: { sshd: 2 },
+      crowdsecBouncers: [],
+      domains: [],
+      apt: { pendingUpgrades: 0, securityUpgrades: 0 },
+      rebootRequired: false,
+    };
+
+    const afterV2 = {
+      ...baseV1,
+      schemaVersion: 2,
+      hardening: [
+        { id: 'HX-SSH-001', status: 'fail', severity: 'critical' },
+        { id: 'HX-FS-004', status: 'accepted', severity: 'medium' },
+      ],
+    };
+
+    // Comparing v1 (without hardening) -> v2 should NOT emit spurious hardening regressions
+    const v1ToV2 = await client.callTool({
+      name: 'hestia_ops_diff',
+      arguments: { before: baseV1, after: afterV2 },
+    });
+    expect(v1ToV2.isError).not.toBe(true);
+    const v1ToV2Sc = v1ToV2.structuredContent as {
+      hardeningRegressions: unknown[];
+      hardeningFixes: unknown[];
+    };
+    expect(v1ToV2Sc.hardeningRegressions).toEqual([]);
+    expect(v1ToV2Sc.hardeningFixes).toEqual([]);
+
+    // Comparing v2 -> v2 detects pass->fail regressions, fail->pass fixes, and excludes accepted checks
+    const beforeV2 = {
+      ...baseV1,
+      schemaVersion: 2,
+      hardening: [
+        { id: 'HX-SSH-001', status: 'pass', severity: 'critical' },
+        { id: 'HX-SSH-002', status: 'fail', severity: 'high' },
+        { id: 'HX-FS-004', status: 'pass', severity: 'medium' },
+        { id: 'HX-WEB-001', status: 'pass', severity: 'low' },
+      ],
+    };
+    const nextV2 = {
+      ...baseV1,
+      schemaVersion: 2,
+      hardening: [
+        { id: 'HX-SSH-001', status: 'fail', severity: 'critical' }, // regressed
+        { id: 'HX-SSH-002', status: 'pass', severity: 'high' }, // fixed
+        { id: 'HX-FS-004', status: 'accepted', severity: 'medium' }, // accepted -> NOT a regression
+        { id: 'HX-WEB-001', status: 'pass', severity: 'low' }, // unchanged
+      ],
+    };
+
+    const v2Diff = await client.callTool({
+      name: 'hestia_ops_diff',
+      arguments: { before: beforeV2, after: nextV2 },
+    });
+    expect(v2Diff.isError).not.toBe(true);
+    const v2DiffSc = v2Diff.structuredContent as {
+      summary: {
+        hardeningRegressionsCount: number;
+        hardeningFixesCount: number;
+      };
+      hardeningRegressions: Array<{ id: string; beforeStatus: string; afterStatus: string }>;
+      hardeningFixes: Array<{ id: string; beforeStatus: string; afterStatus: string }>;
+    };
+    expect(v2DiffSc.summary.hardeningRegressionsCount).toBe(1);
+    expect(v2DiffSc.summary.hardeningFixesCount).toBe(1);
+    expect(v2DiffSc.hardeningRegressions.map((r) => r.id)).toEqual(['HX-SSH-001']);
+    expect(v2DiffSc.hardeningFixes.map((f) => f.id)).toEqual(['HX-SSH-002']);
+  });
+
+  it('hestia_host_scorecard respects target.advisor.acceptedChecks via shared Hardening Advisor engine', async () => {
+    const target: SshTargetConfig = {
+      ...makeSshTarget('accepted-test', '1.10.10'),
+      advisor: {
+        acceptedChecks: ['HX-SSH-002'],
+      },
+    };
+    const runner: SshCommandRunner = async (_file, argv) => {
+      const cmd = argv[argv.length - 1] ?? '';
+      if (cmd.includes('hestia.conf') && !cmd.includes('---')) {
+        return { exitCode: 0, stdout: "VERSION='1.10.10'\n", stderr: '' };
+      }
+      if (cmd.includes('---RESOURCES---')) {
+        return {
+          exitCode: 0,
+          stdout: [
+            '---VERSION---',
+            "VERSION='1.10.10'",
+            '---RESOURCES---',
+            '/dev/sda1 100000 30000 70000 30% /',
+            '---MEMORY---',
+            'Mem: 4096 1024 3072 0 100 2800',
+            '---FAILED_UNITS---',
+            '---REBOOT---',
+            'REBOOT_REQUIRED=no',
+            '---SSHD---',
+            'permitrootlogin no',
+            'passwordauthentication yes',
+            'maxauthtries 3',
+            '---SYSCTL---',
+            'net.ipv4.tcp_syncookies = 1',
+            'net.ipv4.conf.all.rp_filter = 1',
+            'fs.suid_dumpable = 0',
+            '---IPV6_GUARD---',
+            '-P INPUT DROP',
+            '---APT---',
+            'pending=0',
+            'security=0',
+            '---EXIM---',
+            'paniclog_bytes=0',
+            'queue_count=0',
+            '---SOCKETS---',
+            'tcp LISTEN 0 128 0.0.0.0:443 0.0.0.0:*',
+            '---FAIL2BAN---',
+            'Status\n|- Number of jail:\t1\n`- Jail list:\tsshd',
+            '---CROWDSEC---',
+            '[{"name":"cs-firewall-bouncer","valid":true}]',
+            '---MARIADB---',
+            'mysqld is alive',
+            '---SERVICES---',
+            JSON.stringify({ nginx: { STATE: 'running' }, mariadb: { STATE: 'running' } }),
+            '---BANS---',
+            '{}',
+          ].join('\n'),
+          stderr: '',
+        };
+      }
+      return { exitCode: 0, stdout: '', stderr: '' };
+    };
+
+    const registry = new TargetRegistry(target.policy, [target]);
+    const executor = createHestiaExecutor({
+      registry,
+      transportFactory: (cfg) => new SshHestiaTransport(cfg as SshTargetConfig, runner),
+    });
+    const server = new McpServer(
+      { name: 'scorecard-accepted-test', version: '0.8.0' },
+      { capabilities: { tools: { listChanged: false } } },
+    );
+    registerServerOpsTools(server, registry, executor);
+    const client = new Client({ name: 'scorecard-accepted-client', version: '0.8.0' });
+    const [cTx, sTx] = InMemoryTransport.createLinkedPair();
+    await server.connect(sTx);
+    await client.connect(cTx);
+    cleanups.push(async () => {
+      await client.close();
+      await server.close();
+      await executor.close();
+    });
+
+    const res = await client.callTool({ name: 'hestia_host_scorecard', arguments: {} });
+    expect(res.isError).not.toBe(true);
+    const sc = res.structuredContent as {
+      score: number;
+      findings: Array<{ id: string }>;
+    };
+    expect(sc.findings.some((f) => f.id === 'HX-SSH-002')).toBe(false);
     expect(sc.score).toBe(100);
   });
 });

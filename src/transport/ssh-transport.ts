@@ -1,5 +1,10 @@
 import { getHestiaExitCode } from '../catalog/exit-codes.js';
 import type { SshTargetConfig } from '../config/env.js';
+import {
+  buildPlatformProfileProbeCommand,
+  parsePlatformProfile,
+  type PlatformProfile,
+} from '../platform/profile.js';
 import { collectTargetSecrets, redactError, redactText } from '../security/redact.js';
 import { safeJsonParse, UnsafeJsonKeyError } from './api-transport.js';
 import {
@@ -33,6 +38,7 @@ import {
   buildHostMutationCommand,
   buildHostReadCommand,
 } from './ssh/host-commands.js';
+import { getSshProbe } from './ssh/probe-registry.js';
 import {
   clampInt,
   DEFAULT_SSH_MAX_CONCURRENT,
@@ -60,6 +66,7 @@ import type {
   MailDnsDeliverabilityRequest,
   OverlayExecutionRequest,
   OverlayStatusReadRequest,
+  RegisteredProbeRequest,
   StaticHealthCheckRequest,
   ToolkitExecutionRequest,
   VhostHttpProbeBatchRequest,
@@ -100,6 +107,8 @@ function collectRequestSecrets(
  * read-only diagnostics over OpenSSH without a local shell.
  */
 export class SshHestiaTransport implements HestiaTransport {
+  private static readonly PROFILE_CACHE_TTL_MS = 10 * 60 * 1000;
+
   public readonly kind = 'ssh' as const;
   public readonly targetId: string;
   private readonly target: SshTargetConfig;
@@ -109,6 +118,10 @@ export class SshHestiaTransport implements HestiaTransport {
   private readonly controlPath: string | undefined;
   private controlMasterUsed = false;
   private controlExited = false;
+  private cachedProfile:
+    | { readonly profile: PlatformProfile; readonly expiresAt: number }
+    | undefined;
+  private inFlightProfile: Promise<PlatformProfile> | undefined;
 
   constructor(
     target: SshTargetConfig,
@@ -152,8 +165,24 @@ export class SshHestiaTransport implements HestiaTransport {
     });
   }
 
+  private getCachedProfileIfFresh(): PlatformProfile | undefined {
+    if (this.cachedProfile && Date.now() < this.cachedProfile.expiresAt) {
+      return this.cachedProfile.profile;
+    }
+    return undefined;
+  }
+
+  public getCachedPlatformProfile(): PlatformProfile | undefined {
+    return this.getCachedProfileIfFresh();
+  }
+
+  private invalidateProfileCache(): void {
+    this.cachedProfile = undefined;
+  }
+
   public async close(): Promise<void> {
     this.semaphore.close();
+    this.invalidateProfileCache();
     if (
       this.controlPath &&
       this.controlMasterUsed &&
@@ -196,6 +225,10 @@ export class SshHestiaTransport implements HestiaTransport {
         options.allowRetry === true,
       );
 
+      if (result.exitCode === 255) {
+        this.invalidateProfileCache();
+      }
+
       const truncated = Boolean(result.truncated);
       const stdout = redactText(result.stdout, options.extraSecrets);
       const stderr = redactText(result.stderr, options.extraSecrets);
@@ -230,6 +263,7 @@ export class SshHestiaTransport implements HestiaTransport {
         durationMs: Date.now() - startedAt,
       };
     } catch (err) {
+      this.invalidateProfileCache();
       throw new Error(redactError(err, options.extraSecrets));
     }
   }
@@ -306,6 +340,7 @@ export class SshHestiaTransport implements HestiaTransport {
     const { command, label } = buildStaticHealthCheckCommand(
       request.checkId,
       this.target.sshExecMode,
+      this.getCachedProfileIfFresh(),
     );
     const sshArgv = buildSshArgv(this.target, command, request.timeoutMs, this.controlPath);
     const startedAt = Date.now();
@@ -320,6 +355,10 @@ export class SshHestiaTransport implements HestiaTransport {
         },
         true,
       );
+
+      if (result.exitCode === 255) {
+        this.invalidateProfileCache();
+      }
 
       const stdout = redactText(result.stdout, targetSecrets);
       const stderr = redactText(result.stderr, targetSecrets);
@@ -339,6 +378,7 @@ export class SshHestiaTransport implements HestiaTransport {
         durationMs: Date.now() - startedAt,
       };
     } catch (err) {
+      this.invalidateProfileCache();
       throw new Error(redactError(err, targetSecrets));
     }
   }
@@ -347,6 +387,7 @@ export class SshHestiaTransport implements HestiaTransport {
     const { command, boundedBytes } = buildDiagnosticLogReadCommand(
       request,
       this.target.sshExecMode,
+      this.getCachedProfileIfFresh(),
     );
     return this.runRemoteAndFormat({
       commandLabel: `log:${request.logId}`,
@@ -364,6 +405,7 @@ export class SshHestiaTransport implements HestiaTransport {
     const { command, boundedBytes } = buildDiagnosticLogSearchCommand(
       request,
       this.target.sshExecMode,
+      this.getCachedProfileIfFresh(),
     );
     const result = await this.runRemoteAndFormat({
       commandLabel: `log-search:${request.logId}`,
@@ -390,6 +432,7 @@ export class SshHestiaTransport implements HestiaTransport {
     const { command, boundedBytes } = buildFail2banJailCommand(
       request,
       this.target.sshExecMode,
+      this.getCachedProfileIfFresh(),
     );
     return this.runRemoteAndFormat({
       commandLabel: `fail2ban:${request.jail}`,
@@ -405,6 +448,7 @@ export class SshHestiaTransport implements HestiaTransport {
     const { command, user, domain, boundedBytes } = buildWordPressAuditCommand(
       request,
       this.target.sshExecMode,
+      this.getCachedProfileIfFresh(),
     );
     return this.runRemoteAndFormat({
       commandLabel: `wp-audit:${user}:${domain}`,
@@ -509,6 +553,7 @@ export class SshHestiaTransport implements HestiaTransport {
     const { commandLabel, command, boundedBytes } = buildHostReadCommand(
       request,
       this.target.sshExecMode,
+      this.getCachedProfileIfFresh(),
     );
     const result = await this.runRemoteAndFormat({
       commandLabel,
@@ -541,6 +586,7 @@ export class SshHestiaTransport implements HestiaTransport {
     const { commandLabel, command, boundedBytes } = buildHostMutationCommand(
       request,
       this.target.sshExecMode,
+      this.getCachedProfileIfFresh(),
     );
     return this.runRemoteAndFormat({
       commandLabel,
@@ -549,6 +595,76 @@ export class SshHestiaTransport implements HestiaTransport {
       maxOutputBytes: boundedBytes,
       extraSecrets: collectTargetSecrets(this.target),
       allowRetry: false,
+    });
+  }
+
+  public async getPlatformProfile(timeoutMs = 10_000): Promise<PlatformProfile> {
+    const cached = this.getCachedProfileIfFresh();
+    if (cached) {
+      return cached;
+    }
+    if (this.inFlightProfile) {
+      return this.inFlightProfile;
+    }
+
+    const probePromise = (async (): Promise<PlatformProfile> => {
+      const remoteCommand = buildPlatformProfileProbeCommand(this.target.binDir);
+      const result = await this.runRemoteAndFormat({
+        commandLabel: 'platform:profile',
+        remoteCommand,
+        timeoutMs,
+        maxOutputBytes: 65_536,
+        extraSecrets: collectTargetSecrets(this.target),
+        allowRetry: true,
+      });
+
+      if (!result.ok && (result.exitCode === 255 || result.stdout.trim().length === 0)) {
+        this.invalidateProfileCache();
+        throw new Error(
+          result.stderr.trim() ||
+            `SSH platform profile probe failed with exit code ${result.exitCode}.`,
+        );
+      }
+
+      const profile = parsePlatformProfile(result.stdout);
+      this.cachedProfile = {
+        profile,
+        expiresAt: Date.now() + SshHestiaTransport.PROFILE_CACHE_TTL_MS,
+      };
+      return profile;
+    })();
+
+    this.inFlightProfile = probePromise;
+    try {
+      return await probePromise;
+    } finally {
+      if (this.inFlightProfile === probePromise) {
+        this.inFlightProfile = undefined;
+      }
+    }
+  }
+
+  public async executeRegisteredProbe(request: RegisteredProbeRequest): Promise<ExecutionResult> {
+    const spec = getSshProbe(request.probeId);
+    if (!spec) {
+      throw new Error(`Unknown registered SSH probe: ${request.probeId}`);
+    }
+
+    const profile = await this.getPlatformProfile(request.timeoutMs);
+    const rawParams = request.params ?? {};
+    const parsedParams = spec.parseParams ? spec.parseParams(rawParams) : rawParams;
+    const remoteCommand = spec.buildCommand(parsedParams, profile, {
+      execMode: this.target.sshExecMode,
+      binDir: this.target.binDir,
+    });
+
+    return this.runRemoteAndFormat({
+      commandLabel: `probe:${spec.id}`,
+      remoteCommand,
+      timeoutMs: request.timeoutMs,
+      maxOutputBytes: normalizeMaxOutputBytes(request.maxOutputBytes),
+      extraSecrets: collectTargetSecrets(this.target),
+      allowRetry: spec.allowRetry,
     });
   }
 

@@ -1,5 +1,7 @@
 import type { McpServer, ToolAnnotations } from '@modelcontextprotocol/server';
 import { z } from 'zod';
+import { runHardeningAdvisor } from '../../advisor/engine.js';
+import type { AdvisorFinding, AdvisorSeverity } from '../../advisor/types.js';
 import { redactText } from '../../security/redact.js';
 import type { HestiaExecutor } from '../executor.js';
 import { reportToolProgress } from '../mcp-context.js';
@@ -41,7 +43,7 @@ interface ScorecardFindingTemplate {
   readonly remediation: string;
 }
 
-const SCORECARD_FINDINGS_CATALOG = {
+const SCORECARD_TELEMETRY_CATALOG = {
   SERVICES_STOPPED: {
     pillar: 'services',
     severity: 'critical',
@@ -90,66 +92,6 @@ const SCORECARD_FINDINGS_CATALOG = {
     title: 'Host indicates a pending reboot is required for kernel or library updates.',
     remediation: 'Schedule a maintenance window and perform a controlled host reboot when ready.',
   },
-  SSHD_ROOT_LOGIN: {
-    pillar: 'ssh_kernel',
-    severity: 'critical',
-    title: 'OpenSSH permits password/unrestricted root login (`PermitRootLogin yes`).',
-    remediation: 'Set `PermitRootLogin prohibit-password` or `no` in `/etc/ssh/sshd_config` and validate with `sshd -t`.',
-  },
-  SSHD_PASSWORD_AUTH: {
-    pillar: 'ssh_kernel',
-    severity: 'warn',
-    title: 'OpenSSH allows password authentication (`PasswordAuthentication yes`).',
-    remediation: 'Prefer SSH key-based authentication and set `PasswordAuthentication no` in `/etc/ssh/sshd_config`.',
-  },
-  SSHD_MAX_AUTH_TRIES: {
-    pillar: 'ssh_kernel',
-    severity: 'warn',
-    title: 'OpenSSH `MaxAuthTries` exceeds recommended hardening limit (> 6).',
-    remediation: 'Lower `MaxAuthTries` to 3-6 in `/etc/ssh/sshd_config` and reload `sshd`.',
-  },
-  SYSCTL_SYNCOOKIES: {
-    pillar: 'ssh_kernel',
-    severity: 'warn',
-    title: 'Kernel TCP SYN cookies (`net.ipv4.tcp_syncookies`) are not enabled.',
-    remediation: 'Enable `net.ipv4.tcp_syncookies = 1` in sysctl configuration.',
-  },
-  SYSCTL_RP_FILTER: {
-    pillar: 'ssh_kernel',
-    severity: 'warn',
-    title: 'Kernel reverse-path filtering (`net.ipv4.conf.all.rp_filter`) is disabled.',
-    remediation: 'Set `net.ipv4.conf.all.rp_filter = 1` in sysctl configuration.',
-  },
-  SYSCTL_SUID_DUMPABLE: {
-    pillar: 'ssh_kernel',
-    severity: 'warn',
-    title: 'Kernel SUID core dumps (`fs.suid_dumpable`) are not disabled.',
-    remediation: 'Set `fs.suid_dumpable = 0` in sysctl configuration.',
-  },
-  IPV6_GUARD_ABSENT: {
-    pillar: 'ssh_kernel',
-    severity: 'info',
-    title: 'IPv6 firewall guard policy (nftables/ip6tables) was not detected.',
-    remediation: 'Review host IPv6 firewall policy or toolkit hardening rules if IPv6 is enabled.',
-  },
-  EXPOSED_INTERNAL_PORTS: {
-    pillar: 'firewall_ids',
-    severity: 'critical',
-    title: 'Sensitive internal database/cache port(s) are bound to wildcard addresses.',
-    remediation: 'Bind internal services (MariaDB, Redis, Memcached, Postgres) to `127.0.0.1` or block external access via firewall.',
-  },
-  FAIL2BAN_UNAVAILABLE: {
-    pillar: 'firewall_ids',
-    severity: 'warn',
-    title: 'Fail2Ban daemon is unavailable or did not respond.',
-    remediation: 'Verify `fail2ban` service status and jail configuration using `hestia_fail2ban_jails`.',
-  },
-  CROWDSEC_NO_BOUNCERS: {
-    pillar: 'firewall_ids',
-    severity: 'warn',
-    title: 'CrowdSec is installed but no valid firewall bouncer is registered.',
-    remediation: 'Check CrowdSec bouncer registration and service state via `hestia_crowdsec_status`.',
-  },
   EXIM_PANICLOG_NONEMPTY: {
     pillar: 'mail_health',
     severity: 'critical',
@@ -168,12 +110,6 @@ const SCORECARD_FINDINGS_CATALOG = {
     title: 'Exim mail queue depth is elevated (>= 20 messages).',
     remediation: 'Monitor queue delivery via `hestia_exim_queue_status` and verify mail DNS/RBL posture.',
   },
-  APT_SECURITY_UPDATES: {
-    pillar: 'patch_posture',
-    severity: 'warn',
-    title: 'Pending APT security upgrades are available on the host.',
-    remediation: 'Review pending security patches and apply OS updates during a maintenance window.',
-  },
   APT_PENDING_UPDATES: {
     pillar: 'patch_posture',
     severity: 'info',
@@ -188,10 +124,10 @@ const SCORECARD_FINDINGS_CATALOG = {
   },
 } as const satisfies Record<string, ScorecardFindingTemplate>;
 
-type ScorecardFindingId = keyof typeof SCORECARD_FINDINGS_CATALOG;
+type TelemetryFindingId = keyof typeof SCORECARD_TELEMETRY_CATALOG;
 
 interface ScorecardFinding {
-  readonly id: ScorecardFindingId;
+  readonly id: string;
   readonly pillar: ScorecardPillarId;
   readonly severity: ScorecardSeverity;
   readonly title: string;
@@ -204,6 +140,35 @@ interface ScorecardPillarResult {
   readonly score: number | null;
   readonly maxScore: number;
   readonly details: Record<string, number | boolean | null>;
+}
+
+const ADVISOR_PENALTY_BY_SEVERITY: Readonly<Record<AdvisorSeverity, number>> = {
+  critical: 8,
+  high: 6,
+  medium: 3,
+  low: 2,
+  info: 1,
+};
+
+function mapAdvisorSeverity(severity: AdvisorSeverity): ScorecardSeverity {
+  if (severity === 'critical' || severity === 'high') return 'critical';
+  if (severity === 'medium' || severity === 'low') return 'warn';
+  return 'info';
+}
+
+type AdvisorScorecardPillarId = 'ssh_kernel' | 'firewall_ids' | 'patch_posture';
+
+function mapAdvisorCheckToPillar(finding: AdvisorFinding): AdvisorScorecardPillarId {
+  if (finding.id === 'HX-FW-001') {
+    return 'ssh_kernel';
+  }
+  if (finding.category === 'SSH' || finding.category === 'KRN') {
+    return 'ssh_kernel';
+  }
+  if (finding.category === 'FW') {
+    return 'firewall_ids';
+  }
+  return 'patch_posture';
 }
 
 /**
@@ -219,7 +184,7 @@ export function registerScorecardTools(
     {
       title: 'Host Security & Reliability Scorecard',
       description:
-        'Compute a deterministic 0-100 posture score and grade across 6 pillars (services, resources, ssh_kernel, firewall_ids, mail_health, patch_posture) using batched SSH probes or graceful api-partial fallback with strictly static remediations.',
+        'Compute a deterministic 0-100 posture score and grade across 6 pillars (services, resources, ssh_kernel, firewall_ids, mail_health, patch_posture) using the shared Hardening Advisor engine plus live operational telemetry or graceful api-partial fallback.',
       inputSchema: z.object({
         targetId: targetIdField,
       }),
@@ -233,8 +198,8 @@ export function registerScorecardTools(
 
       const { target, transport, detectedVersion, versionDriftWarning, secrets } = resolved;
       const findings: ScorecardFinding[] = [];
-      const addFinding = (id: ScorecardFindingId, count?: number) => {
-        const tpl = SCORECARD_FINDINGS_CATALOG[id];
+      const addTelemetryFinding = (id: TelemetryFindingId, count?: number) => {
+        const tpl = SCORECARD_TELEMETRY_CATALOG[id];
         findings.push({
           id,
           pillar: tpl.pillar,
@@ -258,7 +223,7 @@ export function registerScorecardTools(
       let effectiveVersion = detectedVersion;
 
       try {
-        await reportToolProgress(ctx, 0, 2, 'Collecting host scorecard signals', secrets);
+        await reportToolProgress(ctx, 0, 3, 'Collecting host scorecard signals', secrets);
 
         if (transport.kind === 'ssh' && transport.runStaticHealthCheck) {
           scope = 'ssh-full';
@@ -271,8 +236,6 @@ export function registerScorecardTools(
           const redactedStdout = redactText(res.stdout, secrets);
           const sections = parseMarkerSections(redactedStdout);
 
-          await reportToolProgress(ctx, 1, 2, 'Scoring host posture pillars', secrets);
-
           const verLine = (sections['VERSION'] ?? []).join('\n');
           const verMatch = verLine.match(
             /VERSION=['"]?([0-9]+\.[0-9]+\.[0-9]+[a-zA-Z0-9._-]*)['"]?/,
@@ -280,6 +243,20 @@ export function registerScorecardTools(
           if (verMatch?.[1] && !effectiveVersion) {
             effectiveVersion = verMatch[1];
           }
+
+          await reportToolProgress(ctx, 1, 3, 'Running shared hardening advisor checks', secrets);
+
+          const advisorResult = await runHardeningAdvisor({
+            target,
+            transport,
+            categories: ['SSH', 'KRN', 'FW', 'PATCH'],
+            includePassed: true,
+            detectedVersion: effectiveVersion,
+            secrets,
+            fallbackSections: sections,
+          });
+
+          await reportToolProgress(ctx, 2, 3, 'Scoring host posture pillars', secrets);
 
           // 1. Services (max 20)
           const svcMap = parseServicesStatusMap(sections['SERVICES'] ?? [], secrets);
@@ -293,15 +270,15 @@ export function registerScorecardTools(
             stoppedCount = entries.filter((s) => s !== 'running').length;
             if (stoppedCount > 0) {
               svcScore -= Math.min(15, stoppedCount * 5);
-              addFinding('SERVICES_STOPPED', stoppedCount);
+              addTelemetryFinding('SERVICES_STOPPED', stoppedCount);
             }
           } else {
             svcScore -= 10;
-            addFinding('SERVICES_UNAVAILABLE');
+            addTelemetryFinding('SERVICES_UNAVAILABLE');
           }
           if (!mariadbAlive) {
             svcScore -= 10;
-            addFinding('MARIADB_UNREACHABLE');
+            addTelemetryFinding('MARIADB_UNREACHABLE');
           }
           pillars.services = {
             status: 'evaluated',
@@ -326,10 +303,10 @@ export function registerScorecardTools(
               diskPct = Number.parseInt(pctMatch[1], 10);
               if (diskPct >= 95) {
                 resScore -= 15;
-                addFinding('DISK_CRITICAL', diskPct);
+                addTelemetryFinding('DISK_CRITICAL', diskPct);
               } else if (diskPct >= 85) {
                 resScore -= 8;
-                addFinding('DISK_HIGH', diskPct);
+                addTelemetryFinding('DISK_HIGH', diskPct);
               }
             }
           }
@@ -343,7 +320,7 @@ export function registerScorecardTools(
               memAvailPct = Math.round((availMb / totalMb) * 100);
               if (memAvailPct < 10) {
                 resScore -= 8;
-                addFinding('MEMORY_LOW', memAvailPct);
+                addTelemetryFinding('MEMORY_LOW', memAvailPct);
               }
             }
           }
@@ -352,14 +329,14 @@ export function registerScorecardTools(
           ).length;
           if (failedUnitsCount > 0) {
             resScore -= Math.min(10, failedUnitsCount * 5);
-            addFinding('SYSTEMD_FAILED_UNITS', failedUnitsCount);
+            addTelemetryFinding('SYSTEMD_FAILED_UNITS', failedUnitsCount);
           }
           const rebootRequired = (sections['REBOOT'] ?? []).some((l) =>
             l.includes('REBOOT_REQUIRED=yes'),
           );
           if (rebootRequired) {
             resScore -= 3;
-            addFinding('REBOOT_REQUIRED');
+            addTelemetryFinding('REBOOT_REQUIRED');
           }
           pillars.resources = {
             status: 'evaluated',
@@ -373,53 +350,80 @@ export function registerScorecardTools(
             },
           };
 
-          // 3. SSH & Kernel Hardening (max 20)
-          let sshScore = 20;
+          // Shared advisor-backed hardening pillars (ssh_kernel, firewall_ids, patch_posture)
+          const pillarBudgets: Record<'ssh_kernel' | 'firewall_ids' | 'patch_posture', number> = {
+            ssh_kernel: 20,
+            firewall_ids: 15,
+            patch_posture: 15,
+          };
+          const advisorCounts: Record<
+            'ssh_kernel' | 'firewall_ids' | 'patch_posture',
+            { evaluated: number; failed: number }
+          > = {
+            ssh_kernel: { evaluated: 0, failed: 0 },
+            firewall_ids: { evaluated: 0, failed: 0 },
+            patch_posture: { evaluated: 0, failed: 0 },
+          };
+
+          const isLegacyScope = advisorResult.scope === 'legacy-probe';
+          const fail2banAvailable = !(sections['FAIL2BAN'] ?? []).some((l) =>
+            l.includes('FAIL2BAN_UNAVAILABLE'),
+          );
+
+          for (const check of advisorResult.allEvaluations) {
+            const targetPillar = mapAdvisorCheckToPillar(check);
+            if (check.status !== 'skip') {
+              advisorCounts[targetPillar].evaluated += 1;
+            }
+            if (check.status !== 'fail') {
+              continue;
+            }
+
+            // In legacy-probe mode, match legacy host_scorecard_probe behavior without
+            // false-failing sub-checks that host_scorecard_probe does not collect.
+            if (isLegacyScope) {
+              if (check.id === 'HX-FW-004' && fail2banAvailable) {
+                continue;
+              }
+              if (check.id === 'HX-FW-006' && check.severity === 'info') {
+                continue;
+              }
+            }
+
+            // Reboot state is already scored in `resources` pillar via REBOOT_REQUIRED.
+            if (check.id === 'HX-PATCH-003') {
+              continue;
+            }
+
+            advisorCounts[targetPillar].failed += 1;
+            const penalty = ADVISOR_PENALTY_BY_SEVERITY[check.severity];
+            pillarBudgets[targetPillar] -= penalty;
+            findings.push({
+              id: check.id,
+              pillar: targetPillar,
+              severity: mapAdvisorSeverity(check.severity),
+              title: check.title,
+              remediation: check.remediation.command,
+            });
+          }
+
           const sshd = parseSshdKv(sections['SSHD'] ?? [], secrets);
           const sysctl = parseSysctlKv(sections['SYSCTL'] ?? [], secrets);
           const ipv6GuardPresent = hasIpv6FirewallGuard(sections['IPV6_GUARD'] ?? [], secrets);
-          if (sshd['permitrootlogin']?.toLowerCase() === 'yes') {
-            sshScore -= 8;
-            addFinding('SSHD_ROOT_LOGIN');
-          }
-          if (sshd['passwordauthentication']?.toLowerCase() === 'yes') {
-            sshScore -= 6;
-            addFinding('SSHD_PASSWORD_AUTH');
-          }
-          const maxAuthTries = parseOptionalInt(sshd['maxauthtries']);
-          if (maxAuthTries !== null && maxAuthTries > 6) {
-            sshScore -= 3;
-            addFinding('SSHD_MAX_AUTH_TRIES', maxAuthTries);
-          }
-          if (sysctl['net.ipv4.tcp_syncookies'] !== undefined && sysctl['net.ipv4.tcp_syncookies'] !== '1') {
-            sshScore -= 4;
-            addFinding('SYSCTL_SYNCOOKIES');
-          }
-          if (sysctl['net.ipv4.conf.all.rp_filter'] === '0') {
-            sshScore -= 3;
-            addFinding('SYSCTL_RP_FILTER');
-          }
-          if (sysctl['fs.suid_dumpable'] !== undefined && sysctl['fs.suid_dumpable'] !== '0') {
-            sshScore -= 3;
-            addFinding('SYSCTL_SUID_DUMPABLE');
-          }
-          if (!ipv6GuardPresent) {
-            sshScore -= 3;
-            addFinding('IPV6_GUARD_ABSENT');
-          }
           pillars.ssh_kernel = {
             status: 'evaluated',
-            score: Math.max(0, sshScore),
+            score: Math.max(0, pillarBudgets.ssh_kernel),
             maxScore: 20,
             details: {
               sshdCollectedCount: Object.keys(sshd).length,
               sysctlCollectedCount: Object.keys(sysctl).length,
               ipv6GuardPresent,
+              advisorEvaluated: advisorCounts.ssh_kernel.evaluated,
+              advisorFailed: advisorCounts.ssh_kernel.failed,
             },
           };
 
-          // 4. Firewall & IDS (max 15)
-          let fwScore = 15;
+          // 4. Firewall & IDS telemetry details + advisor score (max 15)
           const sockets = parseSocketsList(sections['SOCKETS'] ?? [], secrets);
           const exposedPorts = sockets.filter((s) => {
             const wildcard =
@@ -429,25 +433,10 @@ export function registerScorecardTools(
               s.localAddress === '*';
             return wildcard && INTERNAL_SENSITIVE_PORTS.has(s.port);
           });
-          if (exposedPorts.length > 0) {
-            fwScore -= 10;
-            addFinding('EXPOSED_INTERNAL_PORTS', exposedPorts.length);
-          }
-          const fail2banAvailable = !(sections['FAIL2BAN'] ?? []).some((l) =>
-            l.includes('FAIL2BAN_UNAVAILABLE'),
-          );
-          if (!fail2banAvailable) {
-            fwScore -= 5;
-            addFinding('FAIL2BAN_UNAVAILABLE');
-          }
           const csRaw = (sections['CROWDSEC'] ?? []).join('\n').trim();
           const crowdsecInstalled = csRaw.length > 0 && !csRaw.includes('CROWDSEC_NOT_INSTALLED');
           const csBouncers = parseCrowdsecBouncersList(sections['CROWDSEC'] ?? [], secrets);
           const validBouncersCount = csBouncers.filter((b) => b.valid).length;
-          if (crowdsecInstalled && validBouncersCount === 0) {
-            fwScore -= 3;
-            addFinding('CROWDSEC_NO_BOUNCERS');
-          }
           const bansRaw = safeJsonParse((sections['BANS'] ?? []).join('\n'));
           const activeBansCount = Array.isArray(bansRaw)
             ? bansRaw.length
@@ -458,7 +447,7 @@ export function registerScorecardTools(
               : 0;
           pillars.firewall_ids = {
             status: 'evaluated',
-            score: Math.max(0, fwScore),
+            score: Math.max(0, pillarBudgets.firewall_ids),
             maxScore: 15,
             details: {
               listeningSocketsCount: sockets.length,
@@ -467,6 +456,8 @@ export function registerScorecardTools(
               crowdsecInstalled,
               validCrowdsecBouncers: validBouncersCount,
               activeBansCount,
+              advisorEvaluated: advisorCounts.firewall_ids.evaluated,
+              advisorFailed: advisorCounts.firewall_ids.failed,
             },
           };
 
@@ -477,14 +468,14 @@ export function registerScorecardTools(
           const queueCount = parseOptionalInt(eximKv['queue_count']) ?? 0;
           if (paniclogBytes > 0) {
             mailScore -= 6;
-            addFinding('EXIM_PANICLOG_NONEMPTY', paniclogBytes);
+            addTelemetryFinding('EXIM_PANICLOG_NONEMPTY', paniclogBytes);
           }
           if (queueCount >= 100) {
             mailScore -= 6;
-            addFinding('EXIM_QUEUE_CRITICAL', queueCount);
+            addTelemetryFinding('EXIM_QUEUE_CRITICAL', queueCount);
           } else if (queueCount >= 20) {
             mailScore -= 3;
-            addFinding('EXIM_QUEUE_ELEVATED', queueCount);
+            addTelemetryFinding('EXIM_QUEUE_ELEVATED', queueCount);
           }
           pillars.mail_health = {
             status: 'evaluated',
@@ -497,7 +488,6 @@ export function registerScorecardTools(
           };
 
           // 6. Patch & Version Posture (max 15)
-          let patchScore = 15;
           const aptKv = parseKeyValueLines(sections['APT'] ?? [], secrets);
           const aptPending = parseOptionalInt(aptKv['pending']) ?? 0;
           const aptSecurity = parseOptionalInt(aptKv['security']) ?? 0;
@@ -505,17 +495,14 @@ export function registerScorecardTools(
             versionDriftWarning ||
               (effectiveVersion !== null && effectiveVersion !== target.expectedVersion),
           );
-          if (aptSecurity > 0) {
-            patchScore -= Math.min(8, aptSecurity >= 5 ? 8 : 5);
-            addFinding('APT_SECURITY_UPDATES', aptSecurity);
-          }
+          let patchScore = pillarBudgets.patch_posture;
           if (aptPending >= 20) {
             patchScore -= 3;
-            addFinding('APT_PENDING_UPDATES', aptPending);
+            addTelemetryFinding('APT_PENDING_UPDATES', aptPending);
           }
-          if (hasVersionDrift) {
+          if (hasVersionDrift && !findings.some((f) => f.id === 'HX-PATCH-006')) {
             patchScore -= 4;
-            addFinding('HESTIA_VERSION_DRIFT');
+            addTelemetryFinding('HESTIA_VERSION_DRIFT');
           }
           pillars.patch_posture = {
             status: 'evaluated',
@@ -525,6 +512,8 @@ export function registerScorecardTools(
               aptPendingUpgrades: aptPending,
               aptSecurityUpgrades: aptSecurity,
               versionDrift: hasVersionDrift,
+              advisorEvaluated: advisorCounts.patch_posture.evaluated,
+              advisorFailed: advisorCounts.patch_posture.failed,
             },
           };
         } else {
@@ -557,15 +546,15 @@ export function registerScorecardTools(
               }
               if (stoppedCount > 0) {
                 svcScore -= Math.min(20, stoppedCount * 5);
-                addFinding('SERVICES_STOPPED', stoppedCount);
+                addTelemetryFinding('SERVICES_STOPPED', stoppedCount);
               }
             } else {
               svcScore -= 10;
-              addFinding('SERVICES_UNAVAILABLE');
+              addTelemetryFinding('SERVICES_UNAVAILABLE');
             }
           } catch {
             svcScore -= 10;
-            addFinding('SERVICES_UNAVAILABLE');
+            addTelemetryFinding('SERVICES_UNAVAILABLE');
           }
 
           pillars.services = {
@@ -592,7 +581,13 @@ export function registerScorecardTools(
         const grade: 'healthy' | 'degraded' | 'critical' =
           score >= 80 ? 'healthy' : score >= 50 ? 'degraded' : 'critical';
 
-        await reportToolProgress(ctx, 2, 2, 'Completed host scorecard', secrets);
+        await reportToolProgress(
+          ctx,
+          scope === 'ssh-full' ? 3 : 2,
+          scope === 'ssh-full' ? 3 : 2,
+          'Completed host scorecard',
+          secrets,
+        );
 
         const textLines: string[] = [];
         if (versionDriftWarning) {

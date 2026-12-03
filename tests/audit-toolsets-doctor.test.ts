@@ -935,7 +935,26 @@ describe('audit-log, toolsets, executor wiring, and CLI doctor', () => {
       expect(codeGeneric).toBe(0);
       expect(genericOut).toContain('StrictHostKeyChecking=yes');
       expect(genericOut).toContain('HESTIACP_TOOLSETS');
+      expect(genericOut).toContain('doctor --print-sudoers');
+      expect(genericOut).toContain('advisor');
+      expect(genericOut).toContain('acceptedChecks');
       expect(genericOut).not.toContain('\u2014');
+
+      let helpOut = '';
+      const codeHelp = runInitCli({
+        argv: ['--help'],
+        serverVersion: '0.8.0',
+        stdout: (s) => {
+          helpOut += s;
+        },
+      });
+      expect(codeHelp).toBe(0);
+      expect(helpOut).toContain('68 read-only');
+      expect(helpOut).toContain('79 read-only');
+      expect(helpOut).toContain('101 with allowWrite, 127 full opt-in');
+      expect(helpOut).toContain('doctor --print-sudoers');
+      expect(helpOut).toContain('advisor.acceptedChecks');
+      expect(helpOut).not.toContain('\u2014');
 
       let claudeJson = '';
       const codeClaude = runInitCli({

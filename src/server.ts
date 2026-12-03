@@ -1,4 +1,5 @@
 import { McpServer } from '@modelcontextprotocol/server';
+import { registerHostHardeningAdvisorTool } from './advisor/engine.js';
 import type { TargetRegistry } from './config/target-registry.js';
 import { KnowledgeRepository } from './knowledge/loader.js';
 import { registerPrompts } from './prompts/register-prompts.js';
@@ -8,6 +9,8 @@ import { registerDiagnosticTools } from './tools/diagnostics.js';
 import { createHestiaExecutor, type TransportFactory } from './tools/executor.js';
 import { registerForensicsTools } from './tools/forensics.js';
 import { registerGuideTool } from './tools/guide-tool.js';
+import { registerHostAccessInventoryTool } from './tools/host/access-inventory.js';
+import { registerHostTuningAdvisorTool } from './tools/host/tuning-advisor.js';
 import { registerHostMutationTools, registerHostReadTools } from './tools/host-ops.js';
 import { registerMetaTools } from './tools/meta-tools.js';
 import { registerOverlayTools } from './tools/overlay-tools.js';
@@ -17,6 +20,8 @@ import {
   registerUsefulMutationTools,
   registerUsefulTools,
 } from './tools/useful-tools/index.js';
+import { registerAdvisorProbes } from './transport/ssh/advisor-probes.js';
+import { registerOpsProbes } from './transport/ssh/ops-probes.js';
 
 export interface CreateHestiaMcpServerOptions {
   readonly registry: TargetRegistry;
@@ -30,6 +35,9 @@ export interface CreateHestiaMcpServerOptions {
  * Creates a configured HestiaCP MCP server decoupled from any transport binding.
  */
 export function createHestiaMcpServer(options: CreateHestiaMcpServerOptions): McpServer {
+  registerAdvisorProbes();
+  registerOpsProbes();
+
   const executor = createHestiaExecutor({
     registry: options.registry,
     transportFactory: options.transportFactory,
@@ -92,6 +100,9 @@ export function createHestiaMcpServer(options: CreateHestiaMcpServerOptions): Mc
   }
   if (options.registry.isToolsetEnabled('host')) {
     registerHostReadTools(server, executor);
+    registerHostHardeningAdvisorTool(server, executor);
+    registerHostAccessInventoryTool(server, executor);
+    registerHostTuningAdvisorTool(server, executor);
   }
   if (
     options.registry.isToolsetEnabled('host') &&

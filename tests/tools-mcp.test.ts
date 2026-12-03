@@ -10,6 +10,7 @@ import { getHestiaExitCode } from '../src/catalog/exit-codes.js';
 import type { TargetConfig } from '../src/config/env.js';
 import { TargetRegistry } from '../src/config/target-registry.js';
 import { parseToolsets } from '../src/config/toolsets.js';
+import { createDefaultPlatformProfile, type PlatformProfile } from '../src/platform/profile.js';
 import { REDACTED_MARKER } from '../src/security/redact.js';
 import { createHestiaMcpServer } from '../src/server.js';
 import { createHestiaExecutor } from '../src/tools/executor.js';
@@ -161,12 +162,12 @@ describe('HestiaCP MCP server and tools', () => {
     return { client, mock, registry };
   }
 
-  it('lists all 72 default read-only tools with readOnlyHint annotations', async () => {
+  it('lists all 79 default read-only tools with readOnlyHint annotations', async () => {
     const { client } = await setupConnectedClient();
     const result = await client.listTools();
     const names = result.tools.map((tool) => tool.name);
 
-    expect(names).toHaveLength(72);
+    expect(names).toHaveLength(79);
     expect(names).toEqual(
       expect.arrayContaining([
         'hestia_get_system_overview',
@@ -201,6 +202,7 @@ describe('HestiaCP MCP server and tools', () => {
         'hestia_exim_queue_status',
         'hestia_health_snapshot',
         'hestia_ssl_expiry_audit',
+        'hestia_backup_freshness',
         'hestia_search_logs',
         'hestia_cross_log_correlate',
         'hestia_security_posture',
@@ -209,6 +211,7 @@ describe('HestiaCP MCP server and tools', () => {
         'hestia_php_fpm_status',
         'hestia_web_attack_digest',
         'hestia_wordpress_audit',
+        'hestia_docroot_exposure_scan',
         'hestia_deep_host_diagnostics',
         'hestia_threat_hunt_snapshot',
         'hestia_mail_deliverability_audit',
@@ -225,7 +228,12 @@ describe('HestiaCP MCP server and tools', () => {
         'hestia_host_network_inspect',
         'hestia_host_schedule_and_apt_inspect',
         'hestia_host_tls_audit',
+        'hestia_host_hardening_advisor',
+        'hestia_host_access_inventory',
+        'hestia_host_tuning_advisor',
         'hestia_backup_verify_status',
+        'hestia_backup_retention_preview',
+        'hestia_exim_limit_status',
         'hestia_search_commands',
         'hestia_describe_command',
         'hestia_run_read',
@@ -519,6 +527,7 @@ describe('HestiaCP MCP server and tools', () => {
     expect(names).toContain('hestia_add_web_domain_alias');
     expect(names).toContain('hestia_fix_web_permissions');
     expect(names).toContain('hestia_restic_export_tar');
+    expect(names).toContain('hestia_backup_retention_apply');
     expect(names).not.toContain('hestia_run_destructive');
     expect(names).not.toContain('hestia_delete_web_domain');
     expect(names).not.toContain('hestia_run_system');
@@ -526,11 +535,12 @@ describe('HestiaCP MCP server and tools', () => {
     expect(names).not.toContain('hestia_clean_garbage');
     expect(names).not.toContain('hestia_patch_nginx_txt_nocache');
     expect(names).not.toContain('hestia_github_mirror_sync');
+    expect(names).not.toContain('hestia_exim_limit_apply');
     expect(names).not.toContain('hestia_host_service_control');
     expect(names).not.toContain('hestia_host_ids_ban_control');
     expect(names).not.toContain('hestia_host_exim_queue_control');
     expect(names).not.toContain('hestia_host_maintenance_cleanup');
-    expect(listed.tools).toHaveLength(93);
+    expect(listed.tools).toHaveLength(101);
 
     const preview = await client.callTool({
       name: 'hestia_add_mail_account',
@@ -610,7 +620,7 @@ describe('HestiaCP MCP server and tools', () => {
 
     const listed = await client.listTools();
     const fullNames = listed.tools.map((tool) => tool.name);
-    expect(listed.tools).toHaveLength(118);
+    expect(listed.tools).toHaveLength(127);
     expect(fullNames).toEqual(
       expect.arrayContaining([
         'hestia_add_firewall_ban',
@@ -623,6 +633,7 @@ describe('HestiaCP MCP server and tools', () => {
         'hestia_add_web_domain_alias',
         'hestia_fix_web_permissions',
         'hestia_restic_export_tar',
+        'hestia_backup_retention_apply',
         'hestia_clean_garbage',
         'hestia_harden_heal',
         'hestia_harden_apply',
@@ -634,6 +645,7 @@ describe('HestiaCP MCP server and tools', () => {
         'hestia_restic_run_daily',
         'hestia_patch_nginx_txt_nocache',
         'hestia_github_mirror_sync',
+        'hestia_exim_limit_apply',
         'hestia_host_service_control',
         'hestia_host_ids_ban_control',
         'hestia_host_exim_queue_control',
@@ -823,6 +835,11 @@ describe('HestiaCP MCP server and tools', () => {
     expect(names).not.toContain('hestia_deep_host_diagnostics');
     expect(names).not.toContain('hestia_tail_log');
     expect(names).not.toContain('hestia_host_systemd_inspect');
+    expect(names).not.toContain('hestia_host_hardening_advisor');
+    expect(names).not.toContain('hestia_host_access_inventory');
+    expect(names).not.toContain('hestia_host_tuning_advisor');
+    expect(names).not.toContain('hestia_docroot_exposure_scan');
+    expect(names).not.toContain('hestia_backup_freshness');
 
     const minimalCaps = await client.callTool({ name: 'hestia_get_capabilities', arguments: {} });
     const minimalSurface = (
@@ -847,32 +864,43 @@ describe('HestiaCP MCP server and tools', () => {
     expect(minimalSurface.hostTools).toBe(0);
   });
 
-  it('matches hestia_get_capabilities surface.totalTools across minimal (33), ops (63), default (72), allowWrite (93), and full-optin (118)', async () => {
+  it('matches hestia_get_capabilities surface.totalTools across minimal (33), ops (68), default (79), allowWrite (101), and full-optin (127)', async () => {
     const defaultSetup = await setupConnectedClient();
     const defaultListed = await defaultSetup.client.listTools();
     const defaultCaps = await defaultSetup.client.callTool({
       name: 'hestia_get_capabilities',
       arguments: {},
     });
-    const defaultSurface = (
-      defaultCaps.structuredContent as {
-        surface: {
-          totalTools: number;
-          readOnlySurfaceOnly: boolean;
-          serverOpsTools: number;
-          hostReadTools: number;
-          hostMutationTools: number;
-          hostTools: number;
-        };
-      }
-    ).surface;
+    const defaultCapsData = defaultCaps.structuredContent as {
+      targets: Array<{ id: string; platform: { probed: boolean; compatibility: string } }>;
+      surface: {
+        totalTools: number;
+        readOnlySurfaceOnly: boolean;
+        diagnosticTools: number;
+        forensicsTools: number;
+        serverOpsTools: number;
+        hostReadTools: number;
+        hostMutationTools: number;
+        hostTools: number;
+        toolkitReadTools: number;
+        toolkitMutationTools: number;
+      };
+    };
+    const defaultSurface = defaultCapsData.surface;
     expect(defaultSurface.totalTools).toBe(defaultListed.tools.length);
-    expect(defaultSurface.totalTools).toBe(72);
+    expect(defaultSurface.totalTools).toBe(79);
+    expect(defaultSurface.diagnosticTools).toBe(5);
+    expect(defaultSurface.forensicsTools).toBe(9);
     expect(defaultSurface.serverOpsTools).toBe(10);
-    expect(defaultSurface.hostReadTools).toBe(6);
+    expect(defaultSurface.hostReadTools).toBe(9);
     expect(defaultSurface.hostMutationTools).toBe(0);
-    expect(defaultSurface.hostTools).toBe(6);
+    expect(defaultSurface.hostTools).toBe(9);
+    expect(defaultSurface.toolkitReadTools).toBe(11);
+    expect(defaultSurface.toolkitMutationTools).toBe(0);
     expect(defaultSurface.readOnlySurfaceOnly).toBe(true);
+    expect(defaultCapsData.targets[0]?.platform.probed).toBe(false);
+    expect(defaultCapsData.targets[0]?.platform.compatibility).toBe('unprobed');
+    expect(defaultSetup.mock.requests).toHaveLength(0);
 
     const opsRegistry = new TargetRegistry(createApiTarget().policy, [createApiTarget()], {
       enabledToolsets: parseToolsets('ops'),
@@ -897,6 +925,8 @@ describe('HestiaCP MCP server and tools', () => {
       opsCaps.structuredContent as {
         surface: {
           totalTools: number;
+          diagnosticTools: number;
+          forensicsTools: number;
           serverOpsTools: number;
           hostReadTools: number;
           hostMutationTools: number;
@@ -905,12 +935,14 @@ describe('HestiaCP MCP server and tools', () => {
         };
       }
     ).surface;
-    expect(opsListed.tools).toHaveLength(63);
-    expect(opsSurface.totalTools).toBe(63);
+    expect(opsListed.tools).toHaveLength(68);
+    expect(opsSurface.totalTools).toBe(68);
+    expect(opsSurface.diagnosticTools).toBe(5);
+    expect(opsSurface.forensicsTools).toBe(9);
     expect(opsSurface.serverOpsTools).toBe(10);
-    expect(opsSurface.hostReadTools).toBe(6);
+    expect(opsSurface.hostReadTools).toBe(9);
     expect(opsSurface.hostMutationTools).toBe(0);
-    expect(opsSurface.hostTools).toBe(6);
+    expect(opsSurface.hostTools).toBe(9);
     expect(opsSurface.readOnlySurfaceOnly).toBe(true);
 
     const base = createApiTarget();
@@ -938,10 +970,10 @@ describe('HestiaCP MCP server and tools', () => {
       }
     ).surface;
     expect(writeSurface.totalTools).toBe(writeListed.tools.length);
-    expect(writeSurface.totalTools).toBe(93);
-    expect(writeSurface.hostReadTools).toBe(6);
+    expect(writeSurface.totalTools).toBe(101);
+    expect(writeSurface.hostReadTools).toBe(9);
     expect(writeSurface.hostMutationTools).toBe(0);
-    expect(writeSurface.hostTools).toBe(6);
+    expect(writeSurface.hostTools).toBe(9);
     expect(writeSurface.readOnlySurfaceOnly).toBe(false);
 
     const fullTarget = createApiTarget({
@@ -970,11 +1002,121 @@ describe('HestiaCP MCP server and tools', () => {
       }
     ).surface;
     expect(fullSurface.totalTools).toBe(fullListed.tools.length);
-    expect(fullSurface.totalTools).toBe(118);
-    expect(fullSurface.hostReadTools).toBe(6);
+    expect(fullSurface.totalTools).toBe(127);
+    expect(fullSurface.hostReadTools).toBe(9);
     expect(fullSurface.hostMutationTools).toBe(4);
-    expect(fullSurface.hostTools).toBe(10);
+    expect(fullSurface.hostTools).toBe(13);
     expect(fullSurface.readOnlySurfaceOnly).toBe(false);
+  });
+
+  it('exposes cached PlatformProfile compatibility summary in hestia_get_capabilities without probing unprobed targets', async () => {
+    const sshTarget: TargetConfig = {
+      id: 'ssh-compat',
+      transport: 'ssh',
+      host: '203.0.113.50',
+      port: 22,
+      user: 'hestia-mcp',
+      sshExecMode: 'sudo',
+      strictHostKeyChecking: 'yes',
+      binDir: '/usr/local/hestia/bin',
+      expectedVersion: '1.10.10',
+      policy: createApiTarget().policy,
+    };
+    let cachedProfile: PlatformProfile | undefined;
+    let probeCalls = 0;
+
+    const registry = new TargetRegistry(sshTarget.policy, [sshTarget]);
+    const server = createHestiaMcpServer({
+      registry,
+      transportFactory: () => ({
+        kind: 'ssh',
+        targetId: sshTarget.id,
+        async detectVersion() {
+          return '1.10.10';
+        },
+        async execute(req) {
+          return {
+            ok: true,
+            transport: 'ssh',
+            targetId: sshTarget.id,
+            command: req.command.name,
+            exitCode: 0,
+            exitCodeInfo: getHestiaExitCode(0),
+            stdout: '{}',
+            stderr: '',
+            truncated: false,
+            durationMs: 1,
+          };
+        },
+        async getPlatformProfile() {
+          probeCalls += 1;
+          cachedProfile = createDefaultPlatformProfile();
+          return cachedProfile;
+        },
+        getCachedPlatformProfile() {
+          return cachedProfile;
+        },
+      }),
+      serverVersion: '0.8.0',
+    });
+
+    const client = new Client({ name: 'caps-platform-test', version: '0.8.0' });
+    const [cTx, sTx] = InMemoryTransport.createLinkedPair();
+    await server.connect(sTx);
+    await client.connect(cTx);
+    cleanups.push(async () => {
+      await client.close();
+      await server.close();
+    });
+
+    const beforeRes = await client.callTool({ name: 'hestia_get_capabilities', arguments: {} });
+    const beforeData = beforeRes.structuredContent as {
+      targets: Array<{ id: string; platform: { probed: boolean; compatibility: string } }>;
+    };
+    expect(probeCalls).toBe(0);
+    expect(beforeData.targets[0]?.platform.probed).toBe(false);
+    expect(beforeData.targets[0]?.platform.compatibility).toBe('unprobed');
+
+    // Triggering a command initializes the transport; simulate cached platform profile populated.
+    await client.callTool({ name: 'hestia_list_users', arguments: { targetId: 'ssh-compat' } });
+    cachedProfile = {
+      ...createDefaultPlatformProfile(),
+      os: {
+        id: 'ubuntu',
+        versionId: '26.04',
+        codename: 'resolute',
+        prettyName: 'Ubuntu 26.04 LTS',
+        supported: true,
+      },
+      sudo: {
+        flavour: 'sudo-rs',
+        version: '0.2.8',
+        supportsRegex: false,
+      },
+      coreutils: 'uutils',
+    };
+
+    const afterRes = await client.callTool({ name: 'hestia_get_capabilities', arguments: {} });
+    const afterData = afterRes.structuredContent as {
+      targets: Array<{
+        id: string;
+        platform: {
+          probed: boolean;
+          compatibility: string;
+          os: { id: string; versionId: string };
+          sudo: { flavour: string; supportsRegex: boolean };
+          coreutils: string;
+          notes: string[];
+        };
+      }>;
+    };
+    expect(probeCalls).toBe(0);
+    expect(afterData.targets[0]?.platform.probed).toBe(true);
+    expect(afterData.targets[0]?.platform.compatibility).toBe('supported');
+    expect(afterData.targets[0]?.platform.os).toMatchObject({ id: 'ubuntu', versionId: '26.04' });
+    expect(afterData.targets[0]?.platform.sudo).toMatchObject({ flavour: 'sudo-rs', supportsRegex: false });
+    expect(afterData.targets[0]?.platform.coreutils).toBe('uutils');
+    expect(afterData.targets[0]?.platform.notes.some((n) => n.includes('sudo-rs'))).toBe(true);
   });
 
   it('emits notifications/progress when progressToken is provided and no-ops cleanly without one', async () => {

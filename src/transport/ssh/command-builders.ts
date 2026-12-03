@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { SshExecMode, SshTargetConfig } from '../../config/env.js';
 import { assertSafeOverlayCommandDefinition } from '../../config/overlay.js';
+import { resolvePlatformBinary, type PlatformProfile } from '../../platform/profile.js';
 import { buildRemoteHestiaCommand, posixQuote } from '../../security/posix-quote.js';
 import {
   DIAGNOSTIC_LOG_IDS,
@@ -15,17 +16,18 @@ import {
 import { isValidCanonicalIpv4, validateArgValue } from '../../security/validators.js';
 import { redactError } from '../../security/redact.js';
 import { safeJsonParse, UnsafeJsonKeyError } from '../api-transport.js';
-import type {
-  DiagnosticLogRequest,
-  DiagnosticLogSearchRequest,
-  Fail2banJailRequest,
-  MailDnsDeliverabilityRequest,
-  OverlayExecutionRequest,
-  OverlayStatusReadRequest,
-  ToolkitExecutionRequest,
-  VhostHttpProbeBatchRequest,
-  VhostHttpProbeRequest,
-  WordPressAuditRequest,
+import {
+  roundToLineBucket,
+  type DiagnosticLogRequest,
+  type DiagnosticLogSearchRequest,
+  type Fail2banJailRequest,
+  type MailDnsDeliverabilityRequest,
+  type OverlayExecutionRequest,
+  type OverlayStatusReadRequest,
+  type ToolkitExecutionRequest,
+  type VhostHttpProbeBatchRequest,
+  type VhostHttpProbeRequest,
+  type WordPressAuditRequest,
 } from '../types.js';
 
 export { buildRemoteHestiaCommand, posixQuote, isValidCanonicalIpv4 };
@@ -45,7 +47,7 @@ export const HARDCODED_DNSBL_ZONES = [
 // eslint-disable-next-line no-control-regex
 export const CONTROL_CHAR_REGEX = /[\x00-\x1f\x7f]/;
 
-const FIXED_DIAGNOSTIC_LOG_PATHS: Readonly<Partial<Record<DiagnosticLogId, string>>> = {
+export const FIXED_DIAGNOSTIC_LOG_PATHS: Readonly<Partial<Record<DiagnosticLogId, string>>> = {
   'nginx-error': '/var/log/nginx/error.log',
   'apache-error': '/var/log/apache2/error.log',
   'exim-main': '/var/log/exim4/mainlog',
@@ -62,7 +64,8 @@ const FIXED_DIAGNOSTIC_LOG_PATHS: Readonly<Partial<Record<DiagnosticLogId, strin
   'github-mirror': '/var/log/hestia/github-mirror.log',
 };
 
-const ALLOWED_TOOLKIT_SCRIPTS = new Set([
+export const ALLOWED_TOOLKIT_SCRIPTS: ReadonlySet<string> = new Set([
+  'v-add-exim-limit',
   'v-verify-backups',
   'v-security-audit',
   'v-system-report',
@@ -71,6 +74,7 @@ const ALLOWED_TOOLKIT_SCRIPTS = new Set([
   'v-optimize-logrotate',
   'v-patch-nginx-txt-nocache',
   'v-github-mirror',
+  'v-prune-backups',
   'v-restic-manager',
   'v-harden-server',
   'v-fix-web-permissions',
@@ -105,12 +109,24 @@ function sudoPrefix(execMode: SshExecMode): string {
   return execMode === 'sudo' ? 'sudo -n ' : '';
 }
 
-function privCmd(execMode: SshExecMode, binary: SudoBinaryName): string {
-  return execMode === 'sudo' ? `sudo -n ${SUDO_BINARY_PATHS[binary]}` : binary;
+function privCmd(
+  execMode: SshExecMode,
+  binary: SudoBinaryName,
+  profile?: PlatformProfile,
+): string {
+  if (execMode === 'sudo') {
+    return `sudo -n ${resolvePlatformBinary(binary, profile)}`;
+  }
+  const fromProfile = profile?.binaries[binary];
+  return typeof fromProfile === 'string' && fromProfile.startsWith('/') ? fromProfile : binary;
 }
 
-function buildExplicitSysctlChecks(execMode: SshExecMode, keys: readonly string[]): string {
-  const sysctlBin = privCmd(execMode, 'sysctl');
+function buildExplicitSysctlChecks(
+  execMode: SshExecMode,
+  keys: readonly string[],
+  profile?: PlatformProfile,
+): string {
+  const sysctlBin = privCmd(execMode, 'sysctl', profile);
   const perKeyCalls = keys.map(
     (key) => `v=$(${sysctlBin} -n ${key} 2>/dev/null) && printf '%s = %s\\n' '${key}' "$v"`,
   );
@@ -121,22 +137,26 @@ function buildIpv6FirewallCheck(
   execMode: SshExecMode,
   ip6tablesLines = 40,
   nftLines = 20,
+  profile?: PlatformProfile,
 ): string {
-  const ip6tablesBin = privCmd(execMode, 'ip6tables');
-  const nftBin = privCmd(execMode, 'nft');
+  const ip6tablesBin = privCmd(execMode, 'ip6tables', profile);
+  const nftBin = privCmd(execMode, 'nft', profile);
   return [
     `(${ip6tablesBin} -S INPUT 2>/dev/null | head -n ${ip6tablesLines} || true)`,
     `(${nftBin} list tables ip6 2>/dev/null | head -n ${nftLines} || true)`,
   ].join('; ');
 }
 
-function buildMariaDbStatusCommand(execMode: SshExecMode): string {
+function buildMariaDbStatusCommand(
+  execMode: SshExecMode,
+  profile?: PlatformProfile,
+): string {
   if (execMode === 'direct') {
     return '(mariadb -NBe "SHOW GLOBAL STATUS WHERE Variable_name IN (\'Threads_connected\',\'Max_used_connections\',\'Slow_queries\',\'Uptime\',\'Questions\',\'Aborted_connects\'); SHOW VARIABLES WHERE Variable_name=\'max_connections\';" 2>/dev/null || mysql -NBe "SHOW GLOBAL STATUS WHERE Variable_name IN (\'Threads_connected\',\'Max_used_connections\',\'Slow_queries\',\'Uptime\',\'Questions\',\'Aborted_connects\'); SHOW VARIABLES WHERE Variable_name=\'max_connections\';" 2>/dev/null || true)';
   }
 
-  const mariadbAdmin = privCmd(execMode, 'mariadb-admin');
-  const mysqlAdmin = privCmd(execMode, 'mysqladmin');
+  const mariadbAdmin = privCmd(execMode, 'mariadb-admin', profile);
+  const mysqlAdmin = privCmd(execMode, 'mysqladmin', profile);
   const awkNormalizer = [
     "awk -F'|' '",
     '/Uptime:/ && /Threads:/ {',
@@ -162,34 +182,34 @@ export function normalizeMaxOutputBytes(maxBytes: number): number {
 }
 
 interface StaticHealthCheckDefinition {
-  readonly command: string | ((execMode: SshExecMode) => string);
+  readonly command: string | ((execMode: SshExecMode, profile?: PlatformProfile) => string);
   readonly needsSudo: boolean;
   readonly label: string;
 }
 
 const STATIC_HEALTH_CHECKS: Readonly<Record<StaticHealthCheckId, StaticHealthCheckDefinition>> = {
   nginx_test: {
-    command: (execMode) => `${privCmd(execMode, 'nginx')} -t`,
+    command: (execMode, profile) => `${privCmd(execMode, 'nginx', profile)} -t`,
     needsSudo: true,
     label: 'Nginx configuration syntax check',
   },
   apache_test: {
-    command: (execMode) => `${privCmd(execMode, 'apache2ctl')} -t`,
+    command: (execMode, profile) => `${privCmd(execMode, 'apache2ctl', profile)} -t`,
     needsSudo: true,
     label: 'Apache configuration syntax check',
   },
   fail2ban_test: {
-    command: (execMode) => `${privCmd(execMode, 'fail2ban-client')} ping`,
+    command: (execMode, profile) => `${privCmd(execMode, 'fail2ban-client', profile)} ping`,
     needsSudo: true,
     label: 'Fail2ban daemon responsiveness check',
   },
   crowdsec_test: {
-    command: (execMode) => `${privCmd(execMode, 'crowdsec')} -t`,
+    command: (execMode, profile) => `${privCmd(execMode, 'crowdsec', profile)} -t`,
     needsSudo: true,
     label: 'CrowdSec configuration syntax check',
   },
   sshd_test: {
-    command: (execMode) => `${privCmd(execMode, 'sshd')} -t`,
+    command: (execMode, profile) => `${privCmd(execMode, 'sshd', profile)} -t`,
     needsSudo: true,
     label: 'OpenSSH daemon configuration check',
   },
@@ -220,14 +240,14 @@ const STATIC_HEALTH_CHECKS: Readonly<Record<StaticHealthCheckId, StaticHealthChe
     label: 'Host uptime, disk, memory, and failed systemd units check',
   },
   exim_queue_count: {
-    command: (execMode) =>
-      `(${privCmd(execMode, 'exim4')} -bpc 2>/dev/null || ${privCmd(execMode, 'exim')} -bpc)`,
+    command: (execMode, profile) =>
+      `(${privCmd(execMode, 'exim4', profile)} -bpc 2>/dev/null || ${privCmd(execMode, 'exim', profile)} -bpc)`,
     needsSudo: true,
     label: 'Exim mail queue count check',
   },
   exim_queue_summary: {
-    command: (execMode) =>
-      `(${privCmd(execMode, 'exim4')} -bp 2>/dev/null || ${privCmd(execMode, 'exim')} -bp) | head -n 50`,
+    command: (execMode, profile) =>
+      `(${privCmd(execMode, 'exim4', profile)} -bp 2>/dev/null || ${privCmd(execMode, 'exim', profile)} -bp) | head -n 50`,
     needsSudo: true,
     label: 'Exim mail queue summary check',
   },
@@ -237,24 +257,28 @@ const STATIC_HEALTH_CHECKS: Readonly<Record<StaticHealthCheckId, StaticHealthChe
     label: 'Toolkit backup verification status file check',
   },
   security_posture: {
-    command: (execMode) =>
+    command: (execMode, profile) =>
       [
         "echo '---SSHD---'",
-        `(${privCmd(execMode, 'sshd')} -T 2>/dev/null | grep -E '^(maxauthtries|passwordauthentication|permitrootlogin|pubkeyauthentication|clientaliveinterval)\\b' || true)`,
+        `(${privCmd(execMode, 'sshd', profile)} -T 2>/dev/null | grep -E '^(maxauthtries|passwordauthentication|permitrootlogin|pubkeyauthentication|clientaliveinterval)\\b' || true)`,
         "echo '---SYSCTL---'",
-        buildExplicitSysctlChecks(execMode, [
-          'net.ipv4.tcp_congestion_control',
-          'net.ipv4.tcp_syncookies',
-          'net.ipv4.conf.all.rp_filter',
-          'net.ipv4.conf.all.accept_redirects',
-          'net.ipv4.conf.all.send_redirects',
-          'net.ipv4.conf.all.accept_source_route',
-          'fs.suid_dumpable',
-          'kernel.panic',
-          'vm.swappiness',
-        ]),
+        buildExplicitSysctlChecks(
+          execMode,
+          [
+            'net.ipv4.tcp_congestion_control',
+            'net.ipv4.tcp_syncookies',
+            'net.ipv4.conf.all.rp_filter',
+            'net.ipv4.conf.all.accept_redirects',
+            'net.ipv4.conf.all.send_redirects',
+            'net.ipv4.conf.all.accept_source_route',
+            'fs.suid_dumpable',
+            'kernel.panic',
+            'vm.swappiness',
+          ],
+          profile,
+        ),
         "echo '---IPV6_GUARD---'",
-        buildIpv6FirewallCheck(execMode, 40, 20),
+        buildIpv6FirewallCheck(execMode, 40, 20, profile),
         "echo '---APT_UPGRADES---'",
         `apt_inst=$(apt-get -s upgrade 2>/dev/null | grep -E '^Inst ' || true); printf 'pending=%s\\nsecurity=%s\\n' "$(printf '%s\\n' "$apt_inst" | grep -c '^Inst ' || true)" "$(printf '%s\\n' "$apt_inst" | grep -ci security || true)"`,
       ].join('; '),
@@ -262,16 +286,16 @@ const STATIC_HEALTH_CHECKS: Readonly<Record<StaticHealthCheckId, StaticHealthChe
     label: 'Host SSHD, sysctl, IPv6 guard, and APT security posture check',
   },
   crowdsec_status: {
-    command: (execMode) => {
-      const cscli = privCmd(execMode, 'cscli');
+    command: (execMode, profile) => {
+      const cscli = privCmd(execMode, 'cscli', profile);
       return `if [ -x /usr/bin/cscli ] || command -v cscli >/dev/null 2>&1; then echo '---DECISIONS---'; (${cscli} decisions list -o json 2>/dev/null || echo '[]'); echo '---BOUNCERS---'; (${cscli} bouncers list -o json 2>/dev/null || echo '[]'); echo '---ALERTS---'; (${cscli} alerts list -l 20 -o json 2>/dev/null || echo '[]'); else echo 'CROWDSEC_NOT_INSTALLED'; fi`;
     },
     needsSudo: true,
     label: 'CrowdSec decisions, bouncers, and alerts status check',
   },
   fail2ban_status: {
-    command: (execMode) =>
-      `${privCmd(execMode, 'fail2ban-client')} status 2>/dev/null || echo 'FAIL2BAN_UNAVAILABLE'`,
+    command: (execMode, profile) =>
+      `${privCmd(execMode, 'fail2ban-client', profile)} status 2>/dev/null || echo 'FAIL2BAN_UNAVAILABLE'`,
     needsSudo: true,
     label: 'Fail2Ban active jails status check',
   },
@@ -288,13 +312,13 @@ const STATIC_HEALTH_CHECKS: Readonly<Record<StaticHealthCheckId, StaticHealthChe
     label: 'PHP-FPM services, worker processes, and INI limits check',
   },
   web_attack_digest: {
-    command: (execMode) =>
-      `(c=0; for f in /var/log/nginx/domains/*.log /var/log/apache2/domains/*.log; do case "$f" in *.error.log) continue;; esac; [ -f "$f" ] || continue; c=$((c+1)); [ "$c" -gt 50 ] && break; ${privCmd(execMode, 'tail')} -n 2000 -- "$f" 2>/dev/null || true; done) | tail -n 2000 | awk '{ total++; if ($0 ~ /" 5[0-9][0-9] /) s5xx++; if ($0 ~ /wp-login\\.php/) wplogin++; if ($0 ~ /xmlrpc\\.php/) xmlrpc++; if ($1 ~ /^[0-9a-fA-F.:]+$/) ips[$1]++; } END { printf "total_lines=%d\\nstatus_5xx=%d\\nwp_login_hits=%d\\nxmlrpc_hits=%d\\n---TOP_IPS---\\n", total+0, s5xx+0, wplogin+0, xmlrpc+0; for (i=1; i<=10; i++) { max=0; best=""; for (ip in ips) { if (ips[ip] > max) { max=ips[ip]; best=ip; } } if (best == "") break; printf "%d %s\\n", max, best; delete ips[best]; } }'`,
+    command: (execMode, profile) =>
+      `(c=0; for f in /var/log/nginx/domains/*.log /var/log/apache2/domains/*.log; do case "$f" in *.error.log) continue;; esac; [ -f "$f" ] || continue; c=$((c+1)); [ "$c" -gt 50 ] && break; ${privCmd(execMode, 'tail', profile)} -n 2000 -- "$f" 2>/dev/null || true; done) | tail -n 2000 | awk '{ total++; if ($0 ~ /" 5[0-9][0-9] /) s5xx++; if ($0 ~ /wp-login\\.php/) wplogin++; if ($0 ~ /xmlrpc\\.php/) xmlrpc++; if ($1 ~ /^[0-9a-fA-F.:]+$/) ips[$1]++; } END { printf "total_lines=%d\\nstatus_5xx=%d\\nwp_login_hits=%d\\nxmlrpc_hits=%d\\n---TOP_IPS---\\n", total+0, s5xx+0, wplogin+0, xmlrpc+0; for (i=1; i<=10; i++) { max=0; best=""; for (ip in ips) { if (ips[ip] > max) { max=ips[ip]; best=ip; } } if (best == "") break; printf "%d %s\\n", max, best; delete ips[best]; } }'`,
     needsSudo: true,
     label: 'Domain web access log attack digest check',
   },
   deep_host_diagnostics: {
-    command: (execMode) =>
+    command: (execMode, profile) =>
       [
         "echo '---INODES---'",
         'df -iP / /home 2>/dev/null || true',
@@ -307,7 +331,7 @@ const STATIC_HEALTH_CHECKS: Readonly<Record<StaticHealthCheckId, StaticHealthChe
         "echo '---REBOOT---'",
         '[ -f /var/run/reboot-required ] && echo "REBOOT_REQUIRED=yes" || echo "REBOOT_REQUIRED=no"; head -c 1024 /var/run/reboot-required.pkgs 2>/dev/null || true',
         "echo '---OOM---'",
-        `(${privCmd(execMode, 'journalctl')} -k --since "24 hours ago" --no-pager 2>/dev/null | grep -iE 'out of memory|killed process' | tail -n 20 || true)`,
+        `(${privCmd(execMode, 'journalctl', profile)} -k --since "24 hours ago" --no-pager 2>/dev/null | grep -iE 'out of memory|killed process' | tail -n 20 || true)`,
         "echo '---VARLOG---'",
         'du -sm /var/log 2>/dev/null || true',
       ].join('; '),
@@ -315,17 +339,17 @@ const STATIC_HEALTH_CHECKS: Readonly<Record<StaticHealthCheckId, StaticHealthChe
     label: 'Deep host diagnostics (inodes, mounts, PSI, NTP, reboot, OOM, var/log size)',
   },
   threat_hunt_snapshot: {
-    command: (execMode) => {
+    command: (execMode, profile) => {
       const prefix = sudoPrefix(execMode);
       return [
         "echo '---SOCKETS---'",
-        `${privCmd(execMode, 'ss')} -tulnp 2>/dev/null || true`,
+        `${privCmd(execMode, 'ss', profile)} -tulnp 2>/dev/null || true`,
         "echo '---FILELESS---'",
         `(${prefix}readlink /proc/[0-9]*/exe 2>/dev/null | grep -E 'memfd:|/(tmp|var/tmp|dev/shm|run)/.*\\(deleted\\)' | head -n 30 || true)`,
         "echo '---KTHREAD_MASQ---'",
         `${prefix}awk 'FNR==1 { if (name ~ /^\\[(kworker|kthreadd|rcu_|migration\\/)/ && ppid != 2 && pid != 2) { print pid, ppid, name; c++; if (c >= 20) { done=1; exit } } name=""; pid=""; ppid="" } /^Name:/ { v=$0; sub(/^Name:[ \\t]*/, "", v); name=v } /^Pid:/ { pid=$2 } /^PPid:/ { ppid=$2 } END { if (!done && c < 20 && name ~ /^\\[(kworker|kthreadd|rcu_|migration\\/)/ && ppid != 2 && pid != 2) { print pid, ppid, name } }' /proc/[0-9]*/status 2>/dev/null || true`,
         "echo '---LD_PRELOAD---'",
-        `(${prefix}test -e /etc/ld.so.preload && ${privCmd(execMode, 'stat')} -c '%s %a %U:%G' /etc/ld.so.preload || echo 'NONE')`,
+        `(${prefix}test -e /etc/ld.so.preload && ${privCmd(execMode, 'stat', profile)} -c '%s %a %U:%G' /etc/ld.so.preload || echo 'NONE')`,
         "echo '---TMP_EXEC---'",
         `(${prefix}find /tmp /var/tmp /dev/shm -maxdepth 3 -type f -executable 2>/dev/null | head -n 30 || true)`,
         "echo '---UPLOADS_PHP---'",
@@ -338,10 +362,10 @@ const STATIC_HEALTH_CHECKS: Readonly<Record<StaticHealthCheckId, StaticHealthChe
     label: 'Metadata-only threat hunt snapshot',
   },
   mail_deliverability_host: {
-    command: (execMode) => {
-      const statBin = privCmd(execMode, 'stat');
-      const exim4Bin = privCmd(execMode, 'exim4');
-      const eximBin = privCmd(execMode, 'exim');
+    command: (execMode, profile) => {
+      const statBin = privCmd(execMode, 'stat', profile);
+      const exim4Bin = privCmd(execMode, 'exim4', profile);
+      const eximBin = privCmd(execMode, 'exim', profile);
       return [
         "echo '---PANICLOG_BYTES---'",
         `(${statBin} -c '%s' /var/log/exim4/paniclog 2>/dev/null || echo 0)`,
@@ -359,22 +383,22 @@ const STATIC_HEALTH_CHECKS: Readonly<Record<StaticHealthCheckId, StaticHealthChe
     label: 'Mail deliverability host queue, paniclog, ClamAV, and IP check',
   },
   mariadb_health: {
-    command: (execMode) =>
+    command: (execMode, profile) =>
       [
         "echo '---PING---'",
-        `(${privCmd(execMode, 'mariadb-admin')} ping 2>/dev/null || ${privCmd(execMode, 'mysqladmin')} ping 2>/dev/null || true)`,
+        `(${privCmd(execMode, 'mariadb-admin', profile)} ping 2>/dev/null || ${privCmd(execMode, 'mysqladmin', profile)} ping 2>/dev/null || true)`,
         "echo '---STATUS---'",
-        buildMariaDbStatusCommand(execMode),
+        buildMariaDbStatusCommand(execMode, profile),
         "echo '---CRASHES_24H---'",
-        `(${privCmd(execMode, 'journalctl')} -u mariadb -u mysql --since "24 hours ago" --no-pager 2>/dev/null | grep -iE 'marked as crashed|corrupt|InnoDB: Error|Too many connections' | tail -n 20 || true)`,
+        `(${privCmd(execMode, 'journalctl', profile)} -u mariadb -u mysql --since "24 hours ago" --no-pager 2>/dev/null | grep -iE 'marked as crashed|corrupt|InnoDB: Error|Too many connections' | tail -n 20 || true)`,
       ].join('; '),
     needsSudo: true,
     label: 'MariaDB/MySQL daemon health, connections, and crash log check',
   },
   host_scorecard_probe: {
-    command: (execMode) => {
+    command: (execMode, profile) => {
       const prefix = sudoPrefix(execMode);
-      const cscli = privCmd(execMode, 'cscli');
+      const cscli = privCmd(execMode, 'cscli', profile);
       return [
         "echo '---VERSION---'",
         "(grep -E '^VERSION=' /usr/local/hestia/conf/hestia.conf 2>/dev/null || true)",
@@ -387,29 +411,33 @@ const STATIC_HEALTH_CHECKS: Readonly<Record<StaticHealthCheckId, StaticHealthChe
         "echo '---REBOOT---'",
         "([ -f /var/run/reboot-required ] && echo 'REBOOT_REQUIRED=yes' || echo 'REBOOT_REQUIRED=no')",
         "echo '---SSHD---'",
-        `(${privCmd(execMode, 'sshd')} -T 2>/dev/null | grep -E '^(maxauthtries|passwordauthentication|permitrootlogin|pubkeyauthentication|clientaliveinterval)\\b' || true)`,
+        `(${privCmd(execMode, 'sshd', profile)} -T 2>/dev/null | grep -E '^(maxauthtries|passwordauthentication|permitrootlogin|pubkeyauthentication|clientaliveinterval)\\b' || true)`,
         "echo '---SYSCTL---'",
-        buildExplicitSysctlChecks(execMode, [
-          'net.ipv4.tcp_syncookies',
-          'net.ipv4.conf.all.rp_filter',
-          'net.ipv4.conf.all.accept_redirects',
-          'fs.suid_dumpable',
-        ]),
+        buildExplicitSysctlChecks(
+          execMode,
+          [
+            'net.ipv4.tcp_syncookies',
+            'net.ipv4.conf.all.rp_filter',
+            'net.ipv4.conf.all.accept_redirects',
+            'fs.suid_dumpable',
+          ],
+          profile,
+        ),
         "echo '---IPV6_GUARD---'",
-        buildIpv6FirewallCheck(execMode, 20, 10),
+        buildIpv6FirewallCheck(execMode, 20, 10, profile),
         "echo '---APT---'",
         `(apt_inst=$(apt-get -s upgrade 2>/dev/null | grep -E '^Inst ' || true); printf 'pending=%s\\nsecurity=%s\\n' "$(printf '%s\\n' "$apt_inst" | grep -c '^Inst ' || true)" "$(printf '%s\\n' "$apt_inst" | grep -ci security || true)")`,
         "echo '---EXIM---'",
-        `printf 'paniclog_bytes=%s\\n' "$(${privCmd(execMode, 'stat')} -c '%s' /var/log/exim4/paniclog 2>/dev/null || echo 0)"`,
-        `printf 'queue_count=%s\\n' "$(${privCmd(execMode, 'exim4')} -bpc 2>/dev/null || ${privCmd(execMode, 'exim')} -bpc 2>/dev/null || echo 0)"`,
+        `printf 'paniclog_bytes=%s\\n' "$(${privCmd(execMode, 'stat', profile)} -c '%s' /var/log/exim4/paniclog 2>/dev/null || echo 0)"`,
+        `printf 'queue_count=%s\\n' "$(${privCmd(execMode, 'exim4', profile)} -bpc 2>/dev/null || ${privCmd(execMode, 'exim', profile)} -bpc 2>/dev/null || echo 0)"`,
         "echo '---SOCKETS---'",
-        `(${privCmd(execMode, 'ss')} -tuln 2>/dev/null || ss -tuln 2>/dev/null || true)`,
+        `(${privCmd(execMode, 'ss', profile)} -tuln 2>/dev/null || ss -tuln 2>/dev/null || true)`,
         "echo '---FAIL2BAN---'",
-        `(${privCmd(execMode, 'fail2ban-client')} status 2>/dev/null || echo 'FAIL2BAN_UNAVAILABLE')`,
+        `(${privCmd(execMode, 'fail2ban-client', profile)} status 2>/dev/null || echo 'FAIL2BAN_UNAVAILABLE')`,
         "echo '---CROWDSEC---'",
         `(if [ -x /usr/bin/cscli ] || command -v cscli >/dev/null 2>&1; then ${cscli} bouncers list -o json 2>/dev/null || echo '[]'; else echo 'CROWDSEC_NOT_INSTALLED'; fi)`,
         "echo '---MARIADB---'",
-        `(${privCmd(execMode, 'mariadb-admin')} ping 2>/dev/null || ${privCmd(execMode, 'mysqladmin')} ping 2>/dev/null || true)`,
+        `(${privCmd(execMode, 'mariadb-admin', profile)} ping 2>/dev/null || ${privCmd(execMode, 'mysqladmin', profile)} ping 2>/dev/null || true)`,
         "echo '---SERVICES---'",
         `(${prefix}/usr/local/hestia/bin/v-list-sys-services json 2>/dev/null || true)`,
         "echo '---BANS---'",
@@ -420,27 +448,31 @@ const STATIC_HEALTH_CHECKS: Readonly<Record<StaticHealthCheckId, StaticHealthChe
     label: 'Batched host scorecard posture and health probe',
   },
   ops_snapshot_probe: {
-    command: (execMode) => {
+    command: (execMode, profile) => {
       const prefix = sudoPrefix(execMode);
-      const fail2ban = privCmd(execMode, 'fail2ban-client');
-      const cscli = privCmd(execMode, 'cscli');
+      const fail2ban = privCmd(execMode, 'fail2ban-client', profile);
+      const cscli = privCmd(execMode, 'cscli', profile);
       return [
         "echo '---VERSION---'",
         "(grep -E '^VERSION=' /usr/local/hestia/conf/hestia.conf 2>/dev/null || true)",
         "echo '---SERVICES---'",
         `(${prefix}/usr/local/hestia/bin/v-list-sys-services json 2>/dev/null || true)`,
         "echo '---SOCKETS---'",
-        `(${privCmd(execMode, 'ss')} -tuln 2>/dev/null || ss -tuln 2>/dev/null || true)`,
+        `(${privCmd(execMode, 'ss', profile)} -tuln 2>/dev/null || ss -tuln 2>/dev/null || true)`,
         "echo '---SSHD---'",
-        `(${privCmd(execMode, 'sshd')} -T 2>/dev/null | grep -E '^(maxauthtries|passwordauthentication|permitrootlogin|pubkeyauthentication|clientaliveinterval)\\b' || true)`,
+        `(${privCmd(execMode, 'sshd', profile)} -T 2>/dev/null | grep -E '^(maxauthtries|passwordauthentication|permitrootlogin|pubkeyauthentication|clientaliveinterval)\\b' || true)`,
         "echo '---SYSCTL---'",
-        buildExplicitSysctlChecks(execMode, [
-          'net.ipv4.tcp_congestion_control',
-          'net.ipv4.tcp_syncookies',
-          'net.ipv4.conf.all.rp_filter',
-          'net.ipv4.conf.all.accept_redirects',
-          'fs.suid_dumpable',
-        ]),
+        buildExplicitSysctlChecks(
+          execMode,
+          [
+            'net.ipv4.tcp_congestion_control',
+            'net.ipv4.tcp_syncookies',
+            'net.ipv4.conf.all.rp_filter',
+            'net.ipv4.conf.all.accept_redirects',
+            'fs.suid_dumpable',
+          ],
+          profile,
+        ),
         "echo '---FAIL2BAN_COUNTS---'",
         `(if ${fail2ban} status >/dev/null 2>&1; then jails=$(${fail2ban} status 2>/dev/null | awk -F: '/Jail list:/ {print $2}' | tr ',' ' '); for j in $jails; do [ -n "$j" ] || continue; cnt=$(${fail2ban} status "$j" 2>/dev/null | awk -F: '/Currently banned:/ {print $2}' | tr -d ' \\t\\r'); printf '%s=%s\\n' "$j" "\${cnt:-0}"; done; else echo 'FAIL2BAN_UNAVAILABLE'; fi)`,
         "echo '---CROWDSEC_BOUNCERS---'",
@@ -461,6 +493,7 @@ const STATIC_HEALTH_CHECKS: Readonly<Record<StaticHealthCheckId, StaticHealthChe
 export function buildStaticHealthCheckCommand(
   checkId: StaticHealthCheckId,
   execMode: SshExecMode,
+  profile?: PlatformProfile,
 ): { readonly command: string; readonly label: string } {
   if (!STATIC_HEALTH_CHECK_IDS.includes(checkId)) {
     throw new Error(`Unknown static health check: ${String(checkId)}`);
@@ -468,7 +501,7 @@ export function buildStaticHealthCheckCommand(
   const def = STATIC_HEALTH_CHECKS[checkId];
   const command =
     typeof def.command === 'function'
-      ? def.command(execMode)
+      ? def.command(execMode, profile)
       : `${def.needsSudo ? sudoPrefix(execMode) : ''}${def.command}`;
   return { command, label: def.label };
 }
@@ -592,15 +625,16 @@ function resolveDiagnosticLogTarget(request: {
 export function buildDiagnosticLogReadCommand(
   request: DiagnosticLogRequest,
   execMode: SshExecMode,
+  profile?: PlatformProfile,
 ): { readonly command: string; readonly boundedBytes: number } {
   const target = resolveDiagnosticLogTarget(request);
   const rawLines = Number.isFinite(request.lines) ? Math.trunc(request.lines) : 50;
-  const boundedLines = Math.max(1, Math.min(200, rawLines));
+  const boundedLines = roundToLineBucket(rawLines);
   const boundedBytes = Math.min(
     normalizeMaxOutputBytes(request.maxOutputBytes),
     MAX_DIAGNOSTIC_LOG_BYTES,
   );
-  const tailCmd = privCmd(execMode, 'tail');
+  const tailCmd = privCmd(execMode, 'tail', profile);
 
   let command: string;
   if (target.kind === 'domain-pair') {
@@ -620,6 +654,7 @@ export function buildDiagnosticLogReadCommand(
 export function buildDiagnosticLogSearchCommand(
   request: DiagnosticLogSearchRequest,
   execMode: SshExecMode,
+  profile?: PlatformProfile,
 ): { readonly command: string; readonly boundedBytes: number } {
   const target = resolveDiagnosticLogTarget(request);
   if (
@@ -635,11 +670,12 @@ export function buildDiagnosticLogSearchCommand(
 
   const rawMax = Number.isFinite(request.maxMatches) ? Math.trunc(request.maxMatches) : 25;
   const boundedMatches = Math.max(1, Math.min(100, rawMax));
+  const tailBucket = roundToLineBucket(boundedMatches);
   const boundedBytes = Math.min(
     normalizeMaxOutputBytes(request.maxOutputBytes),
     MAX_DIAGNOSTIC_LOG_BYTES,
   );
-  const grepCmd = privCmd(execMode, 'grep');
+  const grepCmd = privCmd(execMode, 'grep', profile);
   const quotedQuery = posixQuote(request.query);
 
   let command: string;
@@ -647,11 +683,11 @@ export function buildDiagnosticLogSearchCommand(
     const apacheTail = target.allowMissing
       ? `${grepCmd} -F -i -- ${quotedQuery} ${target.apacheQuoted} 2>/dev/null || true`
       : `${grepCmd} -F -i -- ${quotedQuery} ${target.apacheQuoted}`;
-    command = `(${grepCmd} -F -i -- ${quotedQuery} ${target.nginxQuoted} 2>/dev/null; rc=$?; if [ "$rc" -eq 2 ]; then ${apacheTail}; fi) | tail -n ${boundedMatches} | head -c ${boundedBytes}`;
+    command = `(${grepCmd} -F -i -- ${quotedQuery} ${target.nginxQuoted} 2>/dev/null; rc=$?; if [ "$rc" -eq 2 ]; then ${apacheTail}; fi) | tail -n ${tailBucket} | head -c ${boundedBytes}`;
   } else if (target.kind === 'php-fpm-latest') {
-    command = `log_file=$(ls -1t /var/log/php*-fpm.log 2>/dev/null | head -n 1); if [ -n "$log_file" ]; then ${grepCmd} -F -i -- ${quotedQuery} "$log_file" | tail -n ${boundedMatches} | head -c ${boundedBytes}; else printf 'No PHP-FPM log file found under /var/log/php*-fpm.log.\\n' >&2; exit 1; fi`;
+    command = `log_file=$(ls -1t /var/log/php*-fpm.log 2>/dev/null | head -n 1); if [ -n "$log_file" ]; then ${grepCmd} -F -i -- ${quotedQuery} "$log_file" | tail -n ${tailBucket} | head -c ${boundedBytes}; else printf 'No PHP-FPM log file found under /var/log/php*-fpm.log.\\n' >&2; exit 1; fi`;
   } else {
-    command = `${grepCmd} -F -i -- ${quotedQuery} ${target.quotedPath} | tail -n ${boundedMatches} | head -c ${boundedBytes}`;
+    command = `${grepCmd} -F -i -- ${quotedQuery} ${target.quotedPath} | tail -n ${tailBucket} | head -c ${boundedBytes}`;
   }
 
   return { command, boundedBytes };
@@ -660,6 +696,7 @@ export function buildDiagnosticLogSearchCommand(
 export function buildFail2banJailCommand(
   request: Fail2banJailRequest,
   execMode: SshExecMode,
+  profile?: PlatformProfile,
 ): { readonly command: string; readonly boundedBytes: number } {
   if (typeof request.jail !== 'string' || !FAIL2BAN_JAIL_REGEX.test(request.jail)) {
     throw new Error('Invalid Fail2Ban jail name.');
@@ -669,7 +706,7 @@ export function buildFail2banJailCommand(
     MAX_DIAGNOSTIC_LOG_BYTES,
   );
   return {
-    command: `${privCmd(execMode, 'fail2ban-client')} status ${posixQuote(request.jail)}`,
+    command: `${privCmd(execMode, 'fail2ban-client', profile)} status ${posixQuote(request.jail)}`,
     boundedBytes,
   };
 }
@@ -677,6 +714,7 @@ export function buildFail2banJailCommand(
 export function buildWordPressAuditCommand(
   request: WordPressAuditRequest,
   execMode: SshExecMode,
+  profile?: PlatformProfile,
 ): {
   readonly command: string;
   readonly user: string;
@@ -697,7 +735,7 @@ export function buildWordPressAuditCommand(
   }
 
   const prefix = sudoPrefix(execMode);
-  const statCmd = privCmd(execMode, 'stat');
+  const statCmd = privCmd(execMode, 'stat', profile);
   const confDir = `/home/${userCheck.value}/conf/web/${domainCheck.value}`;
   const pubDir = `/home/${userCheck.value}/web/${domainCheck.value}/public_html`;
   const pubQuoted = posixQuote(pubDir);

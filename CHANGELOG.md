@@ -6,20 +6,31 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
-- **Linux Host Control Plane (`'host'` toolset, `src/tools/host-ops.ts`, `6` read + `4` system tools):**
-  - Read-only tools (enabled in `ops` and `all`): `hestia_host_systemd_inspect`, `hestia_host_journal_read`, `hestia_host_resources_inspect`, `hestia_host_network_inspect`, `hestia_host_schedule_and_apt_inspect`, and `hestia_host_tls_audit`.
-  - Opt-in system mutation tools (gated on `'host'` + `'mutations'` + `HESTIACP_ALLOW_SYSTEM=true` + SSH + version parity + `dryRun` + dual-era human confirmation): `hestia_host_service_control` (with pre-flight syntax checks and `ssh`/`sshd`/`systemd-journald`/`rsyslog` excluded), `hestia_host_ids_ban_control` (Fail2Ban unban + CrowdSec ban/unban), `hestia_host_exim_queue_control`, and `hestia_host_maintenance_cleanup`.
-  - Updated `hestia_get_capabilities` (`hostReadTools`, `hostMutationTools`, `hostTools` in `surface`) with surface counts `33` (`minimal`), `63` (`ops`), `72` (`all` default read-only), `93` (`allowWrite`), and `118` (full opt-in).
-  - Added operational prompt `hestia_host_triage` (`10` -> `11` prompts).
+- **Platform Compatibility & Multi-Distro Foundation (`src/platform/profile.ts`, `src/transport/ssh/probe-registry.ts`, `src/cli/sudoers.ts`, `docs/platform-compatibility.md`):**
+  - Added per-target session-cached `PlatformProfile` probe (10-minute TTL, invalidated on SSH errors) detecting the official HestiaCP `1.10.10` 5-distro matrix (`Debian 12/13`, `Ubuntu 22.04/24.04/26.04`), `sudo` vs `sudo-rs` (`supportsRegex`), `gnu` vs `uutils` coreutils, `usrMerged`, firewall backend, IPv6 global addressing, HestiaCP stack, PHP-FPM versions, 35 resolved binaries, and companion toolkit status; unsupported OSes mark `compatibility: "untested"` with clean degradation.
+  - Added extensible read-only `probe-registry.ts`, `doctor --probe` platform metadata, `hestia_get_capabilities` cached per-target `platform` summaries (zero added latency when unprobed), and CI `platform-compat` workflow + fixtures across all 5 distributions.
+  - Added `hestiacp-mcp doctor --print-sudoers` generating 100% literal sudoers drop-ins compatible with classic `sudo 1.9.9+` and `sudo-rs` (zero PCRE regexes, zero mid-argument wildcards, zero `Defaults !requiretty`), plus regenerated `examples/sudoers.hestiacp-mcp.example`.
+- **Host Hardening Advisor & Unified Posture (`src/advisor/*`, `src/tools/serverops/scorecard.ts`, `src/tools/serverops/snapshot-diff.ts`):**
+  - Added `hestia_host_hardening_advisor` (`host` toolset, read-only) evaluating correlated effective-state `HX-<CAT>-NNN` checks (`SSH`, `KRN`, `FW`, `FS`, `PATCH`, `WEB`) with deterministic `riskScore` ranking, `lockoutRisk` guards, 2-way toolkit/distro remediation, and per-target `advisor.acceptedChecks` (`HESTIACP_ADVISOR_ACCEPTED_CHECKS` / `servers.json`).
+  - Unified `hestia_host_scorecard` onto the shared advisor engine + live operational telemetry, and upgraded `hestia_ops_snapshot` (`schemaVersion: 2`) / `hestia_ops_diff` with `hardeningRegressions` and `hardeningFixes`.
+- **Operational Host Intelligence & Toolkit Wrappers:**
+  - Added `hestia_host_access_inventory` (`host` read), `hestia_host_tuning_advisor` (`host` read), `hestia_docroot_exposure_scan` (`forensics` read, with pinned-IP HTTP `HEAD` confirmation), and `hestia_backup_freshness` (`diagnostics` read, RPO + `/backup` fill-rate forecast).
+  - Added `view: "security"` (`systemd-analyze security`) to `hestia_host_systemd_inspect`, server-side SHA-256 `duplicateSalts` check to `hestia_wordpress_audit`, and `action: "refresh_package_lists"` (`apt-get update`) to `hestia_host_maintenance_cleanup`.
+  - Added `hestia_backup_retention_preview` (`v-prune-backups --dry-run`), `hestia_backup_retention_apply` (`v-prune-backups --apply`), `hestia_exim_limit_status`, and `hestia_exim_limit_apply` (`v-add-exim-limit` with MCP-side `dryRun` preview) to `toolkit`.
+- **Linux Host Control Plane (`'host'` toolset, `src/tools/host-ops.ts`, `9` read + `4` system tools):**
+  - Baseline read-only tools (enabled in `ops` and `all`): `hestia_host_systemd_inspect`, `hestia_host_journal_read`, `hestia_host_resources_inspect`, `hestia_host_network_inspect`, `hestia_host_schedule_and_apt_inspect`, and `hestia_host_tls_audit`.
+  - Opt-in system mutation tools (gated on `'host'` + `'mutations'` + `HESTIACP_ALLOW_SYSTEM=true` + SSH + version parity + `dryRun` + dual-era human confirmation): `hestia_host_service_control` (with pre-flight syntax checks and `ssh`/`sshd`/`systemd-journald`/`rsyslog` excluded), `hestia_host_ids_ban_control` (Fail2Ban unban + CrowdSec ban/unban; fails closed with `SUDO_LITERAL_UNSUPPORTED` in SSH `sudo` mode), `hestia_host_exim_queue_control`, and `hestia_host_maintenance_cleanup`.
+  - Updated `hestia_get_capabilities` with surface counts `33` (`minimal`), `68` (`ops`), `79` (`all` default read-only), `101` (`allowWrite`), and `127` (full opt-in).
+  - Updated `hestia_host_triage` and added `hestia_hardening_review` (`10` -> `12` prompts total).
 - **Modular Documentation & Cross-Platform CI:**
-  - Refactored `README.md` into a lean landing page with dedicated `docs/tools-reference.md`, `docs/security-and-sudoers.md`, and `docs/multi-server-and-overlays.md` (included in `package.json` `"files"`).
-  - Expanded `.github/workflows/ci.yml` to verify both `ubuntu-latest` and `windows-latest` on Node 22.
+  - Refactored `README.md` into a lean landing page with dedicated `docs/tools-reference.md`, `docs/platform-compatibility.md`, `docs/security-and-sudoers.md`, and `docs/multi-server-and-overlays.md` (included in `package.json` `"files"`).
+  - Expanded `.github/workflows/ci.yml` to verify both `ubuntu-latest` and `windows-latest` on Node 22, and added `.github/workflows/platform-compat.yml` for the 5 official distros.
   - Added optional POSIX SSH ControlMaster support (`HESTIACP_SSH_CONTROL_MASTER` / `sshControlMaster`).
 
 ### Fixed & Security
 
 - **Host-Validated Vhost HTTP Probe Resolution (`hestia_vhost_http_probe`):** Resolved each domain's assigned IP from `v-list-sys-ips` + `v-list-web-domains` with strict canonical IPv4/IPv6 validation and `127.0.0.1` fallback instead of hardcoding `127.0.0.1`, eliminating `httpCode: 0` failures on interface-bound vhosts without accepting caller-supplied `--resolve` IPs.
-- **Zero-Privesc Sudoers Hardening (`examples/sudoers.hestiacp-mcp.example`):** Removed unsafe `sysctl *` and `tail -n *` wildcard globs, replaced with explicit per-key `/usr/sbin/sysctl -n <key>` reads and `sudo >= 1.9.10` anchored PCRE patterns, updated IPv6 firewall checks to `/usr/sbin/ip6tables -S INPUT` and `/usr/sbin/nft list tables ip6`, aligned MariaDB read-only rules, and added commented opt-in Host Control Plane rules.
+- **100% Literal Sudoers & Bucketed Arguments (`examples/sudoers.hestiacp-mcp.example`):** Replaced PCRE `^...$` regexes and wildcards with 100% literal rules and fixed line buckets (`50 | 100 | 200 | 500` on `hestia_tail_log` and `hestia_search_logs`; `50 | 100 | 200` on `hestia_host_journal_read`), added explicit per-key `/usr/sbin/sysctl -n <key>` reads, IPv6 `/usr/sbin/ip6tables -S INPUT` and `/usr/sbin/nft list tables ip6`, and fail-closed `SUDO_LITERAL_UNSUPPORTED` on variable-IP IDS actions in `sudo` mode.
 - **Single Version Source:** Centralized `1.10.10` inside `src/catalog/generated-catalog.ts` via `VERIFIED_HESTIA_VERSION` and refactored `src/tools/serverops/` and `src/transport/ssh/` into modular files with shared helpers (`src/tools/shared.ts`).
 
 ## [0.8.0] - 2026-12-03

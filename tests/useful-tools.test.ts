@@ -316,7 +316,7 @@ describe('hestiacp-useful-tools integration & upgrade assistant', () => {
         allowSystem: true,
         allowNonInteractiveConfirm: false,
       }),
-    ).toBe(13);
+    ).toBe(15);
 
     async function setupMutationSurface(options: {
       readonly allowWrite?: boolean;
@@ -410,9 +410,13 @@ describe('hestiacp-useful-tools integration & upgrade assistant', () => {
       structuredContent: { reasonCode: 'RISK_NOT_ALLOWED' },
     });
 
-    const writeSurface = await setupMutationSurface({ allowWrite: true });
+    const writeSurface = await setupMutationSurface({
+      allowWrite: true,
+      binaries: ['v-fix-web-permissions', 'v-restic-manager', 'v-prune-backups'],
+    });
     const writeListed = await writeSurface.client.listTools();
     expect(writeListed.tools.map((t) => t.name).sort()).toEqual([
+      'hestia_backup_retention_apply',
       'hestia_fix_web_permissions',
       'hestia_restic_export_tar',
     ]);
@@ -486,6 +490,7 @@ describe('hestiacp-useful-tools integration & upgrade assistant', () => {
     });
     expect((await strictSystem.client.listTools()).tools.map((t) => t.name).sort()).toEqual([
       'hestia_clean_garbage',
+      'hestia_exim_limit_apply',
       'hestia_fail2ban_optimize',
       'hestia_fail2ban_unban',
       'hestia_github_mirror_sync',
@@ -703,5 +708,140 @@ describe('hestiacp-useful-tools integration & upgrade assistant', () => {
       exitCode: 1,
       policyOutcome: 'blocked',
     });
+  });
+
+  it('supports backup retention preview/apply and exim limit status/apply with MCP dryRun diff preview', async () => {
+    const { client, executed } = await setupSsh({
+      binaries: ['v-prune-backups', 'v-add-exim-limit'],
+      customHandler: (cmd) => {
+        if (cmd.includes('---OS_RELEASE---')) {
+          return { exitCode: 0, stdout: "---OS_RELEASE---\nID=debian\nVERSION_ID=\"12\"\n", stderr: '' };
+        }
+        if (cmd.includes('---TEMPLATE---')) {
+          return {
+            exitCode: 0,
+            stdout: [
+              '---TEMPLATE---',
+              'TEMPLATE_EXISTS=yes',
+              '42:ratelimit = 200 / 1h / per_addr',
+              '---MESSAGE_SIZE_LIMIT---',
+              'message_size_limit = 50M',
+              '---CRON---',
+              '/etc/cron.d/exim-limit',
+              '---TOOLKIT---',
+              'TOOLKIT_EXIM_LIMIT=1',
+            ].join('\n'),
+            stderr: '',
+          };
+        }
+        if (cmd.includes('v-prune-backups')) {
+          return { exitCode: 0, stdout: 'DRY_RUN would remove 2 backups\n', stderr: '' };
+        }
+        return { exitCode: 0, stdout: 'OK\n', stderr: '' };
+      },
+    });
+
+    const preview = await client.callTool({
+      name: 'hestia_backup_retention_preview',
+      arguments: { user: 'alice' },
+    });
+    expect(preview.isError).not.toBe(true);
+    expect(
+      executed.some(
+        (c) => c === "sudo -n /usr/local/hestia/bin/v-prune-backups 'alice' '--dry-run'",
+      ),
+    ).toBe(true);
+
+    const eximStatus = await client.callTool({
+      name: 'hestia_exim_limit_status',
+      arguments: {},
+    });
+    expect(eximStatus.isError).not.toBe(true);
+    expect(eximStatus.structuredContent).toMatchObject({
+      ok: true,
+      templateExists: true,
+      messageSizeLimit: '50M',
+      cronConfigured: true,
+      toolkitEximLimitInstalled: true,
+    });
+
+    const baseTarget = makeSshTarget();
+    const mutPolicy = {
+      ...baseTarget.policy,
+      allowWrite: true,
+      allowSystem: true,
+      allowNonInteractiveConfirm: true,
+    };
+    const mutTarget: SshTargetConfig = { ...baseTarget, policy: mutPolicy };
+    const mutExecuted: string[] = [];
+    const mutRunner: SshCommandRunner = async (_file, argv) => {
+      const cmd = argv[argv.length - 1] ?? '';
+      mutExecuted.push(cmd);
+      if (cmd.includes('hestia.conf')) {
+        return { exitCode: 0, stdout: "VERSION='1.10.10'\n", stderr: '' };
+      }
+      if (cmd === 'ls -1 /usr/local/hestia/bin') {
+        return { exitCode: 0, stdout: 'v-prune-backups\nv-add-exim-limit\n', stderr: '' };
+      }
+      return { exitCode: 0, stdout: 'OK', stderr: '' };
+    };
+    const mutRegistry = new TargetRegistry(mutPolicy, [mutTarget]);
+    const mutServer = createHestiaMcpServer({
+      registry: mutRegistry,
+      transportFactory: (cfg) => new SshHestiaTransport(cfg as SshTargetConfig, mutRunner),
+    });
+    const mutClient = new Client({ name: 'useful-new-mut', version: '0.8.0' });
+    const [cTx, sTx] = InMemoryTransport.createLinkedPair();
+    await mutServer.connect(sTx);
+    await mutClient.connect(cTx);
+    cleanups.push(async () => {
+      await mutClient.close();
+      await mutServer.close();
+    });
+
+    const pruneNeedsConfirm = await mutClient.callTool({
+      name: 'hestia_backup_retention_apply',
+      arguments: { user: 'alice' },
+    });
+    expect(pruneNeedsConfirm.isError).toBe(true);
+    expect((pruneNeedsConfirm.structuredContent as { reasonCode: string }).reasonCode).toBe(
+      'CONFIRMATION_REQUIRED',
+    );
+
+    const pruneApply = await mutClient.callTool({
+      name: 'hestia_backup_retention_apply',
+      arguments: { user: 'alice', confirm: true },
+    });
+    expect(pruneApply.isError).not.toBe(true);
+    expect(
+      mutExecuted.some(
+        (c) => c === "sudo -n /usr/local/hestia/bin/v-prune-backups 'alice' '--apply'",
+      ),
+    ).toBe(true);
+
+    const eximDry = await mutClient.callTool({
+      name: 'hestia_exim_limit_apply',
+      arguments: { dryRun: true },
+    });
+    expect(eximDry.isError).not.toBe(true);
+    const eximDrySc = eximDry.structuredContent as {
+      dryRun: boolean;
+      backupPath: string;
+      expectedChanges: string[];
+      confirmationToken: string;
+    };
+    expect(eximDrySc.dryRun).toBe(true);
+    expect(eximDrySc.backupPath).toBe('/etc/exim4/exim4.conf.template.bak');
+    expect(eximDrySc.expectedChanges.length).toBeGreaterThan(0);
+    expect(eximDrySc.confirmationToken).toBeTruthy();
+
+    const eximExec = await mutClient.callTool({
+      name: 'hestia_exim_limit_apply',
+      arguments: { confirm: true, confirmationToken: eximDrySc.confirmationToken },
+    });
+    expect(eximExec.isError).not.toBe(true);
+    expect(
+      mutExecuted.some((c) => c === 'sudo -n /usr/local/hestia/bin/v-add-exim-limit'),
+    ).toBe(true);
   });
 });

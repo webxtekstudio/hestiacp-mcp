@@ -6,19 +6,24 @@ import { DIAGNOSTIC_LOG_IDS } from '../security/types.js';
 import { validateArgValue } from '../security/validators.js';
 import type { ExecutionResult } from '../transport/types.js';
 import type { HestiaExecutor } from './executor.js';
+import {
+  BACKUP_FRESHNESS_TOOL_COUNT,
+  registerBackupFreshnessTool,
+} from './host/backup-freshness.js';
 import { reportToolProgress } from './mcp-context.js';
 import {
   executeCatalogRead,
   extractParsedRecord,
   FORBIDDEN_JSON_KEYS,
   parseMarkerSections,
+  roundToLineBucket,
   runWithConcurrency,
   safeJsonParse,
   targetIdField,
   wrapUntrustedOutput,
 } from './shared.js';
 
-export const DIAGNOSTIC_TOOL_COUNT = 4;
+export const DIAGNOSTIC_TOOL_COUNT = 4 + BACKUP_FRESHNESS_TOOL_COUNT;
 
 const DIAGNOSTIC_READ_ANNOTATIONS: ToolAnnotations = {
   readOnlyHint: true,
@@ -193,16 +198,16 @@ export function registerDiagnosticTools(
     {
       title: 'Tail Allowlisted Server Log',
       description:
-        'Read the trailing lines (1-200) of an allowlisted service or domain error log over SSH with byte capping and secret redaction.',
+        'Read the trailing lines (1-500, rounded up to sudoers-safe buckets 50/100/200/500) of an allowlisted service or domain error log over SSH with byte capping and secret redaction.',
       inputSchema: z.object({
         logId: z.enum(DIAGNOSTIC_LOG_IDS).describe('Allowlisted log identifier.'),
         lines: z
           .number()
           .int()
           .min(1)
-          .max(200)
+          .max(500)
           .optional()
-          .describe('Number of trailing lines to fetch (1-200, default 50).'),
+          .describe('Number of trailing lines to fetch (1-500, default 50; bucketed to 50/100/200/500).'),
         domain: z
           .string()
           .max(255)
@@ -219,6 +224,7 @@ export function registerDiagnosticTools(
     },
     async ({ logId, lines, domain, phpVersion, targetId }) => {
       const effectiveLines = lines ?? 50;
+      const linesBucket = roundToLineBucket(effectiveLines);
 
       let validatedDomain: string | undefined;
       if (logId === 'domain-error') {
@@ -274,7 +280,7 @@ export function registerDiagnosticTools(
         const result = await transport.readDiagnosticLog({
           targetId: target.id,
           logId,
-          lines: effectiveLines,
+          lines: linesBucket,
           ...(validatedDomain !== undefined ? { domain: validatedDomain } : {}),
           ...(phpVersion !== undefined && logId === 'php-fpm' ? { phpVersion } : {}),
           timeoutMs: target.policy.timeoutMs,
@@ -307,6 +313,7 @@ export function registerDiagnosticTools(
             ...(formatted.structuredContent ?? {}),
             logId,
             lines: effectiveLines,
+            linesBucket,
             ...(validatedDomain ? { domain: validatedDomain } : {}),
           },
         };
@@ -1036,4 +1043,6 @@ export function registerDiagnosticTools(
       };
     },
   );
+
+  registerBackupFreshnessTool(server, executor);
 }

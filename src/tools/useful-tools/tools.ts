@@ -6,10 +6,18 @@ import type {
 } from '../../config/target-registry.js';
 import { redactError, redactText } from '../../security/redact.js';
 import { validateArgValue } from '../../security/validators.js';
+import { OPS_PROBE_IDS, registerOpsProbes } from '../../transport/ssh/ops-probes.js';
 import type { HestiaExecutor } from '../executor.js';
 import { buildExecutorMcpContext } from '../mcp-context.js';
+import {
+  parseMarkerSections,
+  sshRequiredResult,
+  wrapUntrustedOutput,
+} from '../shared.js';
 import type { ToolkitScriptName } from './catalog.js';
 import { detectToolkitCapabilities } from './detect.js';
+
+registerOpsProbes();
 
 const TOOLKIT_READ_ANNOTATIONS: ToolAnnotations = {
   readOnlyHint: true,
@@ -207,7 +215,7 @@ async function executeCheckedToolkitScript(options: {
   }
 }
 
-export const USEFUL_TOOLS_COUNT = 9;
+export const USEFUL_TOOLS_COUNT = 11;
 
 /**
  * Registers status detection and read-only wrappers for webxtekstudio/hestiacp-useful-tools.
@@ -675,10 +683,152 @@ export function registerUsefulTools(
       }
     },
   );
+
+  server.registerTool(
+    'hestia_backup_retention_preview',
+    {
+      title: 'Preview Backup Retention Pruning (Toolkit)',
+      description:
+        'Run read-only v-prune-backups --dry-run over SSH (optionally scoped to one HestiaCP user) to preview backups eligible for retention pruning.',
+      inputSchema: z.object({
+        user: z
+          .string()
+          .min(1)
+          .max(64)
+          .optional()
+          .describe('Optional HestiaCP username to scope the retention preview.'),
+        targetId: targetIdField,
+      }),
+      annotations: TOOLKIT_READ_ANNOTATIONS,
+    },
+    async ({ user, targetId }) => {
+      let validatedUser: string | undefined;
+      if (user !== undefined) {
+        const userCheck = validateArgValue('user', user);
+        if (!userCheck.ok) {
+          return invalidToolkitArgs(userCheck.error);
+        }
+        validatedUser = userCheck.value;
+      }
+
+      return executeCheckedToolkitScript({
+        executor,
+        targetId,
+        scriptName: 'v-prune-backups',
+        args: [...(validatedUser ? [validatedUser] : []), '--dry-run'],
+        longRunning: true,
+      });
+    },
+  );
+
+  server.registerTool(
+    'hestia_exim_limit_status',
+    {
+      title: 'Inspect Exim4 Rate-Limit & Size Policy Status',
+      description:
+        'Inspect /etc/exim4/exim4.conf.template rate-limit markers, live exim -bP message_size_limit, Exim limit monitor cron presence, and v-add-exim-limit toolkit availability over SSH.',
+      inputSchema: z.object({
+        targetId: targetIdField,
+      }),
+      annotations: TOOLKIT_READ_ANNOTATIONS,
+    },
+    async ({ targetId }) => {
+      const resolved = await executor.resolveTargetTransport(
+        targetId,
+        'hestia_exim_limit_status',
+      );
+      if (!resolved.ok) {
+        return resolved.errorResult;
+      }
+
+      const { target, transport, detectedVersion, versionDriftWarning, secrets } = resolved;
+      if (transport.kind !== 'ssh' || !transport.executeRegisteredProbe) {
+        return sshRequiredResult(
+          target.id,
+          'Inspecting Exim4 rate-limit status requires an SSH target transport.',
+        );
+      }
+
+      try {
+        const res = await transport.executeRegisteredProbe({
+          targetId: target.id,
+          probeId: OPS_PROBE_IDS.eximLimitStatus,
+          timeoutMs: target.policy.timeoutMs,
+          maxOutputBytes: 65_536,
+        });
+
+        const sections = parseMarkerSections(
+          redactText(res.stdout, secrets),
+          /^---([A-Z0-9_]+)---$/,
+        );
+        const templateLines = (sections['TEMPLATE'] ?? [])
+          .map((l) => l.trim())
+          .filter((l) => l.length > 0);
+        const templateExists = templateLines.some((l) => l === 'TEMPLATE_EXISTS=yes');
+        const templateMarkers = templateLines.filter((l) => !l.startsWith('TEMPLATE_EXISTS='));
+
+        const sizeLine = (sections['MESSAGE_SIZE_LIMIT'] ?? [])
+          .map((l) => l.trim())
+          .find((l) => l.length > 0);
+        const messageSizeLimit =
+          sizeLine && sizeLine !== 'EXIM_BP_UNAVAILABLE'
+            ? sizeLine.replace(/^message_size_limit\s*=\s*/i, '').trim()
+            : null;
+
+        const cronFiles = (sections['CRON'] ?? [])
+          .map((l) => l.trim())
+          .filter((l) => l.length > 0);
+        const toolkitLine = (sections['TOOLKIT'] ?? [])
+          .map((l) => l.trim())
+          .find((l) => l.startsWith('TOOLKIT_EXIM_LIMIT='));
+        const toolkitEximLimitInstalled = toolkitLine === 'TOOLKIT_EXIM_LIMIT=1';
+
+        const textLines: string[] = [];
+        if (versionDriftWarning) {
+          textLines.push(`[VERSION DRIFT WARNING] ${versionDriftWarning}`);
+        }
+        textLines.push(
+          `Exim Limit Status (${target.id}): templateExists=${templateExists}, markers=${templateMarkers.length}, messageSizeLimit=${messageSizeLimit ?? 'unavailable'}, cronFiles=${cronFiles.length}, toolkitInstalled=${toolkitEximLimitInstalled}.`,
+        );
+        if (templateMarkers.length > 0) {
+          textLines.push(wrapUntrustedOutput('exim4-template-markers', templateMarkers.join('\n')));
+        }
+
+        return {
+          content: [{ type: 'text', text: textLines.join('\n\n') }],
+          structuredContent: {
+            ok: res.ok,
+            targetId: target.id,
+            templateExists,
+            templateMarkers,
+            messageSizeLimit,
+            cronFiles,
+            cronConfigured: cronFiles.length > 0,
+            toolkitEximLimitInstalled,
+            detectedVersion,
+            ...(versionDriftWarning ? { versionDriftWarning } : {}),
+          },
+          ...(res.ok ? {} : { isError: true }),
+        };
+      } catch (error) {
+        const reason = redactError(error, secrets);
+        return {
+          content: [{ type: 'text', text: reason }],
+          structuredContent: {
+            ok: false,
+            targetId: target.id,
+            reasonCode: 'TRANSPORT_ERROR',
+            reason,
+          },
+          isError: true,
+        };
+      }
+    },
+  );
 }
 
-export const WRITE_TOOLKIT_TOOL_COUNT = 2;
-export const SYSTEM_TOOLKIT_TOOL_COUNT = 11;
+export const WRITE_TOOLKIT_TOOL_COUNT = 3;
+export const SYSTEM_TOOLKIT_TOOL_COUNT = 12;
 
 export function countToolkitMutationTools(caps: EffectiveSurfaceCapabilities): number {
   return (
@@ -844,6 +994,67 @@ export function registerUsefulMutationTools(
         return executor.executeToolkitMutation({
           targetId,
           scriptName: 'v-restic-manager',
+          args,
+          risk: 'write',
+          longRunning: true,
+          dryRun,
+        });
+      },
+    );
+
+    server.registerTool(
+      'hestia_backup_retention_apply',
+      {
+        title: 'Apply Backup Retention Pruning (Toolkit)',
+        description:
+          'Run v-prune-backups --apply over SSH (optionally scoped to one HestiaCP user). Requires HESTIACP_ALLOW_WRITE=true and explicit confirm=true (or dryRun=true).',
+        inputSchema: z.object({
+          user: z
+            .string()
+            .min(1)
+            .max(64)
+            .optional()
+            .describe('Optional HestiaCP username to scope backup pruning.'),
+          dryRun: dryRunField,
+          confirm: z
+            .boolean()
+            .optional()
+            .describe('Must be true to execute v-prune-backups --apply when dryRun is not true.'),
+          targetId: targetIdField,
+        }),
+        annotations: TOOLKIT_WRITE_ANNOTATIONS,
+      },
+      async ({ user, dryRun, confirm, targetId }) => {
+        let validatedUser: string | undefined;
+        if (user !== undefined) {
+          const userCheck = validateArgValue('user', user);
+          if (!userCheck.ok) {
+            return invalidToolkitArgs(userCheck.error);
+          }
+          validatedUser = userCheck.value;
+        }
+
+        const args = [...(validatedUser ? [validatedUser] : []), '--apply'];
+
+        if (!dryRun && confirm !== true) {
+          const reason =
+            'Applying backup retention pruning (v-prune-backups --apply) deletes expired backups. Preview with hestia_backup_retention_preview or dryRun=true, then re-submit with confirm=true.';
+          return {
+            content: [{ type: 'text', text: reason }],
+            structuredContent: {
+              ok: false,
+              command: 'v-prune-backups',
+              reasonCode: 'CONFIRMATION_REQUIRED',
+              reason,
+              args,
+            },
+            isError: true,
+          };
+        }
+
+        return executor.executeToolkitMutation({
+          targetId,
+          scriptName: 'v-prune-backups',
           args,
           risk: 'write',
           longRunning: true,
@@ -1176,5 +1387,83 @@ export function registerUsefulMutationTools(
       args: [],
       longRunning: true,
     });
+
+    server.registerTool(
+      'hestia_exim_limit_apply',
+      {
+        title: 'Apply Exim4 Outbound Rate & Size Limits (Toolkit)',
+        description:
+          'Run v-add-exim-limit over SSH to configure Exim4 outbound rate limiting, message_size_limit, and queue monitor cron. Because v-add-exim-limit has no native --dry-run, dryRun=true returns an MCP-side expected diff and backup path preview. Requires HESTIACP_ALLOW_SYSTEM=true and human confirmation.',
+        inputSchema: z.object({
+          dryRun: dryRunField,
+          confirm: confirmField,
+          confirmationToken: confirmationTokenField,
+          targetId: targetIdField,
+        }),
+        annotations: TOOLKIT_SYSTEM_ANNOTATIONS,
+      },
+      async ({ dryRun, confirm, confirmationToken, targetId }, ctx) => {
+        const result = await executor.executeToolkitMutation({
+          targetId,
+          scriptName: 'v-add-exim-limit',
+          args: [],
+          risk: 'system',
+          longRunning: false,
+          dryRun,
+          confirm,
+          confirmationToken,
+          mcpContext: buildExecutorMcpContext(server, ctx),
+        });
+
+        if (
+          dryRun &&
+          'content' in result &&
+          Array.isArray(result.content) &&
+          result.structuredContent &&
+          (result.structuredContent as Record<string, unknown>)['dryRun'] === true
+        ) {
+          const backupPath = '/etc/exim4/exim4.conf.template.bak';
+          const expectedChanges = [
+            'Backup /etc/exim4/exim4.conf.template -> /etc/exim4/exim4.conf.template.bak',
+            '+ Configure outbound per-address ratelimit ACL and message_size_limit in /etc/exim4/exim4.conf.template',
+            '+ Install Exim queue monitor cron job',
+            '+ Reload exim4 service after config update',
+          ];
+          const existingText: string[] = [];
+          for (const item of result.content) {
+            if (
+              item !== null &&
+              typeof item === 'object' &&
+              'type' in item &&
+              item.type === 'text' &&
+              'text' in item &&
+              typeof item.text === 'string'
+            ) {
+              existingText.push(item.text);
+            }
+          }
+          return {
+            ...result,
+            content: [
+              {
+                type: 'text',
+                text: [
+                  ...existingText,
+                  `Expected backup path: ${backupPath}`,
+                  `Expected changes:\n${expectedChanges.join('\n')}`,
+                ].join('\n\n'),
+              },
+            ],
+            structuredContent: {
+              ...(result.structuredContent as Record<string, unknown>),
+              backupPath,
+              expectedChanges,
+            },
+          };
+        }
+
+        return result;
+      },
+    );
   }
 }

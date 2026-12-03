@@ -114,4 +114,18 @@ export const TOOLKIT_WRAPPERS: readonly ToolkitWrapperSpec[] = [
     longRunning: true,
     supportsJson: false,
   },
+  {
+    scriptName: 'v-prune-backups',
+    risk: 'write',
+    summary: 'Preview (--dry-run) or apply (--apply) HestiaCP backup retention pruning via v-prune-backups.',
+    longRunning: true,
+    supportsJson: false,
+  },
+  {
+    scriptName: 'v-add-exim-limit',
+    risk: 'system',
+    summary: 'Apply Exim4 outbound rate limits, message_size_limit, and queue monitor cron via v-add-exim-limit.',
+    longRunning: false,
+    supportsJson: false,
+  },
 ];

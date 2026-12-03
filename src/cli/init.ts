@@ -281,13 +281,15 @@ function formatInitHelp(): string {
     '  --target     default',
     '',
     'Toolsets:',
-    '  ops          63 read-only HestiaCP + Linux host inspection tools (default)',
+    '  ops          68 read-only HestiaCP + Linux host intelligence tools (default)',
     '  minimal      33 core + knowledge tools for lean LLM context budgets',
-    '  all          72 read-only tools (plus opt-in mutations up to 118 when policy flags are set)',
+    '  all          79 read-only tools (101 with allowWrite, 127 full opt-in when policy flags are set)',
     '',
     'Notes:',
     '  Emits configuration snippets to stdout only (zero disk writes, never reads local secrets).',
     '  Optional on POSIX SSH: set HESTIACP_SSH_CONTROL_MASTER=true to reuse SSH ControlMaster sockets.',
+    '  After init, run `hestiacp-mcp doctor --print-sudoers --probe` to generate a literal sudoers file for your host.',
+    '  Per-target accepted hardening check IDs (HX-*-*) can be set via `advisor.acceptedChecks` in servers.json.',
     '',
   ].join('\n');
 }
@@ -319,12 +321,13 @@ function formatHumanOutput(report: InitReport): string {
   lines.push('# Security & tuning reminders:');
   if (report.transport === 'ssh') {
     lines.push('# - Keep StrictHostKeyChecking=yes and pin host keys in known_hosts.');
-    lines.push('# - Restrict SSH key permissions (0600) and install least-privilege sudoers (0440).');
+    lines.push('# - Restrict SSH key permissions (0600) and generate a literal sudoers drop-in with `hestiacp-mcp doctor --print-sudoers --probe`.');
     lines.push('# - Optional on POSIX: set HESTIACP_SSH_CONTROL_MASTER=true to reuse SSH control sockets across probes.');
   } else {
     lines.push('# - Never commit plaintext API credentials; supply HESTIACP_ACCESS_KEY and HESTIACP_SECRET_KEY via env or accessKeyEnv/secretKeyEnv.');
   }
-  lines.push('# - For lean LLM context budgets, pass `--toolsets minimal` (33 tools instead of 63 in `ops`).');
+  lines.push('# - Optionally add `"advisor": { "acceptedChecks": ["HX-FS-005"] }` per target in servers.json for intentional check waivers.');
+  lines.push('# - For lean LLM context budgets, pass `--toolsets minimal` (33 tools instead of 68 in `ops`).');
   lines.push('# - Run `hestiacp-mcp doctor --security` after configuring your environment.');
 
   return `${lines.join('\n')}\n`;

@@ -153,11 +153,12 @@ describe('diagnostic read-only tools', () => {
     return { client };
   }
 
-  it('registers all 4 diagnostic tools with readOnlyHint annotations', async () => {
+  it('registers all 5 diagnostic tools with readOnlyHint annotations', async () => {
     const { client } = await setupSshDiagnostics(() => ({ exitCode: 0, stdout: '', stderr: '' }));
     const listed = await client.listTools();
     expect(listed.tools).toHaveLength(DIAGNOSTIC_TOOL_COUNT);
     expect(listed.tools.map((t) => t.name).sort()).toEqual([
+      'hestia_backup_freshness',
       'hestia_exim_queue_status',
       'hestia_health_snapshot',
       'hestia_ssl_expiry_audit',
@@ -190,6 +191,12 @@ describe('diagnostic read-only tools', () => {
       arguments: { logId: 'nginx-error', lines: 25 },
     });
     expect(okLog.isError).not.toBe(true);
+    expect(okLog.structuredContent).toMatchObject({
+      ok: true,
+      logId: 'nginx-error',
+      lines: 25,
+      linesBucket: 50,
+    });
     const textBlock = okLog.content[0];
     expect(textBlock?.type).toBe('text');
     if (textBlock?.type === 'text') {
@@ -197,7 +204,7 @@ describe('diagnostic read-only tools', () => {
       expect(textBlock.text).not.toContain('SuperSecret99');
       expect(textBlock.text).toContain(REDACTED_MARKER);
     }
-    expect(executed.some((c) => c.includes("tail -n 25 -- '/var/log/nginx/error.log'"))).toBe(true);
+    expect(executed.some((c) => c.includes("tail -n 50 -- '/var/log/nginx/error.log'"))).toBe(true);
 
     const badDomain = await client.callTool({
       name: 'hestia_tail_log',

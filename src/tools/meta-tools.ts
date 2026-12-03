@@ -1,5 +1,6 @@
 import type { McpServer, ToolAnnotations } from '@modelcontextprotocol/server';
 import { z } from 'zod';
+import { ADVISOR_TOOL_COUNT } from '../advisor/engine.js';
 import {
   describeCommand,
   formatCommandUsage,
@@ -11,11 +12,17 @@ import {
 import type { RiskClass } from '../catalog/types.js';
 import { COMMAND_DOMAINS, RISK_CLASSES } from '../catalog/types.js';
 import type { TargetRegistry } from '../config/target-registry.js';
+import {
+  getPlatformCompatibility,
+  OFFICIAL_SUPPORTED_DISTROS,
+} from '../platform/profile.js';
 import { countCuratedMutationTools, CURATED_TOOL_COUNT } from './curated/index.js';
 import { DIAGNOSTIC_TOOL_COUNT } from './diagnostics.js';
 import type { HestiaExecutor } from './executor.js';
 import { FORENSICS_TOOL_COUNT } from './forensics.js';
 import { GUIDE_TOOL_COUNT } from './guide-tool.js';
+import { HOST_ACCESS_TOOL_COUNT } from './host/access-inventory.js';
+import { HOST_TUNING_TOOL_COUNT } from './host/tuning-advisor.js';
 import { countHostMutationTools, HOST_READ_TOOL_COUNT } from './host-ops.js';
 import { buildExecutorMcpContext, clientSupportsFormElicitation } from './mcp-context.js';
 import { SERVEROPS_TOOL_COUNT } from './serverops.js';
@@ -396,7 +403,12 @@ export function registerMetaTools(
       const diagnosticTools = diagnosticsEnabled ? DIAGNOSTIC_TOOL_COUNT : 0;
       const forensicsTools = forensicsEnabled ? FORENSICS_TOOL_COUNT : 0;
       const serverOpsTools = serverOpsEnabled ? SERVEROPS_TOOL_COUNT : 0;
-      const hostReadTools = hostEnabled ? HOST_READ_TOOL_COUNT : 0;
+      const hostReadTools = hostEnabled
+        ? HOST_READ_TOOL_COUNT +
+          ADVISOR_TOOL_COUNT +
+          HOST_ACCESS_TOOL_COUNT +
+          HOST_TUNING_TOOL_COUNT
+        : 0;
       const hostMutationTools =
         hostEnabled && mutationsEnabled ? countHostMutationTools(effectiveCaps) : 0;
       const hostTools = hostReadTools + hostMutationTools;
@@ -431,12 +443,50 @@ export function registerMetaTools(
       const enabledToolsets = effectiveCaps.enabledToolsets ?? [...registry.getEnabledToolsets()];
       const elicitationSupportedByClient = clientSupportsFormElicitation(server, ctx);
 
+      const targetsWithPlatform = targets.map((target) => {
+        const cachedProfile = executor.getCachedPlatformProfile?.(target.id);
+        if (cachedProfile) {
+          const compat = getPlatformCompatibility(cachedProfile);
+          return {
+            ...target,
+            platform: {
+              probed: true as const,
+              compatibility: compat.compatibility,
+              os: cachedProfile.os,
+              sudo: cachedProfile.sudo,
+              coreutils: cachedProfile.coreutils,
+              usrMerged: cachedProfile.usrMerged,
+              firewall: cachedProfile.firewall,
+              ipv6: cachedProfile.ipv6,
+              hestiaStack: cachedProfile.hestiaStack,
+              phpVersions: cachedProfile.phpVersions,
+              toolkit: cachedProfile.toolkit,
+              probedAt: cachedProfile.probedAt,
+              warnings: compat.warnings,
+              notes: compat.notes,
+            },
+          };
+        }
+        return {
+          ...target,
+          platform: {
+            probed: false as const,
+            compatibility: 'unprobed' as const,
+            supportedMatrix: OFFICIAL_SUPPORTED_DISTROS,
+            note:
+              target.transport === 'ssh'
+                ? 'Not yet probed in this session; runs lazily on first SSH host/advisor probe or via doctor --probe.'
+                : 'Platform probing is available on SSH targets only.',
+          },
+        };
+      });
+
       const payload = {
         ok: true,
         catalog,
         defaultTargetId: registry.getDefaultTargetId(),
         defaultPolicy,
-        targets,
+        targets: targetsWithPlatform,
         overlay: {
           enabled: overlay.rootDir.length > 0,
           commandCount: overlay.commands.length,
@@ -468,10 +518,15 @@ export function registerMetaTools(
       };
 
       const targetSummary =
-        targets.length === 0
+        targetsWithPlatform.length === 0
           ? 'No targets configured.'
-          : targets
-              .map((target) => `${target.id} (${target.transport}: ${target.endpoint}, expected=${target.expectedVersion})`)
+          : targetsWithPlatform
+              .map((target) => {
+                const platLabel = target.platform.probed
+                  ? `${target.platform.os.id} ${target.platform.os.versionId} [${target.platform.compatibility}]`
+                  : target.platform.compatibility;
+                return `${target.id} (${target.transport}: ${target.endpoint}, expected=${target.expectedVersion}, platform=${platLabel})`;
+              })
               .join('; ');
 
       const text = [

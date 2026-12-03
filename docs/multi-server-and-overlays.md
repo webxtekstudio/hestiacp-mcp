@@ -1,6 +1,6 @@
 # Multi-Server Profiles, Environment Variables & Overlays
 
-`@webxtekstudio/hestiacp-mcp` supports single-target environment configuration, isolated multi-server profiles (`HESTIACP_SERVERS_FILE`), and upgrade-safe administrator overlays (`HESTIACP_OVERLAY_DIR`).
+`@webxtekstudio/hestiacp-mcp` supports single-target environment configuration, isolated multi-server profiles (`HESTIACP_SERVERS_FILE`), per-target advisor check waivers (`advisor.acceptedChecks`), and upgrade-safe administrator overlays (`HESTIACP_OVERLAY_DIR`).
 
 ## Environment Variables Reference
 
@@ -13,6 +13,7 @@
 | `HESTIACP_TOOLSETS` | `all` | Preset (`all`, `minimal`, `ops`) or comma-separated toolset names |
 | `HESTIACP_AUDIT_LOG` | Unset | Optional symlink-safe JSONL audit ledger path (`0600` on POSIX) |
 | `HESTIACP_EXPECTED_VERSION` | `1.10.10` | Expected HestiaCP version for drift checks |
+| `HESTIACP_ADVISOR_ACCEPTED_CHECKS` | Unset | Comma-separated accepted hardening check IDs (`HX-<AREA>-<NNN>`, max `100`) |
 | `HESTIACP_ALLOW_WRITE` | `false` | Policy opt-in for `write` risk tools |
 | `HESTIACP_ALLOW_DESTRUCTIVE` | `false` | Policy opt-in for `destructive` risk tools |
 | `HESTIACP_ALLOW_SYSTEM` | `false` | Policy opt-in for `system` risk tools |
@@ -36,7 +37,7 @@
 
 ## Multi-Server Profiles (`HESTIACP_SERVERS_FILE`)
 
-Manage multiple HestiaCP servers with isolated per-target policies and environment-variable secret indirection (`accessKeyEnv` / `secretKeyEnv`):
+Manage multiple HestiaCP servers with isolated per-target policies, environment-variable secret indirection (`accessKeyEnv` / `secretKeyEnv`), and optional `advisor.acceptedChecks`:
 
 ```json
 {
@@ -54,6 +55,9 @@ Manage multiple HestiaCP servers with isolated per-target policies and environme
         "allowWrite": false,
         "allowDestructive": false,
         "allowSystem": false
+      },
+      "advisor": {
+        "acceptedChecks": ["HX-FS-005"]
       }
     },
     "staging-api": {
@@ -71,6 +75,14 @@ Manage multiple HestiaCP servers with isolated per-target policies and environme
 
 - On POSIX, `HESTIACP_SERVERS_FILE` must be a regular non-symlink file with permissions `0600` or `0400`.
 - Up to `64` targets are supported; inspect health and version drift across all targets at once with `hestia_fleet_health_matrix`.
+
+### Accepted Advisor Checks (`advisor.acceptedChecks`)
+
+When an administrator intentionally accepts a specific hardening trade-off on a host (for example, omitting `noexec` on `/tmp` or enabling `ip_forward` for an intentional tunnel), list its catalog ID (`HX-<AREA>-<NNN>`, max `100` per target) under `advisor.acceptedChecks` in `servers.json` or via `HESTIACP_ADVISOR_ACCEPTED_CHECKS`:
+
+- Accepted checks remain visible in `hestia_host_hardening_advisor` with `status: "accepted"` for full auditability.
+- They incur **zero score penalty** in `hestia_host_hardening_advisor` and `hestia_host_scorecard`.
+- They are excluded from `hardeningRegressions` in `hestia_ops_diff` (`OpsSnapshot` v2).
 
 ## Custom Admin Overlays (`HESTIACP_OVERLAY_DIR`)
 

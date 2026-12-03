@@ -54,6 +54,7 @@ import {
   extractParsedRecord,
   invalidArgsResult,
   parseMarkerSections,
+  roundToLineBucket,
   sshRequiredResult,
   targetIdField,
   transportErrorResult,
@@ -195,6 +196,101 @@ function parseFailedUnits(lines: readonly string[]): Array<{
     }
   }
   return failed;
+}
+
+function parseSystemdSecurityOutput(
+  unit: string,
+  rawStdout: string,
+  secrets: readonly string[],
+): {
+  readonly unit: string;
+  readonly available: boolean;
+  readonly reason: string | null;
+  readonly exposureScore: number | null;
+  readonly predicate: string | null;
+  readonly topMissingDirectives: ReadonlyArray<{
+    readonly directive: string;
+    readonly description: string;
+    readonly exposure: number;
+  }>;
+} {
+  const cleaned = redactText(rawStdout, secrets).trim();
+  if (!cleaned || cleaned === 'SYSTEMD_UNAVAILABLE') {
+    return {
+      unit,
+      available: false,
+      reason: 'systemd PID 1 is not active on this host (e.g. container environment).',
+      exposureScore: null,
+      predicate: null,
+      topMissingDirectives: [],
+    };
+  }
+  if (cleaned === 'SYSTEMD_ANALYZE_UNAVAILABLE') {
+    return {
+      unit,
+      available: false,
+      reason: 'systemd-analyze binary is not available on this host.',
+      exposureScore: null,
+      predicate: null,
+      topMissingDirectives: [],
+    };
+  }
+  if (cleaned.includes('SYSTEMD_ANALYZE_FAILED') && !cleaned.includes('Overall exposure level')) {
+    return {
+      unit,
+      available: false,
+      reason: 'systemd-analyze security returned an error for this unit.',
+      exposureScore: null,
+      predicate: null,
+      topMissingDirectives: [],
+    };
+  }
+
+  let exposureScore: number | null = null;
+  let predicate: string | null = null;
+  const missing: Array<{
+    readonly directive: string;
+    readonly description: string;
+    readonly exposure: number;
+  }> = [];
+
+  for (const rawLine of cleaned.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const overallMatch = line.match(
+      /Overall exposure level for\s+\S+:\s+([0-9]+(?:\.[0-9]+)?)\s+([A-Z]+)/i,
+    );
+    if (overallMatch?.[1] && overallMatch[2]) {
+      const score = Number.parseFloat(overallMatch[1]);
+      if (Number.isFinite(score)) exposureScore = score;
+      predicate = overallMatch[2].toUpperCase();
+      continue;
+    }
+
+    const directiveMatch = line.match(
+      /^(?:[✗×xX]|\[[Xx]\])\s+([A-Za-z0-9_=/+-]+)\s+(.+?)\s+([0-9]+(?:\.[0-9]+)?)$/,
+    );
+    if (directiveMatch?.[1] && directiveMatch[2] && directiveMatch[3]) {
+      const exposure = Number.parseFloat(directiveMatch[3]);
+      if (Number.isFinite(exposure) && exposure > 0) {
+        missing.push({
+          directive: directiveMatch[1].trim(),
+          description: directiveMatch[2].trim(),
+          exposure,
+        });
+      }
+    }
+  }
+
+  missing.sort((a, b) => b.exposure - a.exposure);
+  return {
+    unit,
+    available: true,
+    reason: null,
+    exposureScore,
+    predicate,
+    topMissingDirectives: missing.slice(0, 5),
+  };
 }
 
 function parseProcessTable(lines: readonly string[]): Array<{
@@ -631,21 +727,21 @@ export function registerHostReadTools(server: McpServer, executor: HestiaExecuto
   const systemdInputSchema = z
     .object({
       view: z
-        .enum(['summary', 'unit_status', 'timers', 'failed'])
+        .enum(['summary', 'unit_status', 'timers', 'failed', 'security'])
         .default('summary')
         .describe('Systemd inspection view (default "summary").'),
       unit: z
         .enum(HOST_SYSTEMD_UNITS)
         .optional()
-        .describe('Allowlisted systemd unit name (required when view="unit_status").'),
+        .describe('Allowlisted systemd unit name (required when view="unit_status" or view="security").'),
       targetId: targetIdField,
     })
     .superRefine((data, ctx) => {
-      if (data.view === 'unit_status' && !data.unit) {
+      if ((data.view === 'unit_status' || data.view === 'security') && !data.unit) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           path: ['unit'],
-          message: 'unit is required when view is "unit_status".',
+          message: `unit is required when view is "${data.view}".`,
         });
       }
     });
@@ -655,7 +751,7 @@ export function registerHostReadTools(server: McpServer, executor: HestiaExecuto
     {
       title: 'Inspect Host Systemd Units & Timers',
       description:
-        'Read-only inspection of core HestiaCP systemd unit states, single-unit properties (without environment variables), systemd timers, or failed units over SSH.',
+        'Read-only inspection of core HestiaCP systemd unit states, single-unit properties (without environment variables), systemd timers, failed units, or systemd-analyze security sandboxing scores over SSH.',
       inputSchema: systemdInputSchema,
       annotations: HOST_READ_ANNOTATIONS,
     },
@@ -698,6 +794,10 @@ export function registerHostReadTools(server: McpServer, executor: HestiaExecuto
               redactLines(stdout.split(/\r?\n/), secrets),
             );
             structuredData = { failedUnits, failedCount: failedUnits.length };
+          } else if (view === 'security') {
+            structuredData = {
+              ...parseSystemdSecurityOutput(unit!, stdout, secrets),
+            };
           } else {
             const timerLines = redactLines(stdout.split(/\r?\n/), secrets).filter(
               (l) => l.trim().length > 0,
@@ -784,6 +884,7 @@ export function registerHostReadTools(server: McpServer, executor: HestiaExecuto
         return invalidArgsResult(parsedInput.error.issues[0]?.message ?? 'Invalid arguments.');
       }
       const { scope, since, priority, lines, grep, targetId } = parsedInput.data;
+      const linesBucket = roundToLineBucket(lines);
 
       return runHostReadTool({
         executor,
@@ -796,15 +897,16 @@ export function registerHostReadTools(server: McpServer, executor: HestiaExecuto
           scope,
           since,
           ...(priority !== undefined ? { priority } : {}),
-          lines,
+          lines: linesBucket,
           ...(grep !== undefined ? { grep } : {}),
           timeoutMs: target.policy.timeoutMs,
           maxOutputBytes: target.policy.maxOutputBytes,
         }),
         formatSuccess: ({ target, stdout, truncated, detectedVersion, versionDriftWarning, secrets }) => {
-          const entries = redactLines(stdout.split(/\r?\n/), secrets).filter(
+          const allEntries = redactLines(stdout.split(/\r?\n/), secrets).filter(
             (l) => l.trim().length > 0,
           );
+          const entries = allEntries.slice(-lines);
           const effectivePriority = scope === 'system_errors' ? 'err' : (priority ?? null);
           const textLines: string[] = [];
           if (versionDriftWarning) {
@@ -824,6 +926,7 @@ export function registerHostReadTools(server: McpServer, executor: HestiaExecuto
               since,
               priority: effectivePriority,
               linesRequested: lines,
+              linesBucket,
               ...(grep !== undefined ? { grep } : {}),
               lineCount: entries.length,
               entries,
@@ -1301,6 +1404,9 @@ interface HostMutationGateOptions {
   readonly confirmationToken?: string;
   readonly canonicalArgs: readonly string[];
   readonly buildRequest: (target: TargetConfig) => HostMutationRequest;
+  readonly checkTargetUnsupported?: (
+    target: TargetConfig,
+  ) => { readonly reasonCode: string; readonly reason: string } | undefined;
   readonly preflightUnit?: HostMutableService;
   readonly classifyFailure?: (params: {
     readonly stdout: string;
@@ -1426,6 +1532,35 @@ async function executeHostMutationWithGates(
         command: opts.commandLabel,
         reasonCode: 'SSH_TRANSPORT_REQUIRED',
         reason,
+        detectedVersion,
+        ...(versionDriftWarning ? { versionDriftWarning } : {}),
+      },
+      isError: true,
+    };
+  }
+
+  const targetUnsupported = opts.checkTargetUnsupported?.(target);
+  if (targetUnsupported) {
+    opts.executor.recordAuditEvent({
+      targetId: target.id,
+      tool: opts.toolName,
+      command: opts.commandLabel,
+      risk: 'system',
+      decision: 'deny',
+      reasonCode: targetUnsupported.reasonCode,
+      argsHash,
+      redactedArgs,
+      ok: false,
+      durationMs: Date.now() - startedAt,
+    });
+    return {
+      content: [{ type: 'text', text: targetUnsupported.reason }],
+      structuredContent: {
+        ok: false,
+        targetId: target.id,
+        command: opts.commandLabel,
+        reasonCode: targetUnsupported.reasonCode,
+        reason: targetUnsupported.reason,
         detectedVersion,
         ...(versionDriftWarning ? { versionDriftWarning } : {}),
       },
@@ -2023,6 +2158,16 @@ export function registerHostMutationTools(
         confirm,
         confirmationToken,
         canonicalArgs,
+        checkTargetUnsupported: (target) => {
+          if (target.transport === 'ssh' && target.sshExecMode === 'sudo') {
+            return {
+              reasonCode: 'SUDO_LITERAL_UNSUPPORTED',
+              reason:
+                'hestia_host_ids_ban_control is unsupported in SSH sudo mode because literal sudoers rules cannot safely authorize arbitrary IP arguments without wildcards or PCRE regexes. Use HESTIACP_SSH_EXEC_MODE=direct for fail2ban/crowdsec CLI control, or use hestia_delete_firewall_ban (v-delete-firewall-ban) / hestia_add_firewall_ban (v-add-firewall-ban).',
+            };
+          }
+          return undefined;
+        },
         buildRequest: (target) => ({
           kind: 'ids_ban_control',
           targetId: target.id,
@@ -2136,8 +2281,8 @@ export function registerHostMutationTools(
   const maintenanceCleanupSchema = z
     .object({
       action: z
-        .enum(['journal_vacuum_time', 'journal_vacuum_size', 'apt_clean'])
-        .describe('Bounded host cleanup action.'),
+        .enum(['journal_vacuum_time', 'journal_vacuum_size', 'apt_clean', 'refresh_package_lists'])
+        .describe('Bounded host cleanup or APT index refresh action.'),
       vacuumTime: z
         .enum(['1d', '3d', '7d', '14d', '30d'])
         .optional()
@@ -2186,7 +2331,7 @@ export function registerHostMutationTools(
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           path: ['action'],
-          message: 'vacuumTime and vacuumSize must not be set when action is "apt_clean".',
+          message: `vacuumTime and vacuumSize must not be set when action is "${data.action}".`,
         });
       }
     });
@@ -2194,9 +2339,9 @@ export function registerHostMutationTools(
   server.registerTool(
     'hestia_host_maintenance_cleanup',
     {
-      title: 'Run Bounded Host Journal or APT Cache Cleanup',
+      title: 'Run Bounded Host Journal Cleanup or APT Maintenance',
       description:
-        'Reclaim disk space safely via bounded journalctl --vacuum-time, journalctl --vacuum-size, or apt-get clean over SSH (never rm -rf or apt upgrade). Requires HESTIACP_ALLOW_SYSTEM=true.',
+        'Reclaim disk space safely via bounded journalctl --vacuum-time, journalctl --vacuum-size, apt-get clean, or refresh APT package lists via apt-get update (refresh_package_lists) over SSH (never rm -rf or apt upgrade). Requires HESTIACP_ALLOW_SYSTEM=true.',
       inputSchema: maintenanceCleanupSchema,
       annotations: HOST_SYSTEM_ANNOTATIONS,
     },

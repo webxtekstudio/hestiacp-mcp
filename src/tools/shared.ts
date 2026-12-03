@@ -3,7 +3,15 @@ import { z } from 'zod';
 import { getCommand } from '../catalog/query.js';
 import type { TargetConfig } from '../config/env.js';
 import { redactError, redactText } from '../security/redact.js';
-import type { ExecutionResult, HestiaTransport } from '../transport/types.js';
+import {
+  LINE_BUCKETS,
+  roundToLineBucket,
+  type ExecutionResult,
+  type HestiaTransport,
+  type LineBucket,
+} from '../transport/types.js';
+
+export { LINE_BUCKETS, roundToLineBucket, type LineBucket };
 
 export const FORBIDDEN_JSON_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 

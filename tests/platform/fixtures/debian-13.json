@@ -1,0 +1,30 @@
+{
+  "id": "debian-13",
+  "expected": {
+    "osId": "debian",
+    "versionId": "13",
+    "codename": "trixie",
+    "prettyName": "Debian GNU/Linux 13 (trixie)",
+    "supported": true,
+    "sudoFlavour": "sudo",
+    "sudoVersion": "1.9.16p2",
+    "sudoSupportsRegex": true,
+    "coreutils": "gnu",
+    "usrMerged": true,
+    "firewallBackend": "nftables"
+  },
+  "osRelease": "PRETTY_NAME=\"Debian GNU/Linux 13 (trixie)\"\nNAME=\"Debian GNU/Linux\"\nVERSION_ID=\"13\"\nVERSION=\"13 (trixie)\"\nVERSION_CODENAME=trixie\nID=debian\nHOME_URL=\"https://www.debian.org/\"\nSUPPORT_URL=\"https://www.debian.org/support\"\nBUG_REPORT_URL=\"https://bugs.debian.org/\"\n",
+  "sudoVersion": "Sudo version 1.9.16p2\nSudoers policy plugin version 1.9.16p2\nSudoers file grammar version 50\nSudoers I/O plugin version 1.9.16p2\nSudoers audit plugin version 1.9.16p2\n",
+  "lsVersion": "ls (GNU coreutils) 9.5\nCopyright (C) 2024 Free Software Foundation, Inc.\nLicense GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.\nThis is free software: you are free to change and redistribute it.\nThere is NO WARRANTY, to the extent permitted by law.\n\nWritten by Richard M. Stallman and David MacKenzie.\n",
+  "dfOutput": "Filesystem     Size  Used Avail Use% Mounted on\nudev           1.9G     0  1.9G   0% /dev\ntmpfs          393M  1.2M  392M   1% /run\n/dev/vda1       78G   19G   55G  26% /\ntmpfs          2.0G     0  2.0G   0% /dev/shm\ntmpfs          5.0M     0  5.0M   0% /run/lock\n/dev/vdb1      196G   42G  144G  23% /home\n",
+  "duOutput": "218\t/var/log\n94\t/var/log/nginx\n72\t/var/log/journal\n24\t/var/log/exim4\n10\t/var/log/hestia\n4\t/var/log/apt\n",
+  "statCronOutput": "/etc/cron.d/hestia|root:root|644|412|1746057600\n/etc/cron.d/php|root:root|644|718|1745971200\n/etc/cron.daily/apt-compat|root:root|755|1492|1745884800\n/etc/cron.daily/logrotate|root:root|755|382|1745884800\n",
+  "psOutput": "    PID    PPID USER                 %CPU %MEM        RSS     ELAPSED COMMAND\n   1310       1 mysql                 3.6  8.4     344064  3-11:02:14 mariadbd\n   1950    1948 www-data              1.8  1.7      69632    08:15:44 php-fpm8.4\n   1420       1 www-data              0.6  0.5      20480  3-11:02:10 nginx\n   1532       1 Debian-exim           0.2  0.4      16384  3-11:02:05 exim4\n    980       1 root                  0.1  0.3      12288  3-11:02:19 sshd\n",
+  "ipAddrOutput": "lo               UNKNOWN        127.0.0.1/8 ::1/128 \nens3             UP             198.51.100.13/24 2001:db8:20::13/64 fe80::216:3eff:fe00:13/64 \n",
+  "ssOutput": "Netid State  Recv-Q Send-Q Local Address:Port  Peer Address:Port\ntcp   LISTEN 0      511          0.0.0.0:80         0.0.0.0:*    \ntcp   LISTEN 0      511          0.0.0.0:443        0.0.0.0:*    \ntcp   LISTEN 0      128          0.0.0.0:22         0.0.0.0:*    \ntcp   LISTEN 0      80         127.0.0.1:3306       0.0.0.0:*    \ntcp   LISTEN 0      511             [::]:80            [::]:*    \ntcp   LISTEN 0      511             [::]:443           [::]:*    \ntcp   LISTEN 0      128             [::]:22            [::]:*    \n",
+  "sshdT": "port 22\naddressfamily any\npermitrootlogin prohibit-password\npubkeyauthentication yes\npasswordauthentication no\npermitemptypasswords no\nkbdinteractiveauthentication no\nusepam yes\nmaxauthtries 3\nx11forwarding no\nallowtcpforwarding no\nclientaliveinterval 300\nclientalivecountmax 2\nloglevel INFO\n",
+  "sysctlOutput": "net.ipv4.tcp_congestion_control = bbr\nnet.ipv4.tcp_syncookies = 1\nnet.ipv4.conf.all.rp_filter = 1\nnet.ipv4.conf.all.accept_redirects = 0\nnet.ipv4.conf.all.send_redirects = 0\nnet.ipv4.conf.all.accept_source_route = 0\nnet.ipv6.conf.all.accept_redirects = 0\nfs.suid_dumpable = 0\nkernel.kptr_restrict = 2\nkernel.dmesg_restrict = 1\nkernel.yama.ptrace_scope = 1\nkernel.panic = 10\nvm.swappiness = 10\nnet.core.somaxconn = 4096\nnet.core.default_qdisc = fq\n",
+  "passwdLines": "root:x:0:0:root:/root:/bin/bash\ndaemon:x:1:1:daemon:/usr/sbin:/usr/sbin/nologin\nwww-data:x:33:33:www-data:/var/www:/usr/sbin/nologin\nDebian-exim:x:106:112::/var/spool/exim4:/usr/sbin/nologin\nmysql:x:108:114:MySQL Server,,,:/nonexistent:/bin/false\n_ssh:x:109:65534::/run/sshd:/usr/sbin/nologin\nhestiaweb:x:1000:1000::/usr/local/hestia:/usr/sbin/nologin\nhestia-mcp:x:1001:1001::/home/hestia-mcp:/bin/bash\nadmin:x:1002:1002:Administrator:/home/admin:/usr/local/hestia/bin/nologin\n",
+  "aptUpgradable": "Inst openssl [3.4.1-1] (3.4.1-2 Debian-Security:13/testing-security [amd64])\n",
+  "systemdAnalyze": "UNIT                           LOAD   ACTIVE SUB     EXPOSURE PREDICATE HAPPY\nnginx.service                  loaded active running      8.7 EXPOSED   \nssh.service                    loaded active running      9.1 UNSAFE    \nmariadb.service                loaded active running      6.2 MEDIUM    \nexim4.service                  loaded active running      7.6 EXPOSED   \n"
+}

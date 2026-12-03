@@ -3,14 +3,20 @@ import { z } from 'zod';
 import { redactError, redactText } from '../security/redact.js';
 import { DIAGNOSTIC_LOG_IDS, type DiagnosticLogId } from '../security/types.js';
 import { validateArgValue } from '../security/validators.js';
+import { OPS_PROBE_IDS, registerOpsProbes } from '../transport/ssh/ops-probes.js';
 import type { ExecutionResult } from '../transport/types.js';
 import type { HestiaExecutor } from './executor.js';
+import {
+  DOCROOT_EXPOSURE_TOOL_COUNT,
+  registerDocrootExposureTool,
+} from './host/docroot-exposure.js';
 import { reportToolProgress } from './mcp-context.js';
 import {
   hasIpv6FirewallGuard,
   invalidArgsResult,
   parseMarkerSections as parseSharedMarkerSections,
   redactJsonValue,
+  roundToLineBucket,
   runWithConcurrency,
   safeJsonParse,
   sshRequiredResult,
@@ -19,7 +25,9 @@ import {
   wrapUntrustedOutput,
 } from './shared.js';
 
-export const FORENSICS_TOOL_COUNT = 8;
+registerOpsProbes();
+
+export const FORENSICS_TOOL_COUNT = 8 + DOCROOT_EXPOSURE_TOOL_COUNT;
 
 const FORENSICS_READ_ANNOTATIONS: ToolAnnotations = {
   readOnlyHint: true,
@@ -183,8 +191,62 @@ function isPermissionsSafe(
   };
 }
 
+const SHA256_HEX_REGEX = /^[a-f0-9]{64}$/i;
+
+function parseWpSaltDuplicateSummary(options: {
+  readonly rawStdout: string;
+  readonly targetUser: string;
+  readonly targetDomain: string;
+  readonly secrets: readonly string[];
+}): {
+  readonly checked: boolean;
+  readonly saltHash: string | null;
+  readonly hasDuplicates: boolean;
+  readonly duplicateDomains: readonly string[];
+} {
+  const sections = parseMarkerSections(redactText(options.rawStdout, options.secrets));
+  const lines = sections['WP_SALTS'] ?? [];
+  if (lines.length === 0) {
+    return { checked: false, saltHash: null, hasDuplicates: false, duplicateDomains: [] };
+  }
+
+  const targetKey = `${options.targetUser}/${options.targetDomain}`;
+  const hashToSites = new Map<string, string[]>();
+  let targetHash: string | null = null;
+
+  for (const raw of lines) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const parts = trimmed.split('|');
+    if (parts.length !== 3) continue;
+    const u = parts[0]!.trim();
+    const d = parts[1]!.trim();
+    const hash = parts[2]!.trim().toLowerCase();
+    if (!SHA256_HEX_REGEX.test(hash)) continue;
+    const siteKey = `${u}/${d}`;
+    if (siteKey === targetKey) {
+      targetHash = hash;
+    }
+    const list = hashToSites.get(hash) ?? [];
+    list.push(siteKey);
+    hashToSites.set(hash, list);
+  }
+
+  if (!targetHash) {
+    return { checked: true, saltHash: null, hasDuplicates: false, duplicateDomains: [] };
+  }
+
+  const peers = (hashToSites.get(targetHash) ?? []).filter((site) => site !== targetKey);
+  return {
+    checked: true,
+    saltHash: targetHash,
+    hasDuplicates: peers.length > 0,
+    duplicateDomains: peers,
+  };
+}
+
 /**
- * Registers 8 read-only forensics, log correlation, security posture, and WordPress audit tools.
+ * Registers 9 read-only forensics, log correlation, security posture, docroot exposure, and WordPress audit tools.
  */
 export function registerForensicsTools(
   server: McpServer,
@@ -293,6 +355,7 @@ export function registerForensicsTools(
       }
 
       const effectiveMax = maxMatchesPerLog ?? 25;
+      const linesBucket = roundToLineBucket(effectiveMax);
       const perLogBytes = Math.min(target.policy.maxOutputBytes, 32_768);
 
       try {
@@ -311,7 +374,7 @@ export function registerForensicsTools(
                 timeoutMs: target.policy.timeoutMs,
                 maxOutputBytes: perLogBytes,
               });
-              const lines = extractStdoutLines(res, secrets);
+              const lines = extractStdoutLines(res, secrets).slice(-effectiveMax);
               const stderr = redactText(res.stderr.trim(), secrets);
               const hasReadError = !res.ok || (lines.length === 0 && stderr.length > 0);
               return {
@@ -362,6 +425,7 @@ export function registerForensicsTools(
             targetId: target.id,
             query,
             maxMatchesPerLog: effectiveMax,
+            linesBucket,
             totalMatches,
             searchedLogs: entries,
             detectedVersion,
@@ -1384,6 +1448,12 @@ export function registerForensicsTools(
               exposedFiles: [],
               exposedFilesCount: 0,
               rootOwnedFilesCount: 0,
+              duplicateSalts: {
+                checked: false,
+                saltHash: null,
+                hasDuplicates: false,
+                duplicateDomains: [],
+              },
               issues: ['public_html directory was not found'],
               detectedVersion,
               ...(versionDriftWarning ? { versionDriftWarning } : {}),
@@ -1444,6 +1514,45 @@ export function registerForensicsTools(
           issues.push(`Found ${rootOwnedFilesCount} root-owned entry/entries under public_html.`);
         }
 
+        let duplicateSalts: {
+          readonly checked: boolean;
+          readonly saltHash: string | null;
+          readonly hasDuplicates: boolean;
+          readonly duplicateDomains: readonly string[];
+        } = {
+          checked: false,
+          saltHash: null,
+          hasDuplicates: false,
+          duplicateDomains: [],
+        };
+
+        if (transport.executeRegisteredProbe) {
+          try {
+            const saltProbeRes = await transport.executeRegisteredProbe({
+              targetId: target.id,
+              probeId: OPS_PROBE_IDS.wpSaltHashes,
+              timeoutMs: target.policy.timeoutMs,
+              maxOutputBytes: 65_536,
+            });
+            if (saltProbeRes.ok) {
+              duplicateSalts = parseWpSaltDuplicateSummary({
+                rawStdout: saltProbeRes.stdout,
+                targetUser: userCheck.value,
+                targetDomain: domainCheck.value,
+                secrets,
+              });
+            }
+          } catch {
+            // Degrade cleanly if probe or OS profile check is unavailable in limited mocks.
+          }
+        }
+
+        if (duplicateSalts.hasDuplicates) {
+          issues.push(
+            `wp-config.php shares identical WordPress salt hashes with: ${duplicateSalts.duplicateDomains.join(', ')}.`,
+          );
+        }
+
         const textLines: string[] = [];
         if (versionDriftWarning) {
           textLines.push(`[VERSION DRIFT WARNING] ${versionDriftWarning}`);
@@ -1456,6 +1565,7 @@ export function registerForensicsTools(
             `- htaccessPermsOk: ${htaccessCheck.ok} (${htaccessCheck.detail})`,
             `- exposedFilesCount: ${exposedFilesCount}`,
             `- rootOwnedFilesCount: ${rootOwnedFilesCount}`,
+            `- duplicateSalts: checked=${duplicateSalts.checked}, hasDuplicates=${duplicateSalts.hasDuplicates}${duplicateSalts.duplicateDomains.length > 0 ? ` (${duplicateSalts.duplicateDomains.join(', ')})` : ''}`,
             `- Issues (${issues.length}): ${issues.join(' | ') || 'none'}`,
           ].join('\n'),
         );
@@ -1478,6 +1588,7 @@ export function registerForensicsTools(
             exposedFiles,
             exposedFilesCount,
             rootOwnedFilesCount,
+            duplicateSalts,
             issues,
             detectedVersion,
             ...(versionDriftWarning ? { versionDriftWarning } : {}),
@@ -1489,4 +1600,6 @@ export function registerForensicsTools(
       }
     },
   );
+
+  registerDocrootExposureTool(server, executor);
 }

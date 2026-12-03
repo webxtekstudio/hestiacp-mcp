@@ -51,7 +51,7 @@ describe('MCP Resources, Prompts, and 3-layer hestia_get_guide', () => {
     }
   });
 
-  it('exposes 19 static resources, 1 resource template, hestia_get_guide, and 11 operational prompts', async () => {
+  it('exposes 19 static resources, 1 resource template, hestia_get_guide, and 12 operational prompts', async () => {
     const dir = mkdtempSync(path.join(tmpdir(), 'hestia-res-overlay-'));
     dirs.push(dir);
     mkdirSync(path.join(dir, 'knowledge'));
@@ -175,7 +175,7 @@ describe('MCP Resources, Prompts, and 3-layer hestia_get_guide', () => {
     );
 
     const prompts = await client.listPrompts();
-    expect(prompts.prompts).toHaveLength(11);
+    expect(prompts.prompts).toHaveLength(12);
     expect(prompts.prompts.map((p) => p.name)).toEqual(
       expect.arrayContaining([
         'hestia_diagnose_exim',
@@ -189,6 +189,7 @@ describe('MCP Resources, Prompts, and 3-layer hestia_get_guide', () => {
         'hestia_full_sre_audit',
         'hestia_compromise_triage',
         'hestia_host_triage',
+        'hestia_hardening_review',
       ]),
     );
 
@@ -234,8 +235,22 @@ describe('MCP Resources, Prompts, and 3-layer hestia_get_guide', () => {
     });
     expect(hostTriagePrompt.messages[0]?.content.type).toBe('text');
     if (hostTriagePrompt.messages[0]?.content.type === 'text') {
+      expect(hostTriagePrompt.messages[0].content.text).toContain('hestia_host_hardening_advisor');
+      expect(hostTriagePrompt.messages[0].content.text).toContain('hestia_host_access_inventory');
       expect(hostTriagePrompt.messages[0].content.text).toContain('hestia_host_systemd_inspect');
       expect(hostTriagePrompt.messages[0].content.text).toContain('dryRun=true');
+    }
+
+    const hardeningReviewPrompt = await client.getPrompt({
+      name: 'hestia_hardening_review',
+      arguments: { focus: 'SSH,FW', targetId: 'default' },
+    });
+    expect(hardeningReviewPrompt.messages[0]?.content.type).toBe('text');
+    if (hardeningReviewPrompt.messages[0]?.content.type === 'text') {
+      expect(hardeningReviewPrompt.messages[0].content.text).toContain('hestia_host_hardening_advisor');
+      expect(hardeningReviewPrompt.messages[0].content.text).toContain('hestia_ops_snapshot');
+      expect(hardeningReviewPrompt.messages[0].content.text).toContain('v-harden-server');
+      expect(hardeningReviewPrompt.messages[0].content.text).toContain('hestia_ops_diff');
     }
 
     // TargetId remains optional with description preserved
@@ -274,5 +289,11 @@ describe('MCP Resources, Prompts, and 3-layer hestia_get_guide', () => {
       argument: { name: 'targetId', value: 'def' },
     });
     expect(hostTargetCompletion.completion.values).toEqual(['default']);
+
+    const hardeningTargetCompletion = await client.complete({
+      ref: { type: 'ref/prompt', name: 'hestia_hardening_review' },
+      argument: { name: 'targetId', value: 'def' },
+    });
+    expect(hardeningTargetCompletion.completion.values).toEqual(['default']);
   });
 });

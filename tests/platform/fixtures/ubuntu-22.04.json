@@ -1,0 +1,30 @@
+{
+  "id": "ubuntu-22.04",
+  "expected": {
+    "osId": "ubuntu",
+    "versionId": "22.04",
+    "codename": "jammy",
+    "prettyName": "Ubuntu 22.04.5 LTS",
+    "supported": true,
+    "sudoFlavour": "sudo",
+    "sudoVersion": "1.9.9",
+    "sudoSupportsRegex": false,
+    "coreutils": "gnu",
+    "usrMerged": true,
+    "firewallBackend": "iptables-nft"
+  },
+  "osRelease": "PRETTY_NAME=\"Ubuntu 22.04.5 LTS\"\nNAME=\"Ubuntu\"\nVERSION_ID=\"22.04\"\nVERSION=\"22.04.5 LTS (Jammy Jellyfish)\"\nVERSION_CODENAME=jammy\nID=ubuntu\nID_LIKE=debian\nHOME_URL=\"https://www.ubuntu.com/\"\nSUPPORT_URL=\"https://help.ubuntu.com/\"\nBUG_REPORT_URL=\"https://bugs.launchpad.net/ubuntu/\"\nPRIVACY_POLICY_URL=\"https://www.ubuntu.com/legal/terms-and-policies/privacy-policy\"\nUBUNTU_CODENAME=jammy\n",
+  "sudoVersion": "Sudo version 1.9.9\nSudoers policy plugin version 1.9.9\nSudoers file grammar version 48\nSudoers I/O plugin version 1.9.9\nSudoers audit plugin version 1.9.9\n",
+  "lsVersion": "ls (GNU coreutils) 8.32\nCopyright (C) 2020 Free Software Foundation, Inc.\nLicense GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.\nThis is free software: you are free to change and redistribute it.\nThere is NO WARRANTY, to the extent permitted by law.\n\nWritten by Richard M. Stallman and David MacKenzie.\n",
+  "dfOutput": "Filesystem     Size  Used Avail Use% Mounted on\ntmpfs          393M  1.4M  392M   1% /run\n/dev/sda1       78G   34G   40G  46% /\ntmpfs          2.0G     0  2.0G   0% /dev/shm\ntmpfs          5.0M     0  5.0M   0% /run/lock\n/dev/sdb1      196G   88G   98G  48% /home\n",
+  "duOutput": "420\t/var/log\n210\t/var/log/nginx\n128\t/var/log/journal\n42\t/var/log/exim4\n18\t/var/log/hestia\n8\t/var/log/apt\n",
+  "statCronOutput": "/etc/cron.d/hestia|root:root|644|412|1730419200\n/etc/cron.d/php|root:root|644|710|1730332800\n/etc/cron.daily/apt-compat|root:root|755|1478|1730246400\n/etc/cron.daily/logrotate|root:root|755|377|1730246400\n",
+  "psOutput": "    PID    PPID USER                 %CPU %MEM        RSS     ELAPSED COMMAND\n   1188       1 mysql                 5.1 10.2     417792  9-02:18:10 mariadbd\n   2104    2100 www-data              2.4  2.1      86016    06:45:12 php-fpm8.1\n   1322       1 www-data              0.9  0.6      24576  9-02:18:05 nginx\n   1450       1 Debian-exim           0.3  0.4      16384  9-02:17:58 exim4\n    912       1 root                  0.1  0.3      12288  9-02:18:15 sshd\n",
+  "ipAddrOutput": "lo               UNKNOWN        127.0.0.1/8 ::1/128 \neth0             UP             203.0.113.22/24 2001:db8:30::22/64 fe80::216:3eff:fe00:22/64 \n",
+  "ssOutput": "Netid State  Recv-Q Send-Q Local Address:Port  Peer Address:Port\nudp   UNCONN 0      0         127.0.0.53%lo:53         0.0.0.0:*    \ntcp   LISTEN 0      511          0.0.0.0:80         0.0.0.0:*    \ntcp   LISTEN 0      511          0.0.0.0:443        0.0.0.0:*    \ntcp   LISTEN 0      128          0.0.0.0:22         0.0.0.0:*    \ntcp   LISTEN 0      80         127.0.0.1:3306       0.0.0.0:*    \ntcp   LISTEN 0      511             [::]:80            [::]:*    \ntcp   LISTEN 0      511             [::]:443           [::]:*    \ntcp   LISTEN 0      128             [::]:22            [::]:*    \n",
+  "sshdT": "port 22\naddressfamily any\npermitrootlogin prohibit-password\npubkeyauthentication yes\npasswordauthentication no\npermitemptypasswords no\nchallengeresponseauthentication no\nkbdinteractiveauthentication no\nusepam yes\nmaxauthtries 6\nx11forwarding no\nallowtcpforwarding yes\nclientaliveinterval 0\nclientalivecountmax 3\nloglevel INFO\n",
+  "sysctlOutput": "net.ipv4.tcp_congestion_control = cubic\nnet.ipv4.tcp_syncookies = 1\nnet.ipv4.conf.all.rp_filter = 2\nnet.ipv4.conf.all.accept_redirects = 1\nnet.ipv4.conf.all.send_redirects = 1\nnet.ipv4.conf.all.accept_source_route = 0\nnet.ipv6.conf.all.accept_redirects = 1\nfs.suid_dumpable = 2\nkernel.kptr_restrict = 0\nkernel.dmesg_restrict = 1\nkernel.yama.ptrace_scope = 1\nkernel.panic = 0\nvm.swappiness = 60\nnet.core.somaxconn = 4096\nnet.core.default_qdisc = fq_codel\n",
+  "passwdLines": "root:x:0:0:root:/root:/bin/bash\ndaemon:x:1:1:daemon:/usr/sbin:/usr/sbin/nologin\nwww-data:x:33:33:www-data:/var/www:/usr/sbin/nologin\nDebian-exim:x:110:117::/var/spool/exim4:/usr/sbin/nologin\nmysql:x:112:119:MySQL Server,,,:/nonexistent:/bin/false\nsshd:x:113:65534::/run/sshd:/usr/sbin/nologin\nubuntu:x:1000:1000:Ubuntu:/home/ubuntu:/bin/bash\nhestiaweb:x:1001:1001::/usr/local/hestia:/usr/sbin/nologin\nhestia-mcp:x:1002:1002::/home/hestia-mcp:/bin/bash\nadmin:x:1003:1003:Administrator:/home/admin:/usr/local/hestia/bin/nologin\n",
+  "aptUpgradable": "Inst libssl3 [3.0.2-0ubuntu1.18] (3.0.2-0ubuntu1.19 Ubuntu:22.04/jammy-security [amd64])\nInst openssh-server [1:8.9p1-3ubuntu0.10] (1:8.9p1-3ubuntu0.11 Ubuntu:22.04/jammy-security [amd64])\n",
+  "systemdAnalyze": "UNIT                           LOAD   ACTIVE SUB     EXPOSURE PREDICATE HAPPY\nnginx.service                  loaded active running      9.1 UNSAFE    \nssh.service                    loaded active running      9.3 UNSAFE    \nmariadb.service                loaded active running      6.5 MEDIUM    \nexim4.service                  loaded active running      7.9 EXPOSED   \n"
+}
