@@ -27,3 +27,19 @@ jobs:
       - run: npm run build
       - run: npm run check:knowledge
       - run: npm pack --dry-run
+
+  docker-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build container image
+        run: docker build -t hestiacp-mcp:ci .
+      - name: Verify container entrypoint --version
+        shell: bash
+        run: |
+          set -euo pipefail
+          EXPECTED_VERSION="$(jq -r .version package.json)"
+          VERSION_OUTPUT="$(docker run --rm hestiacp-mcp:ci --version | tr -d '\r\n')"
+          echo "Container version: ${VERSION_OUTPUT} (expected: ${EXPECTED_VERSION})"
+          test "${VERSION_OUTPUT}" = "1.0.0"
+          test "${VERSION_OUTPUT}" = "${EXPECTED_VERSION}"

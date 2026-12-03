@@ -4,8 +4,13 @@ import { getHestiaExitCode } from '../catalog/exit-codes.js';
 import { redactError, redactText } from '../security/redact.js';
 import { DIAGNOSTIC_LOG_IDS } from '../security/types.js';
 import { validateArgValue } from '../security/validators.js';
+import { EXT_PROBE_IDS, registerExtProbes } from '../transport/ssh/ext-probes.js';
 import type { ExecutionResult } from '../transport/types.js';
 import type { HestiaExecutor } from './executor.js';
+import {
+  BACKUP_ARCHIVE_INSPECT_TOOL_COUNT,
+  registerBackupArchiveInspectTool,
+} from './host/backup-archive-inspect.js';
 import {
   BACKUP_FRESHNESS_TOOL_COUNT,
   registerBackupFreshnessTool,
@@ -23,7 +28,10 @@ import {
   wrapUntrustedOutput,
 } from './shared.js';
 
-export const DIAGNOSTIC_TOOL_COUNT = 4 + BACKUP_FRESHNESS_TOOL_COUNT;
+registerExtProbes();
+
+export const DIAGNOSTIC_TOOL_COUNT =
+  4 + BACKUP_FRESHNESS_TOOL_COUNT + BACKUP_ARCHIVE_INSPECT_TOOL_COUNT;
 
 const DIAGNOSTIC_READ_ANNOTATIONS: ToolAnnotations = {
   readOnlyHint: true,
@@ -371,6 +379,67 @@ export function registerDiagnosticTools(
       }
 
       try {
+        const profile = transport.getPlatformProfile
+          ? await transport.getPlatformProfile(target.policy.timeoutMs).catch(() => undefined)
+          : undefined;
+
+        if (profile?.hestiaStack.mail === 'postfix' && transport.executeRegisteredProbe) {
+          const pqRes = await transport.executeRegisteredProbe({
+            targetId: target.id,
+            probeId: EXT_PROBE_IDS.postfixQueue,
+            timeoutMs: target.policy.timeoutMs,
+            maxOutputBytes: Math.min(target.policy.maxOutputBytes, 65_536),
+          });
+          const redactedSummary = redactText(pqRes.stdout, secrets).trim();
+          const summaryStderr = redactText(pqRes.stderr, secrets).trim();
+
+          let queueCount: number | null = null;
+          if (/Mail queue is empty/i.test(redactedSummary)) {
+            queueCount = 0;
+          } else {
+            const footerMatch = redactedSummary.match(
+              /--\s+\d+\s+[KMGT]?bytes\s+in\s+(\d+)\s+Requests?\./i,
+            );
+            if (footerMatch?.[1]) {
+              queueCount = Number.parseInt(footerMatch[1], 10);
+            }
+          }
+
+          const ok = pqRes.ok && queueCount !== null;
+          const textLines: string[] = [];
+          if (versionDriftWarning) {
+            textLines.push(`[VERSION DRIFT WARNING] ${versionDriftWarning}`);
+          }
+          textLines.push(
+            `Postfix Queue Status (${target.id}): ${queueCount !== null ? `${queueCount} queued message(s)` : 'count unavailable'}`,
+          );
+          if (redactedSummary.length > 0) {
+            textLines.push(wrapUntrustedOutput('postfix_queue_summary', redactedSummary));
+          } else if (ok && queueCount === 0) {
+            textLines.push('Queue is empty.');
+          }
+          if (summaryStderr.length > 0) {
+            textLines.push(wrapUntrustedOutput('postfix_queue_summary:stderr', summaryStderr));
+          }
+
+          return {
+            content: [{ type: 'text', text: textLines.join('\n\n') }],
+            structuredContent: {
+              ok,
+              targetId: target.id,
+              transport: 'ssh',
+              mailSystem: 'postfix',
+              queueCount,
+              summary: redactedSummary,
+              truncated: pqRes.truncated,
+              detectedVersion,
+              ...(versionDriftWarning ? { versionDriftWarning } : {}),
+              ...(summaryStderr.length > 0 ? { summaryStderr } : {}),
+            },
+            ...(ok ? {} : { isError: true }),
+          };
+        }
+
         const countCheck = await transport.runStaticHealthCheck({
           targetId: target.id,
           checkId: 'exim_queue_count',
@@ -1045,4 +1114,5 @@ export function registerDiagnosticTools(
   );
 
   registerBackupFreshnessTool(server, executor);
+  registerBackupArchiveInspectTool(server, executor);
 }

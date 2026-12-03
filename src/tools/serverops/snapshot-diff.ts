@@ -2,6 +2,7 @@ import type { CallToolResult, McpServer, ToolAnnotations } from '@modelcontextpr
 import { z } from 'zod';
 import { runHardeningAdvisor } from '../../advisor/engine.js';
 import { ADVISOR_CATEGORIES, ADVISOR_SEVERITIES } from '../../advisor/types.js';
+import { TOOL_OUTPUT_SCHEMAS } from '../../protocol/output-schemas.js';
 import { redactText } from '../../security/redact.js';
 import { validateArgValue } from '../../security/validators.js';
 import type { HestiaExecutor } from '../executor.js';
@@ -838,6 +839,7 @@ export function registerSnapshotDiffTools(
       inputSchema: z.object({
         targetId: targetIdField,
       }),
+      outputSchema: TOOL_OUTPUT_SCHEMAS.hestia_ops_snapshot,
       annotations: readAnnotations,
     },
     async ({ targetId }) => {
@@ -886,6 +888,7 @@ export function registerSnapshotDiffTools(
           .describe('Optional post-change snapshot; omit to capture live state via targetId.'),
         targetId: targetIdField,
       }),
+      outputSchema: TOOL_OUTPUT_SCHEMAS.hestia_ops_diff,
       annotations: readAnnotations,
     },
     async ({ before, after, targetId }) => {

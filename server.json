@@ -1,0 +1,224 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.webxtekstudio/hestiacp-mcp",
+  "title": "HestiaCP MCP",
+  "description": "Fail-closed TypeScript MCP server for HestiaCP and Linux host administration.",
+  "version": "1.0.0",
+  "repository": {
+    "url": "https://github.com/webxtekstudio/hestiacp-mcp",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "@webxtekstudio/hestiacp-mcp",
+      "version": "1.0.0",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "HESTIACP_TRANSPORT",
+          "description": "Transport mode: 'ssh' (recommended for host + HestiaCP tools) or 'api' (HestiaCP REST API).",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "HESTIACP_SSH_HOST",
+          "description": "Target SSH hostname or IP address when HESTIACP_TRANSPORT=ssh.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "HESTIACP_SSH_USER",
+          "description": "SSH login username (use a dedicated unprivileged account such as hestia-mcp with sudo mode).",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "HESTIACP_SSH_EXEC_MODE",
+          "description": "SSH privilege mode: 'sudo' (recommended least-privilege) or 'direct'.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "HESTIACP_SSH_PRIVATE_KEY_PATH",
+          "description": "Path to the SSH private key file used for key-based authentication.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "HESTIACP_SSH_KNOWN_HOSTS_PATH",
+          "description": "Path to a pinned OpenSSH known_hosts file for StrictHostKeyChecking=yes.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "HESTIACP_API_URL",
+          "description": "HestiaCP REST API base URL (https://...) when HESTIACP_TRANSPORT=api.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "HESTIACP_ACCESS_KEY",
+          "description": "HestiaCP REST API access key when HESTIACP_TRANSPORT=api.",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
+          "name": "HESTIACP_SECRET_KEY",
+          "description": "HestiaCP REST API secret key when HESTIACP_TRANSPORT=api.",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
+          "name": "HESTIACP_SERVERS_FILE",
+          "description": "Optional path to a multi-server JSON profile (0600/0400 permissions on POSIX).",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "HESTIACP_TOOLSETS",
+          "description": "Context budget preset ('all', 'ops', 'minimal', 'dynamic') or comma-separated toolsets.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "HESTIACP_DYNAMIC_TOOLSETS",
+          "description": "Enable runtime toolset toggling via hestia_manage_toolsets ('true' or 'false').",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "HESTIACP_AUDIT_LOG",
+          "description": "Optional path for symlink-safe JSONL execution audit logs.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "HESTIACP_ALLOW_WRITE",
+          "description": "Opt-in flag to allow write-tier tools (defaults to 'false').",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "HESTIACP_ALLOW_DESTRUCTIVE",
+          "description": "Opt-in flag to allow destructive-tier tools with confirmation (defaults to 'false').",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "HESTIACP_ALLOW_SYSTEM",
+          "description": "Opt-in flag to allow system-tier tools with confirmation (defaults to 'false').",
+          "isRequired": false,
+          "isSecret": false
+        }
+      ]
+    },
+    {
+      "registryType": "oci",
+      "identifier": "ghcr.io/webxtekstudio/hestiacp-mcp:1.0.0",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "HESTIACP_TRANSPORT",
+          "description": "Transport mode: 'ssh' (recommended for host + HestiaCP tools) or 'api' (HestiaCP REST API).",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "HESTIACP_SSH_HOST",
+          "description": "Target SSH hostname or IP address when HESTIACP_TRANSPORT=ssh.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "HESTIACP_SSH_USER",
+          "description": "SSH login username (use a dedicated unprivileged account such as hestia-mcp with sudo mode).",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "HESTIACP_SSH_EXEC_MODE",
+          "description": "SSH privilege mode: 'sudo' (recommended least-privilege) or 'direct'.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "HESTIACP_SSH_PRIVATE_KEY_PATH",
+          "description": "Path inside the container to the mounted SSH private key file.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "HESTIACP_SSH_KNOWN_HOSTS_PATH",
+          "description": "Path inside the container to a mounted pinned OpenSSH known_hosts file.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "HESTIACP_API_URL",
+          "description": "HestiaCP REST API base URL (https://...) when HESTIACP_TRANSPORT=api.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "HESTIACP_ACCESS_KEY",
+          "description": "HestiaCP REST API access key when HESTIACP_TRANSPORT=api.",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
+          "name": "HESTIACP_SECRET_KEY",
+          "description": "HestiaCP REST API secret key when HESTIACP_TRANSPORT=api.",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
+          "name": "HESTIACP_SERVERS_FILE",
+          "description": "Optional path inside the container to a mounted multi-server JSON profile.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "HESTIACP_TOOLSETS",
+          "description": "Context budget preset ('all', 'ops', 'minimal', 'dynamic') or comma-separated toolsets.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "HESTIACP_DYNAMIC_TOOLSETS",
+          "description": "Enable runtime toolset toggling via hestia_manage_toolsets ('true' or 'false').",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "HESTIACP_AUDIT_LOG",
+          "description": "Optional path inside the container for symlink-safe JSONL execution audit logs.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "HESTIACP_ALLOW_WRITE",
+          "description": "Opt-in flag to allow write-tier tools (defaults to 'false').",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "HESTIACP_ALLOW_DESTRUCTIVE",
+          "description": "Opt-in flag to allow destructive-tier tools with confirmation (defaults to 'false').",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "HESTIACP_ALLOW_SYSTEM",
+          "description": "Opt-in flag to allow system-tier tools with confirmation (defaults to 'false').",
+          "isRequired": false,
+          "isSecret": false
+        }
+      ]
+    }
+  ]
+}

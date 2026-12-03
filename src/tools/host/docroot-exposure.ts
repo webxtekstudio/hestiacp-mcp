@@ -2,6 +2,7 @@ import { isIPv6 } from 'node:net';
 import type { McpServer, ToolAnnotations } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import type { TargetConfig } from '../../config/env.js';
+import { TOOL_OUTPUT_SCHEMAS } from '../../protocol/output-schemas.js';
 import { redactError, redactText } from '../../security/redact.js';
 import { isValidCanonicalIpv4, validateArgValue } from '../../security/validators.js';
 import { OPS_PROBE_IDS, registerOpsProbes } from '../../transport/ssh/ops-probes.js';
@@ -317,6 +318,7 @@ export function registerDocrootExposureTool(
           .describe('Run pinned local HTTP HEAD checks on critical/high findings (default true).'),
         targetId: targetIdField,
       }),
+      outputSchema: TOOL_OUTPUT_SCHEMAS.hestia_docroot_exposure_scan,
       annotations: DOCROOT_READ_ANNOTATIONS,
     },
     async ({ user, domain, maxDomains, confirmHttp, targetId }, ctx) => {

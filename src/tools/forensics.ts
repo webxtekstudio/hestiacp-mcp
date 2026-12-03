@@ -10,6 +10,10 @@ import {
   DOCROOT_EXPOSURE_TOOL_COUNT,
   registerDocrootExposureTool,
 } from './host/docroot-exposure.js';
+import {
+  registerWebTemplateAuditTool,
+  WEB_TEMPLATE_AUDIT_TOOL_COUNT,
+} from './host/web-template-audit.js';
 import { reportToolProgress } from './mcp-context.js';
 import {
   hasIpv6FirewallGuard,
@@ -27,7 +31,8 @@ import {
 
 registerOpsProbes();
 
-export const FORENSICS_TOOL_COUNT = 8 + DOCROOT_EXPOSURE_TOOL_COUNT;
+export const FORENSICS_TOOL_COUNT =
+  8 + DOCROOT_EXPOSURE_TOOL_COUNT + WEB_TEMPLATE_AUDIT_TOOL_COUNT;
 
 const FORENSICS_READ_ANNOTATIONS: ToolAnnotations = {
   readOnlyHint: true,
@@ -1602,4 +1607,5 @@ export function registerForensicsTools(
   );
 
   registerDocrootExposureTool(server, executor);
+  registerWebTemplateAuditTool(server, executor);
 }

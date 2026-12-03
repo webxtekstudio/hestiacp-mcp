@@ -149,7 +149,7 @@ describe('forensics read-only tools', () => {
     return { client };
   }
 
-  it('registers all 9 forensics tools with readOnlyHint annotations', async () => {
+  it('registers all 10 forensics tools with readOnlyHint annotations', async () => {
     const { client } = await setupSshForensics(() => ({ exitCode: 0, stdout: '', stderr: '' }));
     const listed = await client.listTools();
     expect(listed.tools).toHaveLength(FORENSICS_TOOL_COUNT);
@@ -162,6 +162,7 @@ describe('forensics read-only tools', () => {
       'hestia_search_logs',
       'hestia_security_posture',
       'hestia_web_attack_digest',
+      'hestia_web_template_audit',
       'hestia_wordpress_audit',
     ]);
     for (const tool of listed.tools) {

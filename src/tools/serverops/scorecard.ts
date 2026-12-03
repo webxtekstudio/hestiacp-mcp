@@ -2,7 +2,9 @@ import type { McpServer, ToolAnnotations } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { runHardeningAdvisor } from '../../advisor/engine.js';
 import type { AdvisorFinding, AdvisorSeverity } from '../../advisor/types.js';
+import { TOOL_OUTPUT_SCHEMAS } from '../../protocol/output-schemas.js';
 import { redactText } from '../../security/redact.js';
+import { getToolUiMeta, MCP_APP_URIS } from '../../ui/mcp-apps.js';
 import type { HestiaExecutor } from '../executor.js';
 import { reportToolProgress } from '../mcp-context.js';
 import {
@@ -188,6 +190,8 @@ export function registerScorecardTools(
       inputSchema: z.object({
         targetId: targetIdField,
       }),
+      outputSchema: TOOL_OUTPUT_SCHEMAS.hestia_host_scorecard,
+      _meta: getToolUiMeta(MCP_APP_URIS.scorecard),
       annotations: readAnnotations,
     },
     async ({ targetId }, ctx) => {

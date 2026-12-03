@@ -72,7 +72,7 @@ hestia-mcp ALL=(root) NOPASSWD: /usr/sbin/exim4 -bpc
 hestia-mcp ALL=(root) NOPASSWD: /usr/sbin/exim4 -bp
 hestia-mcp ALL=(root) NOPASSWD: /usr/sbin/exim4 -bpr
 
-# Read-only socket and MariaDB/MySQL status
+# Read-only socket and database status
 hestia-mcp ALL=(root) NOPASSWD: /usr/bin/ss -tuln
 hestia-mcp ALL=(root) NOPASSWD: /usr/bin/ss -tulnp
 hestia-mcp ALL=(root) NOPASSWD: /usr/bin/mariadb-admin ping
@@ -81,6 +81,7 @@ hestia-mcp ALL=(root) NOPASSWD: /usr/bin/mariadb-admin extended-status
 hestia-mcp ALL=(root) NOPASSWD: /usr/bin/mysqladmin ping
 hestia-mcp ALL=(root) NOPASSWD: /usr/bin/mysqladmin status
 hestia-mcp ALL=(root) NOPASSWD: /usr/bin/mysqladmin extended-status
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/pg_isready
 
 # Read-only host hardening & scorecard/snapshot probes (exact literals; zero wildcards)
 hestia-mcp ALL=(root) NOPASSWD: /usr/sbin/sshd -T

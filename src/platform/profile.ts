@@ -7,7 +7,7 @@ export type SudoFlavour = 'sudo' | 'sudo-rs' | 'absent';
 export type CoreutilsFlavour = 'gnu' | 'uutils' | 'unknown';
 export type FirewallBackend = 'nftables' | 'iptables-nft' | 'iptables-legacy' | 'unknown';
 export type HestiaWebStack = 'nginx' | 'nginx+apache2' | 'unknown';
-export type HestiaMailStack = 'exim4' | 'none';
+export type HestiaMailStack = 'exim4' | 'postfix' | 'none';
 export type HestiaFtpStack = 'vsftpd' | 'proftpd' | 'none';
 export type HestiaDbEngine = 'mariadb' | 'mysql' | 'pgsql';
 
@@ -52,6 +52,10 @@ export const PLATFORM_BINARY_NAMES = [
   'systemd-analyze',
   'timedatectl',
   'timeout',
+  'pg_isready',
+  'psql',
+  'postqueue',
+  'tar',
 ] as const;
 
 export type PlatformBinaryName = (typeof PLATFORM_BINARY_NAMES)[number];
@@ -92,6 +96,10 @@ export const DEFAULT_PLATFORM_BINARIES: Readonly<Record<PlatformBinaryName, stri
   'systemd-analyze': '/usr/bin/systemd-analyze',
   timedatectl: '/usr/bin/timedatectl',
   timeout: '/usr/bin/timeout',
+  pg_isready: '/usr/bin/pg_isready',
+  psql: '/usr/bin/psql',
+  postqueue: '/usr/sbin/postqueue',
+  tar: '/usr/bin/tar',
 };
 
 export interface PlatformProfile {
@@ -471,8 +479,13 @@ function parseHestiaStackSection(
     web = 'nginx';
   }
 
-  const mailSystem = (kv['MAIL_SYSTEM'] ?? '').toLowerCase();
-  const mail: HestiaMailStack = mailSystem === 'exim4' ? 'exim4' : 'none';
+  const mailSystem = (kv['MAIL_SYSTEM'] ?? '').trim().toLowerCase();
+  let mail: HestiaMailStack = 'none';
+  if (mailSystem === 'exim4') {
+    mail = 'exim4';
+  } else if (mailSystem === 'postfix' || Boolean(binaries['postqueue'])) {
+    mail = 'postfix';
+  }
 
   const ftpSystem = (kv['FTP_SYSTEM'] ?? '').toLowerCase();
   const ftp: HestiaFtpStack =

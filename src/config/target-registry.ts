@@ -2,10 +2,18 @@ import { validateAuditLogPath } from '../security/audit-log.js';
 import type { TargetPolicy } from '../security/types.js';
 import { sanitizeApiUrlForDisplay } from '../transport/api-transport.js';
 import type { TransportKind } from '../transport/types.js';
-import { loadEnvConfig, type TargetConfig } from './env.js';
+import {
+  loadEnvConfig,
+  type HttpServerEnvConfig,
+  type TargetConfig,
+} from './env.js';
 import { EMPTY_OVERLAY_CONFIG, loadOverlayDir, type OverlayConfig } from './overlay.js';
 import { loadServersFile } from './servers-file.js';
-import { parseToolsets, TOOLSET_NAMES, type ToolsetName } from './toolsets.js';
+import {
+  parseToolsetConfig,
+  TOOLSET_NAMES,
+  type ToolsetName,
+} from './toolsets.js';
 
 export interface RedactedTargetSummary {
   readonly id: string;
@@ -27,8 +35,18 @@ export interface TargetRegistryOptions {
   readonly defaultTargetId?: string;
   readonly overlay?: OverlayConfig;
   readonly enabledToolsets?: ReadonlySet<ToolsetName>;
+  readonly dynamicToolsets?: boolean;
+  readonly http?: HttpServerEnvConfig;
   readonly auditLogPath?: string;
   readonly env?: NodeJS.ProcessEnv;
+}
+
+function parseEnvBooleanFlag(raw: string | undefined): boolean {
+  if (raw === undefined) {
+    return false;
+  }
+  const lower = raw.trim().toLowerCase();
+  return lower === 'true' || lower === '1' || lower === 'yes';
 }
 
 export class TargetRegistry {
@@ -37,6 +55,8 @@ export class TargetRegistry {
   private readonly defaultTargetId: string;
   private readonly overlay: OverlayConfig;
   private readonly enabledToolsets: ReadonlySet<ToolsetName>;
+  private readonly dynamicToolsets: boolean;
+  private readonly http?: HttpServerEnvConfig;
   private readonly auditLogPath?: string;
 
   constructor(
@@ -46,11 +66,17 @@ export class TargetRegistry {
   ) {
     this.defaultPolicy = defaultPolicy;
     this.overlay = options.overlay ?? EMPTY_OVERLAY_CONFIG;
+    const rawToolsets = options.env?.HESTIACP_TOOLSETS;
+    const envDynamic = parseEnvBooleanFlag(options.env?.HESTIACP_DYNAMIC_TOOLSETS);
+    const parsedToolsetConfig = parseToolsetConfig(
+      rawToolsets,
+      options.dynamicToolsets ?? envDynamic,
+    );
     this.enabledToolsets = options.enabledToolsets
       ? new Set<ToolsetName>(options.enabledToolsets)
-      : options.env?.HESTIACP_TOOLSETS !== undefined
-        ? parseToolsets(options.env.HESTIACP_TOOLSETS)
-        : parseToolsets();
+      : parsedToolsetConfig.enabledToolsets;
+    this.dynamicToolsets = options.dynamicToolsets ?? parsedToolsetConfig.dynamicMode;
+    this.http = options.http;
     const rawAuditLog = options.auditLogPath ?? options.env?.HESTIACP_AUDIT_LOG;
     this.auditLogPath =
       rawAuditLog !== undefined && rawAuditLog.trim().length > 0
@@ -88,6 +114,8 @@ export class TargetRegistry {
         defaultTargetId: serversFile.defaultTargetId,
         overlay,
         enabledToolsets: loaded.enabledToolsets,
+        dynamicToolsets: loaded.dynamicToolsets,
+        http: loaded.http,
         auditLogPath: loaded.auditLogPath,
       });
     }
@@ -97,6 +125,8 @@ export class TargetRegistry {
       defaultTargetId: loaded.defaultTarget?.id ?? 'default',
       overlay,
       enabledToolsets: loaded.enabledToolsets,
+      dynamicToolsets: loaded.dynamicToolsets,
+      http: loaded.http,
       auditLogPath: loaded.auditLogPath,
     });
   }
@@ -157,6 +187,14 @@ export class TargetRegistry {
 
   isToolsetEnabled(name: ToolsetName): boolean {
     return this.enabledToolsets.has(name);
+  }
+
+  isDynamicToolsetsEnabled(): boolean {
+    return this.dynamicToolsets;
+  }
+
+  getHttpConfig(): HttpServerEnvConfig | undefined {
+    return this.http;
   }
 
   getAuditLogPath(): string | undefined {

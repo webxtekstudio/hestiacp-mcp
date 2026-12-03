@@ -272,7 +272,7 @@ function buildCodexToml(targetId: string, envPlaceholders: Record<string, string
 function formatInitHelp(): string {
   return [
     'Usage:',
-    '  hestiacp-mcp init [--client claude|cursor|vscode|codex|generic] [--transport ssh|api] [--toolsets minimal|ops|all|<list>] [--target <id>] [--json]',
+    '  hestiacp-mcp init [--client claude|cursor|vscode|codex|generic] [--transport ssh|api] [--toolsets minimal|ops|all|dynamic|<list>] [--target <id>] [--json]',
     '',
     'Defaults:',
     '  --client     generic',
@@ -281,13 +281,15 @@ function formatInitHelp(): string {
     '  --target     default',
     '',
     'Toolsets:',
-    '  ops          68 read-only HestiaCP + Linux host intelligence tools (default)',
+    '  ops          71 read-only HestiaCP + Linux host intelligence tools (default)',
     '  minimal      33 core + knowledge tools for lean LLM context budgets',
-    '  all          79 read-only tools (101 with allowWrite, 127 full opt-in when policy flags are set)',
+    '  dynamic      34 starter tools (core + knowledge + hestia_manage_toolsets) with live toolset toggling',
+    '  all          82 read-only tools (104 with allowWrite, 130 full opt-in when policy flags are set)',
     '',
     'Notes:',
     '  Emits configuration snippets to stdout only (zero disk writes, never reads local secrets).',
     '  Optional on POSIX SSH: set HESTIACP_SSH_CONTROL_MASTER=true to reuse SSH ControlMaster sockets.',
+    '  Optional Streamable HTTP transport: run `hestiacp-mcp --http` (or set HESTIACP_HTTP_ENABLED=true and HESTIACP_HTTP_AUTH_TOKEN>=32 chars).',
     '  After init, run `hestiacp-mcp doctor --print-sudoers --probe` to generate a literal sudoers file for your host.',
     '  Per-target accepted hardening check IDs (HX-*-*) can be set via `advisor.acceptedChecks` in servers.json.',
     '',
@@ -327,7 +329,8 @@ function formatHumanOutput(report: InitReport): string {
     lines.push('# - Never commit plaintext API credentials; supply HESTIACP_ACCESS_KEY and HESTIACP_SECRET_KEY via env or accessKeyEnv/secretKeyEnv.');
   }
   lines.push('# - Optionally add `"advisor": { "acceptedChecks": ["HX-FS-005"] }` per target in servers.json for intentional check waivers.');
-  lines.push('# - For lean LLM context budgets, pass `--toolsets minimal` (33 tools instead of 68 in `ops`).');
+  lines.push('# - For lean LLM context budgets, pass `--toolsets minimal` (33 tools) or `--toolsets dynamic` (34 starter tools) instead of 71 in `ops`.');
+  lines.push('# - Optional Streamable HTTP transport: start with `--http` (or HESTIACP_HTTP_ENABLED=true) and a >=32 char HESTIACP_HTTP_AUTH_TOKEN.');
   lines.push('# - Run `hestiacp-mcp doctor --security` after configuring your environment.');
 
   return `${lines.join('\n')}\n`;

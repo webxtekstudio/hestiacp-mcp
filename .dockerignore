@@ -1,0 +1,13 @@
+node_modules
+dist
+coverage
+tests
+scripts
+examples
+.git
+.github
+.gitignore
+*.tgz
+*.log
+.env
+.env.*

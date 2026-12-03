@@ -149,11 +149,11 @@ describe('serverops read-only tools', () => {
     return { client };
   }
 
-  it('registers all 10 ServerOps tools with readOnlyHint annotations', async () => {
+  it('registers all 11 ServerOps tools with readOnlyHint annotations', async () => {
     const { client } = await setupSshServerOps(() => ({ exitCode: 0, stdout: '', stderr: '' }));
     const listed = await client.listTools();
     expect(listed.tools).toHaveLength(SERVEROPS_TOOL_COUNT);
-    expect(SERVEROPS_TOOL_COUNT).toBe(10);
+    expect(SERVEROPS_TOOL_COUNT).toBe(11);
     expect(listed.tools.map((t) => t.name).sort()).toEqual([
       'hestia_deep_host_diagnostics',
       'hestia_fleet_health_matrix',
@@ -162,6 +162,7 @@ describe('serverops read-only tools', () => {
       'hestia_mariadb_health',
       'hestia_ops_diff',
       'hestia_ops_snapshot',
+      'hestia_postgres_health',
       'hestia_recent_audit_events',
       'hestia_threat_hunt_snapshot',
       'hestia_vhost_http_probe',

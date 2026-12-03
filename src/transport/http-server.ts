@@ -1,0 +1,614 @@
+import { createHash, timingSafeEqual } from 'node:crypto';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import {
+  validateHostHeader,
+  validateOriginHeader,
+  WebStandardStreamableHTTPServerTransport,
+  type McpServer,
+} from '@modelcontextprotocol/server';
+import { redactError, redactText } from '../security/redact.js';
+
+export const DEFAULT_HTTP_HOST = '127.0.0.1';
+export const DEFAULT_HTTP_PORT = 3100;
+export const MIN_HTTP_AUTH_TOKEN_LENGTH = 32;
+export const MAX_HTTP_REQUEST_BODY_BYTES = 1_048_576;
+const MAX_HTTP_413_DRAIN_BYTES = 4 * MAX_HTTP_REQUEST_BODY_BYTES;
+const HTTP_413_DRAIN_TIMEOUT_MS = 500;
+
+export interface HttpMcpServerOptions {
+  readonly host?: string;
+  readonly port?: number;
+  readonly authToken: string;
+  readonly allowedOrigins?: readonly string[];
+  readonly createServer: () => McpServer;
+  readonly logger?: (line: string) => void;
+}
+
+export interface RunningHttpMcpServer {
+  readonly url: string;
+  readonly host: string;
+  readonly port: number;
+  close(): Promise<void>;
+}
+
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
+const LOOPBACK_ALLOWLIST = ['localhost', '127.0.0.1', '[::1]'] as const;
+const ALLOWED_EXTENSION_ORIGIN_PATTERN = /^([a-z][a-z0-9+.-]*):\/\/\*$/i;
+
+function normalizeHostnameForHeaderCheck(host: string): string {
+  const trimmed = host.trim();
+  if (trimmed.includes(':') && !trimmed.startsWith('[')) {
+    return `[${trimmed}]`;
+  }
+  return trimmed;
+}
+
+function formatHostForUrl(host: string): string {
+  if (host.includes(':') && !host.startsWith('[')) {
+    return `[${host}]`;
+  }
+  return host;
+}
+
+function normalizeOriginAllowlistEntry(entry: string): string | undefined {
+  const trimmed = entry.trim();
+  if (trimmed.length === 0) {
+    return undefined;
+  }
+
+  const extMatch = trimmed.match(ALLOWED_EXTENSION_ORIGIN_PATTERN);
+  if (extMatch?.[1]) {
+    const scheme = extMatch[1].toLowerCase();
+    if (scheme !== 'http' && scheme !== 'https') {
+      return `${scheme}://*`;
+    }
+    return undefined;
+  }
+
+  if (trimmed.includes('://')) {
+    try {
+      const parsed = new URL(trimmed);
+      return parsed.hostname || undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  return normalizeHostnameForHeaderCheck(trimmed);
+}
+
+function buildAllowedHostnames(host: string): string[] {
+  if (LOOPBACK_HOSTS.has(host.toLowerCase())) {
+    return [...LOOPBACK_ALLOWLIST];
+  }
+  return [normalizeHostnameForHeaderCheck(host)];
+}
+
+function buildAllowedOrigins(host: string, configuredOrigins?: readonly string[]): string[] {
+  const entries = new Set<string>(buildAllowedHostnames(host));
+  if (configuredOrigins) {
+    for (const rawEntry of configuredOrigins) {
+      const normalized = normalizeOriginAllowlistEntry(rawEntry);
+      if (normalized) {
+        entries.add(normalized);
+      }
+    }
+  }
+  return [...entries];
+}
+
+function sendJsonResponse(
+  res: ServerResponse,
+  statusCode: number,
+  body: unknown,
+  extraHeaders?: Readonly<Record<string, string>>,
+): void {
+  if (res.writableEnded || res.destroyed) {
+    return;
+  }
+  const payload = JSON.stringify(body);
+  res.statusCode = statusCode;
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  if (extraHeaders) {
+    for (const [key, value] of Object.entries(extraHeaders)) {
+      res.setHeader(key, value);
+    }
+  }
+  res.end(payload);
+}
+
+function sendJsonRpcError(
+  res: ServerResponse,
+  statusCode: number,
+  code: number,
+  message: string,
+  extraHeaders?: Readonly<Record<string, string>>,
+): void {
+  sendJsonResponse(
+    res,
+    statusCode,
+    {
+      jsonrpc: '2.0',
+      error: { code, message },
+      id: null,
+    },
+    extraHeaders,
+  );
+}
+
+function verifyBearerAuthorization(
+  headerValue: string | undefined,
+  expectedDigest: Buffer,
+): boolean {
+  if (!headerValue) {
+    return false;
+  }
+  const match = headerValue.match(/^Bearer[ \t]+(\S+)$/i);
+  const providedToken = match?.[1];
+  if (!providedToken) {
+    return false;
+  }
+  const providedDigest = createHash('sha256').update(providedToken, 'utf8').digest();
+  return timingSafeEqual(providedDigest, expectedDigest);
+}
+
+type BodyReadResult =
+  | { readonly ok: true; readonly body: Uint8Array }
+  | {
+      readonly ok: false;
+      readonly statusCode: number;
+      readonly message: string;
+      readonly bytesRead?: number;
+      readonly declaredLength?: number;
+    };
+
+async function readBoundedBody(
+  req: IncomingMessage,
+  maxBytes: number,
+): Promise<BodyReadResult> {
+  const rawContentLength = req.headers['content-length'];
+  if (rawContentLength !== undefined) {
+    const lengthText = Array.isArray(rawContentLength) ? rawContentLength[0] : rawContentLength;
+    const declaredLength = Number(lengthText);
+    if (!Number.isInteger(declaredLength) || declaredLength < 0) {
+      return { ok: false, statusCode: 400, message: 'Invalid Content-Length header' };
+    }
+    if (declaredLength > maxBytes) {
+      return {
+        ok: false,
+        statusCode: 413,
+        message: `Payload Too Large: request body exceeds ${maxBytes} bytes`,
+        bytesRead: 0,
+        declaredLength,
+      };
+    }
+  }
+
+  return new Promise<BodyReadResult>((resolve) => {
+    const chunks: Buffer[] = [];
+    let totalBytes = 0;
+    let settled = false;
+
+    const cleanup = () => {
+      req.off('data', onData);
+      req.off('end', onEnd);
+      req.off('error', onError);
+      req.off('aborted', onAborted);
+    };
+
+    const finish = (result: BodyReadResult) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      resolve(result);
+    };
+
+    const onData = (chunk: Buffer | string) => {
+      const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk;
+      totalBytes += buf.byteLength;
+      if (totalBytes > maxBytes) {
+        req.pause();
+        chunks.length = 0;
+        finish({
+          ok: false,
+          statusCode: 413,
+          message: `Payload Too Large: request body exceeds ${maxBytes} bytes`,
+          bytesRead: totalBytes,
+        });
+        return;
+      }
+      chunks.push(buf);
+    };
+
+    const onEnd = () => {
+      finish({ ok: true, body: Buffer.concat(chunks, totalBytes) });
+    };
+
+    const onError = (err: Error) => {
+      finish({ ok: false, statusCode: 400, message: redactError(err) });
+    };
+
+    const onAborted = () => {
+      finish({ ok: false, statusCode: 400, message: 'Request aborted' });
+    };
+
+    req.on('data', onData);
+    req.on('end', onEnd);
+    req.on('error', onError);
+    req.on('aborted', onAborted);
+  });
+}
+
+/**
+ * Discards modest oversized request bodies before sending 413 + Connection: close
+ * so clients still flushing the body do not hit a TCP RST race, while cutting off
+ * huge or stalled floods promptly without buffering.
+ */
+async function drainOversizedRequest(
+  req: IncomingMessage,
+  bytesAlreadyRead: number,
+  declaredLength: number | undefined,
+): Promise<void> {
+  if (declaredLength !== undefined && declaredLength > MAX_HTTP_413_DRAIN_BYTES) {
+    return;
+  }
+  const remainingDrainBytes = MAX_HTTP_413_DRAIN_BYTES - bytesAlreadyRead;
+  if (remainingDrainBytes <= 0 || req.readableEnded || req.destroyed) {
+    return;
+  }
+
+  await new Promise<void>((resolve) => {
+    let drainedBytes = 0;
+    let settled = false;
+
+    const cleanup = () => {
+      clearTimeout(timer);
+      req.off('data', onData);
+      req.off('end', onDone);
+      req.off('error', onDone);
+      req.off('aborted', onDone);
+      req.off('close', onDone);
+    };
+
+    const finish = () => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      resolve();
+    };
+
+    const onData = (chunk: Buffer | string) => {
+      const byteLength =
+        typeof chunk === 'string' ? Buffer.byteLength(chunk, 'utf8') : chunk.byteLength;
+      drainedBytes += byteLength;
+      if (drainedBytes > remainingDrainBytes) {
+        req.pause();
+        finish();
+      }
+    };
+
+    const onDone = () => {
+      finish();
+    };
+
+    const timer = setTimeout(() => {
+      req.pause();
+      finish();
+    }, HTTP_413_DRAIN_TIMEOUT_MS);
+    timer.unref?.();
+
+    req.on('data', onData);
+    req.on('end', onDone);
+    req.on('error', onDone);
+    req.on('aborted', onDone);
+    req.on('close', onDone);
+    req.resume();
+  });
+}
+
+function buildWebRequest(
+  req: IncomingMessage,
+  requestPathAndQuery: string,
+  fallbackHost: string,
+  body: Uint8Array,
+): Request {
+  const headers = new Headers();
+  for (const [key, value] of Object.entries(req.headers)) {
+    if (value === undefined) {
+      continue;
+    }
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        headers.append(key, item);
+      }
+    } else {
+      headers.set(key, value);
+    }
+  }
+
+  const method = (req.method ?? 'GET').toUpperCase();
+  const hostHeader = req.headers.host ?? fallbackHost;
+  const fullUrl = `http://${hostHeader}${requestPathAndQuery}`;
+  const hasBody = method !== 'GET' && method !== 'HEAD' && body.byteLength > 0;
+
+  return new Request(fullUrl, {
+    method,
+    headers,
+    body: hasBody ? new Uint8Array(body) : undefined,
+  });
+}
+
+async function writeWebResponseToNode(
+  webResponse: Response,
+  res: ServerResponse,
+): Promise<void> {
+  if (res.destroyed || res.writableEnded) {
+    await webResponse.body?.cancel().catch(() => {});
+    return;
+  }
+
+  res.statusCode = webResponse.status;
+  webResponse.headers.forEach((value, key) => {
+    res.setHeader(key, value);
+  });
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+
+  if (webResponse.body) {
+    const reader = webResponse.body.getReader();
+    const cancelReader = () => {
+      void reader.cancel().catch(() => {});
+    };
+    res.once('close', cancelReader);
+
+    try {
+      while (!res.destroyed && !res.writableEnded) {
+        const { done, value } = await reader.read();
+        if (done) {
+          break;
+        }
+        if (value && value.byteLength > 0) {
+          const canContinue = res.write(value);
+          if (!canContinue && !res.destroyed && !res.writableEnded) {
+            await new Promise<void>((resolve) => {
+              const onDone = () => {
+                res.off('drain', onDone);
+                res.off('close', onDone);
+                resolve();
+              };
+              res.once('drain', onDone);
+              res.once('close', onDone);
+            });
+          }
+        }
+      }
+    } finally {
+      res.off('close', cancelReader);
+      await reader.cancel().catch(() => {});
+    }
+  }
+
+  if (!res.destroyed && !res.writableEnded) {
+    res.end();
+  }
+}
+
+/**
+ * Starts a fail-closed, stateless Streamable HTTP MCP server using Node's built-in HTTP server
+ * and `@modelcontextprotocol/server`'s `WebStandardStreamableHTTPServerTransport`.
+ */
+export async function startHttpMcpServer(
+  options: HttpMcpServerOptions,
+): Promise<RunningHttpMcpServer> {
+  if (
+    typeof options.authToken !== 'string' ||
+    options.authToken.length < MIN_HTTP_AUTH_TOKEN_LENGTH ||
+    options.authToken.trim().length < MIN_HTTP_AUTH_TOKEN_LENGTH
+  ) {
+    throw new Error(
+      `HTTP MCP server refused to start: authToken must be at least ${MIN_HTTP_AUTH_TOKEN_LENGTH} non-whitespace characters.`,
+    );
+  }
+
+  const host = options.host?.trim() || DEFAULT_HTTP_HOST;
+  const requestedPort = options.port ?? DEFAULT_HTTP_PORT;
+  if (!Number.isInteger(requestedPort) || requestedPort < 0 || requestedPort > 65_535) {
+    throw new Error(`Invalid HTTP port: ${String(requestedPort)}`);
+  }
+
+  const authToken = options.authToken;
+  const expectedTokenDigest = createHash('sha256').update(authToken, 'utf8').digest();
+  const allowedHostnames = buildAllowedHostnames(host);
+  const allowedOrigins = buildAllowedOrigins(host, options.allowedOrigins);
+  const activeCloseHooks = new Set<() => Promise<void>>();
+  let closing = false;
+
+  const logSafe = (line: string) => {
+    options.logger?.(redactText(line, [authToken]));
+  };
+
+  let boundPort = requestedPort;
+
+  const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    if (closing) {
+      sendJsonRpcError(res, 503, -32000, 'Server is shutting down', { Connection: 'close' });
+      return;
+    }
+
+    const hostResult = validateHostHeader(req.headers.host, allowedHostnames);
+    if (!hostResult.ok) {
+      logSafe(`Rejected request with invalid Host header (${hostResult.errorCode}).`);
+      sendJsonRpcError(res, 403, -32000, 'Forbidden: invalid Host header');
+      return;
+    }
+
+    const originResult = validateOriginHeader(req.headers.origin, allowedOrigins);
+    if (!originResult.ok) {
+      logSafe(`Rejected request with invalid Origin header (${originResult.errorCode}).`);
+      sendJsonRpcError(res, 403, -32000, 'Forbidden: invalid Origin header');
+      return;
+    }
+
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(req.url ?? '/', 'http://localhost');
+    } catch {
+      sendJsonRpcError(res, 400, -32600, 'Bad Request: invalid URL');
+      return;
+    }
+
+    const method = (req.method ?? 'GET').toUpperCase();
+
+    if (parsedUrl.pathname === '/healthz') {
+      if (method !== 'GET') {
+        sendJsonRpcError(res, 405, -32000, 'Method not allowed', { Allow: 'GET' });
+        return;
+      }
+      sendJsonResponse(res, 200, { ok: true });
+      return;
+    }
+
+    if (parsedUrl.pathname !== '/mcp') {
+      sendJsonRpcError(res, 404, -32000, 'Not found');
+      return;
+    }
+
+    if (!verifyBearerAuthorization(req.headers.authorization, expectedTokenDigest)) {
+      logSafe('Rejected /mcp request due to missing or invalid Bearer token.');
+      sendJsonRpcError(res, 401, -32000, 'Unauthorized', {
+        'WWW-Authenticate': 'Bearer',
+      });
+      return;
+    }
+
+    if (method !== 'POST' && method !== 'GET' && method !== 'DELETE') {
+      sendJsonRpcError(res, 405, -32000, 'Method not allowed', {
+        Allow: 'GET, POST, DELETE',
+      });
+      return;
+    }
+
+    let bodyBuffer: Uint8Array = new Uint8Array(0);
+    if (method === 'POST') {
+      const bodyResult = await readBoundedBody(req, MAX_HTTP_REQUEST_BODY_BYTES);
+      if (!bodyResult.ok) {
+        if (bodyResult.statusCode === 413) {
+          await drainOversizedRequest(
+            req,
+            bodyResult.bytesRead ?? 0,
+            bodyResult.declaredLength,
+          );
+          sendJsonRpcError(res, 413, -32000, bodyResult.message, { Connection: 'close' });
+          return;
+        }
+        sendJsonRpcError(res, bodyResult.statusCode, -32700, bodyResult.message);
+        return;
+      }
+      bodyBuffer = bodyResult.body;
+    }
+
+    const fallbackHost = `${formatHostForUrl(host)}:${boundPort}`;
+    const webRequest = buildWebRequest(
+      req,
+      `${parsedUrl.pathname}${parsedUrl.search}`,
+      fallbackHost,
+      bodyBuffer,
+    );
+
+    const mcpServer = options.createServer();
+    const transport = new WebStandardStreamableHTTPServerTransport({
+      sessionIdGenerator: undefined,
+      maxRequestBodySize: MAX_HTTP_REQUEST_BODY_BYTES,
+    });
+
+    const closeExchange = async () => {
+      await transport.close().catch(() => {});
+      await mcpServer.close().catch(() => {});
+    };
+    activeCloseHooks.add(closeExchange);
+
+    try {
+      await mcpServer.connect(transport);
+      const webResponse = await transport.handleRequest(webRequest);
+      await writeWebResponseToNode(webResponse, res);
+    } catch (error) {
+      logSafe(`HTTP MCP request failed: ${redactError(error, [authToken])}`);
+      if (!res.headersSent) {
+        sendJsonRpcError(res, 500, -32603, 'Internal server error');
+      } else if (!res.destroyed && !res.writableEnded) {
+        res.end();
+      }
+    } finally {
+      activeCloseHooks.delete(closeExchange);
+      await closeExchange();
+    }
+  };
+
+  const httpServer = createServer((req, res) => {
+    void handleRequest(req, res).catch((error) => {
+      logSafe(`Unhandled HTTP handler error: ${redactError(error, [authToken])}`);
+      if (!res.headersSent) {
+        sendJsonRpcError(res, 500, -32603, 'Internal server error');
+      } else if (!res.destroyed && !res.writableEnded) {
+        res.end();
+      }
+    });
+  });
+
+  httpServer.requestTimeout = 30_000;
+  httpServer.headersTimeout = 15_000;
+
+  await new Promise<void>((resolve, reject) => {
+    const onError = (err: Error) => {
+      httpServer.off('listening', onListening);
+      reject(err);
+    };
+    const onListening = () => {
+      httpServer.off('error', onError);
+      resolve();
+    };
+    httpServer.once('error', onError);
+    httpServer.once('listening', onListening);
+    httpServer.listen(requestedPort, host);
+  });
+
+  const address = httpServer.address();
+  if (!address || typeof address === 'string') {
+    await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+    throw new Error('Failed to resolve listening TCP port for HTTP MCP server.');
+  }
+
+  boundPort = address.port;
+  const resolvedHost = address.address || host;
+  const url = `http://${formatHostForUrl(resolvedHost)}:${boundPort}`;
+  logSafe(`HTTP MCP server listening on ${url}/mcp`);
+
+  return {
+    url,
+    host: resolvedHost,
+    port: boundPort,
+    close: async () => {
+      if (closing) {
+        return;
+      }
+      closing = true;
+      await Promise.allSettled([...activeCloseHooks].map((fn) => fn()));
+      httpServer.closeIdleConnections?.();
+      httpServer.closeAllConnections?.();
+      await new Promise<void>((resolve, reject) => {
+        httpServer.close((err) => {
+          if (err && (err as NodeJS.ErrnoException).code !== 'ERR_SERVER_NOT_RUNNING') {
+            reject(err);
+            return;
+          }
+          resolve();
+        });
+      });
+    },
+  };
+}

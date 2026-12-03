@@ -12,10 +12,14 @@ import {
 import type { RiskClass } from '../catalog/types.js';
 import { COMMAND_DOMAINS, RISK_CLASSES } from '../catalog/types.js';
 import type { TargetRegistry } from '../config/target-registry.js';
+import { TOOLSET_NAMES, type ToolsetName } from '../config/toolsets.js';
 import {
   getPlatformCompatibility,
   OFFICIAL_SUPPORTED_DISTROS,
 } from '../platform/profile.js';
+import { TOOL_OUTPUT_SCHEMAS } from '../protocol/output-schemas.js';
+import type { DynamicToolsetManager } from '../protocol/toolset-manager.js';
+import { MCP_APP_RESOURCE_COUNT } from '../ui/mcp-apps.js';
 import { countCuratedMutationTools, CURATED_TOOL_COUNT } from './curated/index.js';
 import { DIAGNOSTIC_TOOL_COUNT } from './diagnostics.js';
 import type { HestiaExecutor } from './executor.js';
@@ -150,6 +154,11 @@ function precheckCatalogRisk(
   return { ok: true as const, spec };
 }
 
+export interface RegisterMetaToolsOptions {
+  readonly toolsetManager?: DynamicToolsetManager;
+  readonly mutationsServer?: McpServer;
+}
+
 /**
  * Registers Layer 2 catalog inspection, policy capability, and generic read-only execution tools.
  */
@@ -157,6 +166,7 @@ export function registerMetaTools(
   server: McpServer,
   registry: TargetRegistry,
   executor: HestiaExecutor,
+  options?: RegisterMetaToolsOptions,
 ): void {
   server.registerTool(
     'hestia_search_commands',
@@ -280,9 +290,10 @@ export function registerMetaTools(
   );
 
   const surfaceCaps = registry.getEffectiveSurfaceCapabilities();
+  const mutationTargetServer = options?.mutationsServer ?? server;
 
   if (surfaceCaps.allowWrite) {
-    server.registerTool(
+    mutationTargetServer.registerTool(
       'hestia_run_write',
       {
         title: 'Run Write HestiaCP Command',
@@ -311,7 +322,7 @@ export function registerMetaTools(
   }
 
   if (surfaceCaps.allowDestructive) {
-    server.registerTool(
+    mutationTargetServer.registerTool(
       'hestia_run_destructive',
       {
         title: 'Run Destructive HestiaCP Command',
@@ -342,7 +353,7 @@ export function registerMetaTools(
   }
 
   if (surfaceCaps.allowSystem) {
-    server.registerTool(
+    mutationTargetServer.registerTool(
       'hestia_run_system',
       {
         title: 'Run System HestiaCP Command',
@@ -379,6 +390,7 @@ export function registerMetaTools(
       description:
         'Inspect catalog statistics, fail-closed policy defaults, and redacted target configurations for this MCP server instance.',
       inputSchema: GetCapabilitiesInputSchema,
+      outputSchema: TOOL_OUTPUT_SCHEMAS.hestia_get_capabilities,
       annotations: META_READ_ANNOTATIONS,
     },
     async (_args, ctx) => {
@@ -387,16 +399,57 @@ export function registerMetaTools(
       const targets = registry.listRedactedSummaries();
       const effectiveCaps = registry.getEffectiveSurfaceCapabilities();
       const overlay = registry.getOverlay();
-      const coreEnabled = registry.isToolsetEnabled('core');
-      const diagnosticsEnabled = registry.isToolsetEnabled('diagnostics');
-      const forensicsEnabled = registry.isToolsetEnabled('forensics');
-      const serverOpsEnabled = registry.isToolsetEnabled('serverops');
-      const hostEnabled = registry.isToolsetEnabled('host');
-      const toolkitEnabled = registry.isToolsetEnabled('toolkit');
-      const upgradeEnabled = registry.isToolsetEnabled('upgrade');
-      const knowledgeEnabled = registry.isToolsetEnabled('knowledge');
-      const overlayEnabled = registry.isToolsetEnabled('overlay');
-      const mutationsEnabled = registry.isToolsetEnabled('mutations');
+      const dynamicToolsets = registry.isDynamicToolsetsEnabled();
+      const toolsetManager = options?.toolsetManager;
+
+      let coreEnabled: boolean;
+      let diagnosticsEnabled: boolean;
+      let forensicsEnabled: boolean;
+      let serverOpsEnabled: boolean;
+      let hostEnabled: boolean;
+      let toolkitEnabled: boolean;
+      let upgradeEnabled: boolean;
+      let knowledgeEnabled: boolean;
+      let overlayEnabled: boolean;
+      let mutationsEnabled: boolean;
+      let hostMutationsActive: boolean;
+      let enabledToolsets: readonly ToolsetName[];
+
+      if (toolsetManager) {
+        const summaries = toolsetManager.getToolsetSummaries(registry);
+        const byName = new Map(summaries.map((s) => [s.toolset, s]));
+        const isActive = (name: ToolsetName) => (byName.get(name)?.enabledCount ?? 0) > 0;
+        coreEnabled = isActive('core');
+        diagnosticsEnabled = isActive('diagnostics');
+        forensicsEnabled = isActive('forensics');
+        serverOpsEnabled = isActive('serverops');
+        hostEnabled = isActive('host');
+        toolkitEnabled = isActive('toolkit');
+        upgradeEnabled = isActive('upgrade');
+        knowledgeEnabled = isActive('knowledge');
+        overlayEnabled = isActive('overlay');
+        mutationsEnabled = isActive('mutations');
+        hostMutationsActive = mutationsEnabled;
+        enabledToolsets = TOOLSET_NAMES.filter((name) => {
+          const summary = byName.get(name);
+          if (!summary) return false;
+          if (summary.registeredCount > 0) return summary.enabledCount > 0;
+          return registry.isToolsetEnabled(name);
+        });
+      } else {
+        coreEnabled = registry.isToolsetEnabled('core');
+        diagnosticsEnabled = registry.isToolsetEnabled('diagnostics');
+        forensicsEnabled = registry.isToolsetEnabled('forensics');
+        serverOpsEnabled = registry.isToolsetEnabled('serverops');
+        hostEnabled = registry.isToolsetEnabled('host');
+        toolkitEnabled = registry.isToolsetEnabled('toolkit');
+        upgradeEnabled = registry.isToolsetEnabled('upgrade');
+        knowledgeEnabled = registry.isToolsetEnabled('knowledge');
+        overlayEnabled = registry.isToolsetEnabled('overlay');
+        mutationsEnabled = registry.isToolsetEnabled('mutations');
+        hostMutationsActive = hostEnabled && mutationsEnabled;
+        enabledToolsets = effectiveCaps.enabledToolsets ?? [...registry.getEnabledToolsets()];
+      }
 
       const curatedReadTools = coreEnabled ? CURATED_TOOL_COUNT : 0;
       const curatedMutationTools = mutationsEnabled ? countCuratedMutationTools(effectiveCaps) : 0;
@@ -409,8 +462,7 @@ export function registerMetaTools(
           HOST_ACCESS_TOOL_COUNT +
           HOST_TUNING_TOOL_COUNT
         : 0;
-      const hostMutationTools =
-        hostEnabled && mutationsEnabled ? countHostMutationTools(effectiveCaps) : 0;
+      const hostMutationTools = hostMutationsActive ? countHostMutationTools(effectiveCaps) : 0;
       const hostTools = hostReadTools + hostMutationTools;
       const toolkitReadTools = toolkitEnabled ? USEFUL_TOOLS_COUNT : 0;
       const toolkitMutationTools = mutationsEnabled ? countToolkitMutationTools(effectiveCaps) : 0;
@@ -423,7 +475,8 @@ export function registerMetaTools(
         4 +
         (mutationsEnabled && effectiveCaps.allowWrite ? 1 : 0) +
         (mutationsEnabled && effectiveCaps.allowDestructive ? 1 : 0) +
-        (mutationsEnabled && effectiveCaps.allowSystem ? 1 : 0);
+        (mutationsEnabled && effectiveCaps.allowSystem ? 1 : 0) +
+        (dynamicToolsets ? 1 : 0);
       const readOnlySurfaceOnly =
         !(mutationsEnabled && (effectiveCaps.allowWrite || effectiveCaps.allowDestructive || effectiveCaps.allowSystem)) &&
         !(overlayEnabled && overlay.commands.some((cmd) => cmd.risk !== 'read'));
@@ -440,7 +493,6 @@ export function registerMetaTools(
         upgradeTools +
         guideTools +
         overlayTools;
-      const enabledToolsets = effectiveCaps.enabledToolsets ?? [...registry.getEnabledToolsets()];
       const elicitationSupportedByClient = clientSupportsFormElicitation(server, ctx);
 
       const targetsWithPlatform = targets.map((target) => {
@@ -514,6 +566,14 @@ export function registerMetaTools(
           totalTools,
           readOnlySurfaceOnly,
           elicitationSupportedByClient,
+        },
+        protocolFeatures: {
+          dynamicToolsets,
+          mcpApps: MCP_APP_RESOURCE_COUNT,
+          outputSchemas: Object.keys(TOOL_OUTPUT_SCHEMAS).length,
+          logging: true,
+          tasks: true,
+          streamableHttp: Boolean(registry.getHttpConfig()?.enabled),
         },
       };
 

@@ -1553,6 +1553,7 @@ describe('security hardening regressions', () => {
     expect(sudoersText).toContain('/usr/sbin/nft list tables ip6');
     expect(sudoersText).toContain('/usr/bin/mariadb-admin status');
     expect(sudoersText).toContain('/usr/bin/mariadb-admin extended-status');
+    expect(sudoersText).toContain('/usr/bin/pg_isready');
     expect(sudoersText).toContain('/usr/bin/apt-get update');
     expect(sudoersText).toContain('/usr/bin/apt-get clean');
     expect(sudoersText).toContain('/usr/bin/tail -n 50 -- /var/log/nginx/error.log');

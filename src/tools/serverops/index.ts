@@ -25,10 +25,14 @@ import {
   type RblCheckEntry,
 } from './parsers.js';
 import { registerProbeTools } from './probes.js';
+import {
+  POSTGRES_HEALTH_TOOL_COUNT,
+  registerPostgresHealthTool,
+} from './postgres-health.js';
 import { registerScorecardTools } from './scorecard.js';
 import { registerSnapshotDiffTools } from './snapshot-diff.js';
 
-export const SERVEROPS_TOOL_COUNT = 10;
+export const SERVEROPS_TOOL_COUNT = 10 + POSTGRES_HEALTH_TOOL_COUNT;
 
 const SECONDS_PER_DAY = 86_400;
 
@@ -506,4 +510,5 @@ export function registerServerOpsTools(
 
   registerScorecardTools(server, executor, SERVEROPS_READ_ANNOTATIONS);
   registerSnapshotDiffTools(server, executor, SERVEROPS_READ_ANNOTATIONS);
+  registerPostgresHealthTool(server, executor);
 }

@@ -4,11 +4,23 @@
 
 ## Fail-Closed Defaults
 
-- **Read-only out of the box:** `HESTIACP_ALLOW_WRITE`, `HESTIACP_ALLOW_DESTRUCTIVE`, `HESTIACP_ALLOW_SYSTEM`, `HESTIACP_ALLOW_NON_INTERACTIVE_CONFIRM`, `HESTIACP_ALLOW_UNVERIFIED_VERSION`, and `HESTIACP_ALLOW_INSECURE_HTTP` all default to `false`.
+- **Read-only out of the box:** `HESTIACP_ALLOW_WRITE`, `HESTIACP_ALLOW_DESTRUCTIVE`, `HESTIACP_ALLOW_SYSTEM`, `HESTIACP_ALLOW_NON_INTERACTIVE_CONFIRM`, `HESTIACP_ALLOW_UNVERIFIED_VERSION`, `HESTIACP_ALLOW_INSECURE_HTTP`, and `HESTIACP_HTTP_ENABLED` all default to `false`.
 - **Two-gate mutation registration:** Mutating tools register only when BOTH the `mutations` toolset is enabled in `HESTIACP_TOOLSETS` AND the target's effective policy enables the matching risk flag (`allowWrite`, `allowDestructive`, or `allowSystem`).
+- **Dynamic toolset fail-closed boundary:** When `HESTIACP_TOOLSETS=dynamic` or `HESTIACP_DYNAMIC_TOOLSETS=true` is active, `hestia_manage_toolsets` can only `enable()` or `disable()` tool handles lawfully registered at startup. If `allowWrite`, `allowDestructive`, and `allowSystem` are all `false`, the `mutations` toolset registers `0` tools; requesting `enable` on `mutations` leaves `mutationsEnabledCount: 0` (`mutationsBlockedByPolicy: true`). Calling `enable` or `disable` when dynamic mode is inactive fails closed (`DYNAMIC_TOOLSETS_DISABLED`).
 - **Human-in-the-loop confirmation:** `destructive` and `system` operations require MCP form elicitation approval (`elicitation/create`) with HMAC-sealed single-use `requestState`. Non-elicitation clients fail closed (`ELICITATION_REQUIRED`) unless `HESTIACP_ALLOW_NON_INTERACTIVE_CONFIRM=true` enables the 2-step single-use HMAC `confirmationToken` workflow (5-minute TTL, bound to exact target, command, risk, and arguments).
 - **Advisor vs mutation boundary:** `hestia_host_hardening_advisor` is strictly read-only and never modifies system state. Applying automated HestiaCP hardening pillars requires explicit opt-in via `hestia_harden_apply` (`v-harden-server`, `system`-tier with `allowSystem`, `dryRun`, and human confirmation) or operator-executed distro commands.
+- **Non-extracting archive & metadata-only template inspection:** `hestia_backup_archive_inspect` validates archive names strictly against `^[a-zA-Z0-9._-]{3,128}\.tar(?:\.(?:gz|zst|bz2|xz))?$` (rejecting `/`, `\`, `..`, and leading `-`) and executes `tar -tf <archive> | head -n 200` (`--list` mode only, never extracting files or writing to disk). `hestia_web_template_audit` inspects only directory/filename listings via `find` (maxdepth 2) and never reads vhost configuration file contents.
 - **Unconditional blocklist:** 15 internal, auth, arbitrary-execution, and raw filesystem helpers (including `v-run-cli-cmd`, `v-check-api-key`, `v-check-user-password`, `v-list-access-key`, `v-open-fs-file`, and `v-open-fs-config`) are permanently blocked (`BLOCKED_COMMAND`). Sensitive single-value lookup keys (`RKEY`, `TWOFA`, `QRCODE`, `MD5`, `PASSWORD`, `HASH`, `SECRET*`, `*_KEY`) are rejected as well.
+
+## Stateless Streamable HTTP & MCP Apps Isolation
+
+- **Stateless Streamable HTTP (`--http` / `HESTIACP_HTTP_ENABLED`):**
+  - Binds `127.0.0.1:3100` by default (`HESTIACP_HTTP_HOST`, `HESTIACP_HTTP_PORT`) with `WebStandardStreamableHTTPServerTransport` in stateless mode (`sessionIdGenerator: undefined`).
+  - Refuses to start unless `HESTIACP_HTTP_AUTH_TOKEN` contains at least `32` non-whitespace characters; `/mcp` requests verify `Authorization: Bearer <token>` via SHA-256 + `timingSafeEqual` (`401 Unauthorized` with `WWW-Authenticate: Bearer` on failure).
+  - Enforces `validateHostHeader` and `validateOriginHeader` (`403 Forbidden` on mismatch; supports extra origins via `HESTIACP_HTTP_ALLOWED_ORIGINS`), caps request bodies at `1 MiB` (`413 Payload Too Large`), sets `X-Content-Type-Options: nosniff` and `Cache-Control: no-store`, bounds `requestTimeout` (`30s`) / `headersTimeout` (`15s`), and exposes secret-free `GET /healthz`.
+- **MCP Apps CSP & DOM isolation (`ui://hestiacp/*.html`):**
+  - All 3 `text/html;profile=mcp-app` resources declare empty CSP allowlists (`connectDomains: []`, `resourceDomains: []`, `frameDomains: []`, `baseUriDomains: []`) with zero external network requests or remote fonts/scripts.
+  - Client scripts construct all DOM nodes exclusively via `document.createElement`, `textContent`, and `document.createTextNode` (zero `innerHTML` usage), validate `event.source === window.parent` on `postMessage` notifications, and sanitize host-supplied CSS custom property values.
 
 ## SSH Transport & Concurrency Guardrails
 

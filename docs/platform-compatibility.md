@@ -1,6 +1,6 @@
 # Platform Compatibility Matrix
 
-`@webxtekstudio/hestiacp-mcp` targets the official **HestiaCP 1.10.10** supported Linux distribution matrix and probes each SSH target once per session (10-minute TTL cache, invalidated on SSH transport errors) to adapt binary paths, sudoers compatibility, and output parsers.
+`@webxtekstudio/hestiacp-mcp` targets the official **HestiaCP 1.10.10** supported Linux distribution matrix and probes each SSH target once per session (10-minute TTL cache, invalidated on SSH transport errors) to adapt binary paths (across 39 resolved system binaries), sudoers compatibility, stack detection (`hestiaStack.mail` / `hestiaStack.db`), and output parsers.
 
 ## Official HestiaCP 1.10.10 Matrix
 
@@ -14,7 +14,7 @@
 
 Any distribution outside this 5-OS matrix reports `compatibility: "untested"` (`os.supported: false`) with a clear warning in `hestiacp-mcp doctor --probe` and platform diagnostics, while degrading cleanly instead of failing.
 
-## Known Cross-Distro Differences
+## Known Cross-Distro & Stack Differences
 
 ### 1. Classic `sudo 1.9.9` vs `sudo >= 1.9.10` vs `sudo-rs`
 
@@ -29,7 +29,13 @@ Any distribution outside this 5-OS matrix reports `compatibility: "untested"` (`
 - **Ubuntu 26.04** replaces GNU coreutils with Rust `uutils` by default. Minor formatting differences in `df`, `du`, `stat`, `sort`, and `ps` are handled by tolerant parsers and recorded in `PlatformProfile.coreutils` (`gnu | uutils | unknown`).
 - The CI `platform-compat` workflow validates real SSH execution in both `direct` and `sudo` modes across all 5 container images (`debian:12`, `debian:13`, `ubuntu:22.04`, `ubuntu:24.04`, `ubuntu:26.04`), verifying `visudo -cf` on generated sudoers files on both classic `sudo` and `sudo-rs`.
 
-### 3. Container and Non-Systemd Behavior
+### 3. Mail & Database Stack Detection (Exim4 / Postfix, MariaDB / PostgreSQL)
+
+- `PlatformProfile` resolves 39 binaries including `pg_isready`, `psql`, `postqueue`, and `tar`, and inspects HestiaCP stack configuration (`hestiaStack.mail` as `exim4 | postfix | none` and `hestiaStack.db` as `mariadb | mysql | pgsql`).
+- **`hestia_exim_queue_status`:** Automatically switches to Postfix (`postqueue -p | tail -n 60`, returning `mailSystem: "postfix"`) when `hestiaStack.mail === "postfix"`, while keeping standard `exim -bpc` / `exim -bp` behavior on Exim4 hosts.
+- **`hestia_postgres_health`:** Inspects `pg_isready`, PostgreSQL version, connection utilization, buffer cache hit ratio, and top 50 database sizes when PostgreSQL is installed, and degrades cleanly with `status: "not_installed"` (`reasonCode: "POSTGRES_NOT_INSTALLED"`) on MariaDB-only hosts.
+
+### 4. Container and Non-Systemd Behavior
 
 - In minimal containers without PID 1 `systemd` or without `/usr/local/hestia/conf/hestia.conf`:
   - `hestiaStack.installed` is recorded as `false`, and Hestia-specific commands/checks degrade cleanly (`skipped` in advisor checks or structured errors on `v-*` CLI calls).

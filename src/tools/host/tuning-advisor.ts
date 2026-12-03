@@ -1,5 +1,6 @@
 import type { McpServer, ToolAnnotations } from '@modelcontextprotocol/server';
 import { z } from 'zod';
+import { TOOL_OUTPUT_SCHEMAS } from '../../protocol/output-schemas.js';
 import { redactText } from '../../security/redact.js';
 import { OPS_PROBE_IDS, registerOpsProbes } from '../../transport/ssh/ops-probes.js';
 import type { HestiaExecutor } from '../executor.js';
@@ -489,6 +490,7 @@ export function registerHostTuningAdvisorTool(
       inputSchema: z.object({
         targetId: targetIdField,
       }),
+      outputSchema: TOOL_OUTPUT_SCHEMAS.hestia_host_tuning_advisor,
       annotations: TUNING_READ_ANNOTATIONS,
     },
     async ({ targetId }, ctx) => {

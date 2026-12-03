@@ -294,6 +294,29 @@ describe('audit-log, toolsets, executor wiring, and CLI doctor', () => {
         env: { HESTIACP_TOOLSETS: 'minimal' },
       });
       expect([...fromTargets.getEnabledToolsets()]).toEqual(['core', 'knowledge']);
+      expect(fromTargets.isDynamicToolsetsEnabled()).toBe(false);
+      expect(fromTargets.getHttpConfig()).toBeUndefined();
+
+      const dynamicReg = TargetRegistry.fromEnv({
+        HESTIACP_TOOLSETS: 'dynamic',
+        HESTIACP_HTTP_ENABLED: 'true',
+        HESTIACP_HTTP_HOST: '127.0.0.1',
+        HESTIACP_HTTP_PORT: '3100',
+        HESTIACP_HTTP_AUTH_TOKEN: 'a'.repeat(32),
+      });
+      expect([...dynamicReg.getEnabledToolsets()]).toEqual(['core', 'knowledge']);
+      expect(dynamicReg.isDynamicToolsetsEnabled()).toBe(true);
+      expect(dynamicReg.getHttpConfig()).toMatchObject({
+        enabled: true,
+        host: '127.0.0.1',
+        port: 3100,
+      });
+
+      const envDynamicFlag = TargetRegistry.fromTargets(makePolicy(), [makeApiTarget()], {
+        env: { HESTIACP_TOOLSETS: 'ops', HESTIACP_DYNAMIC_TOOLSETS: 'true' },
+      });
+      expect(envDynamicFlag.isDynamicToolsetsEnabled()).toBe(true);
+      expect(envDynamicFlag.isToolsetEnabled('serverops')).toBe(true);
     });
   });
 
@@ -949,9 +972,11 @@ describe('audit-log, toolsets, executor wiring, and CLI doctor', () => {
         },
       });
       expect(codeHelp).toBe(0);
-      expect(helpOut).toContain('68 read-only');
-      expect(helpOut).toContain('79 read-only');
-      expect(helpOut).toContain('101 with allowWrite, 127 full opt-in');
+      expect(helpOut).toContain('71 read-only');
+      expect(helpOut).toContain('34 starter tools');
+      expect(helpOut).toContain('82 read-only');
+      expect(helpOut).toContain('104 with allowWrite, 130 full opt-in');
+      expect(helpOut).toContain('--http');
       expect(helpOut).toContain('doctor --print-sudoers');
       expect(helpOut).toContain('advisor.acceptedChecks');
       expect(helpOut).not.toContain('\u2014');

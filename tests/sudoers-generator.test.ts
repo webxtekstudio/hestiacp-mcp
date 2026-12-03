@@ -88,8 +88,25 @@ describe('sudoers generator & doctor --print-sudoers / --probe', () => {
     expect(defaultText).toContain('/usr/bin/journalctl --vacuum-size=500M');
     expect(defaultText).toContain('/usr/bin/apt-get update');
     expect(defaultText).toContain('/usr/bin/apt-get clean');
+    expect(defaultText).toContain('/usr/bin/pg_isready');
+    expect(defaultText).not.toContain('/usr/sbin/postqueue -p');
     expect(defaultText).toContain('visudo -cf');
     expect(defaultText).toContain('systemd-journal');
+
+    const postfixPgsqlProfile: PlatformProfile = {
+      ...createDefaultPlatformProfile(),
+      hestiaStack: {
+        installed: true,
+        web: 'nginx',
+        mail: 'postfix',
+        ftp: 'none',
+        db: ['mariadb', 'pgsql'],
+      },
+    };
+    const postfixPgsqlText = generateLiteralSudoers({ profile: postfixPgsqlProfile });
+    assertStrictlyLiteralSudoers(postfixPgsqlText);
+    expect(postfixPgsqlText).toContain('/usr/sbin/postqueue -p');
+    expect(postfixPgsqlText).toContain('/usr/bin/pg_isready');
 
     const ubuntu26Profile: PlatformProfile = {
       ...createDefaultPlatformProfile(),

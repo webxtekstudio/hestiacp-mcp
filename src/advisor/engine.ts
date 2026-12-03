@@ -8,6 +8,7 @@ import {
   type PlatformProfile,
 } from '../platform/profile.js';
 import { redactText } from '../security/redact.js';
+import { TOOL_OUTPUT_SCHEMAS } from '../protocol/output-schemas.js';
 import type { HestiaExecutor } from '../tools/executor.js';
 import { reportToolProgress } from '../tools/mcp-context.js';
 import {
@@ -23,6 +24,7 @@ import {
   registerAdvisorProbes,
 } from '../transport/ssh/advisor-probes.js';
 import type { HestiaTransport } from '../transport/types.js';
+import { getToolUiMeta, MCP_APP_URIS } from '../ui/mcp-apps.js';
 import { ADVISOR_CATALOG_BY_ID } from './catalog.js';
 import { evaluateFirewallChecks } from './checks/firewall-ids.js';
 import { evaluateFilesystemChecks } from './checks/fs-privileges.js';
@@ -450,6 +452,8 @@ export function registerHostHardeningAdvisorTool(
           .describe('Include passed and skipped checks alongside failed and accepted checks (default: false).'),
         targetId: targetIdField,
       }),
+      outputSchema: TOOL_OUTPUT_SCHEMAS.hestia_host_hardening_advisor,
+      _meta: getToolUiMeta(MCP_APP_URIS.hardeningAdvisor),
       annotations: ADVISOR_READ_ANNOTATIONS,
     },
     async ({ categories, minSeverity, includePassed, targetId }, ctx) => {

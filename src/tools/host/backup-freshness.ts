@@ -1,5 +1,6 @@
 import type { McpServer, ToolAnnotations } from '@modelcontextprotocol/server';
 import { z } from 'zod';
+import { TOOL_OUTPUT_SCHEMAS } from '../../protocol/output-schemas.js';
 import { redactError, redactText } from '../../security/redact.js';
 import { validateArgValue } from '../../security/validators.js';
 import { OPS_PROBE_IDS, registerOpsProbes } from '../../transport/ssh/ops-probes.js';
@@ -156,6 +157,7 @@ export function registerBackupFreshnessTool(
           .describe('Maximum acceptable RPO age in hours before flagging stale backups (default 26).'),
         targetId: targetIdField,
       }),
+      outputSchema: TOOL_OUTPUT_SCHEMAS.hestia_backup_freshness,
       annotations: BACKUP_READ_ANNOTATIONS,
     },
     async ({ rpoWarningHours, targetId }, ctx) => {

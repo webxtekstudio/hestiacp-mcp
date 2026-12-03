@@ -3,9 +3,11 @@ import type { McpServer, ToolAnnotations } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import type { TargetConfig } from '../../config/env.js';
 import type { TargetRegistry } from '../../config/target-registry.js';
+import { TOOL_OUTPUT_SCHEMAS } from '../../protocol/output-schemas.js';
 import { redactError, redactText } from '../../security/redact.js';
 import { isValidCanonicalIpv4, validateArgValue } from '../../security/validators.js';
 import type { HestiaTransport } from '../../transport/types.js';
+import { getToolUiMeta, MCP_APP_URIS } from '../../ui/mcp-apps.js';
 import type { HestiaExecutor } from '../executor.js';
 import { reportToolProgress } from '../mcp-context.js';
 import {
@@ -549,6 +551,8 @@ export function registerProbeTools(
           .optional()
           .describe('Optional target IDs to probe (max 20, defaults to all configured targets).'),
       }),
+      outputSchema: TOOL_OUTPUT_SCHEMAS.hestia_fleet_health_matrix,
+      _meta: getToolUiMeta(MCP_APP_URIS.fleetMatrix),
       annotations: readAnnotations,
     },
     async ({ targetIds }, ctx) => {

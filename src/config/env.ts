@@ -4,7 +4,7 @@ import { validateAuditLogPath } from '../security/audit-log.js';
 import type { TargetPolicy } from '../security/types.js';
 import { validateHestiaApiUrl } from '../transport/api-transport.js';
 import type { TransportKind } from '../transport/types.js';
-import { parseToolsets, type ToolsetName } from './toolsets.js';
+import { parseToolsetConfig, type ToolsetName } from './toolsets.js';
 
 export type SshExecMode = 'direct' | 'sudo';
 export type StrictHostKeyCheckingMode = 'yes' | 'accept-new';
@@ -48,15 +48,25 @@ export interface SshTargetConfig {
 
 export type TargetConfig = ApiTargetConfig | SshTargetConfig;
 
+export interface HttpServerEnvConfig {
+  readonly enabled: boolean;
+  readonly host: string;
+  readonly port: number;
+  readonly authToken?: string;
+  readonly allowedOrigins: readonly string[];
+}
+
 export interface LoadedEnvConfig {
   readonly defaultPolicy: TargetPolicy;
   readonly expectedVersion: string;
   readonly enabledToolsets: ReadonlySet<ToolsetName>;
+  readonly dynamicToolsets: boolean;
   readonly auditLogPath?: string;
   readonly defaultTarget?: TargetConfig;
   readonly serversFilePath?: string;
   readonly overlayDirPath?: string;
   readonly advisor?: AdvisorTargetConfig;
+  readonly http?: HttpServerEnvConfig;
 }
 
 function envBoolean(defaultValue: boolean) {
@@ -166,8 +176,14 @@ const RawEnvSchema = z.object({
   HESTIACP_SERVERS_FILE: optionalNonEmptyString(),
   HESTIACP_OVERLAY_DIR: optionalNonEmptyString(),
   HESTIACP_TOOLSETS: optionalNonEmptyString(),
+  HESTIACP_DYNAMIC_TOOLSETS: envBoolean(false),
   HESTIACP_AUDIT_LOG: optionalNonEmptyString(),
   HESTIACP_ADVISOR_ACCEPTED_CHECKS: optionalNonEmptyString(),
+  HESTIACP_HTTP_ENABLED: z.unknown().optional(),
+  HESTIACP_HTTP_HOST: optionalNonEmptyString(),
+  HESTIACP_HTTP_PORT: z.unknown().optional(),
+  HESTIACP_HTTP_AUTH_TOKEN: optionalNonEmptyString(),
+  HESTIACP_HTTP_ALLOWED_ORIGINS: optionalNonEmptyString(),
 });
 
 const ApiCredentialsSchema = z.object({
@@ -232,6 +248,79 @@ function parseAdvisorAcceptedChecksEnv(rawValue: string | undefined): AdvisorTar
   return { acceptedChecks: deduped };
 }
 
+function parseAllowedOriginsEnv(rawValue: string | undefined): readonly string[] {
+  if (!rawValue) {
+    return [];
+  }
+  const items = rawValue
+    .split(',')
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0);
+  const normalized: string[] = [];
+  const seen = new Set<string>();
+  for (const item of items) {
+    let parsed: URL;
+    try {
+      parsed = new URL(item);
+    } catch {
+      throw new Error(
+        `Invalid origin URL "${item}" in HESTIACP_HTTP_ALLOWED_ORIGINS (expected http:// or https:// origin).`,
+      );
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      throw new Error(
+        `Unsupported protocol "${parsed.protocol}" in HESTIACP_HTTP_ALLOWED_ORIGINS (expected http: or https:).`,
+      );
+    }
+    if (!seen.has(parsed.origin)) {
+      seen.add(parsed.origin);
+      normalized.push(parsed.origin);
+    }
+  }
+  return normalized;
+}
+
+const HttpServerConfigSchema = z.object({
+  enabled: envBoolean(false),
+  host: z
+    .string()
+    .trim()
+    .min(1)
+    .refine((value) => !/[\s\r\n\0]/.test(value), 'HESTIACP_HTTP_HOST must not contain whitespace or control characters.'),
+  port: envPositiveInt(3100, 65535),
+  authToken: z.string().min(1).optional(),
+  allowedOrigins: z.array(z.string().min(1)),
+});
+
+function parseHttpServerEnv(raw: z.infer<typeof RawEnvSchema>): HttpServerEnvConfig | undefined {
+  const hasAnyHttpVar =
+    (raw.HESTIACP_HTTP_ENABLED !== undefined && raw.HESTIACP_HTTP_ENABLED !== '') ||
+    raw.HESTIACP_HTTP_HOST !== undefined ||
+    (raw.HESTIACP_HTTP_PORT !== undefined && raw.HESTIACP_HTTP_PORT !== '') ||
+    raw.HESTIACP_HTTP_AUTH_TOKEN !== undefined ||
+    raw.HESTIACP_HTTP_ALLOWED_ORIGINS !== undefined;
+
+  if (!hasAnyHttpVar) {
+    return undefined;
+  }
+
+  const parsed = HttpServerConfigSchema.parse({
+    enabled: raw.HESTIACP_HTTP_ENABLED,
+    host: raw.HESTIACP_HTTP_HOST ?? '127.0.0.1',
+    port: raw.HESTIACP_HTTP_PORT,
+    authToken: raw.HESTIACP_HTTP_AUTH_TOKEN,
+    allowedOrigins: parseAllowedOriginsEnv(raw.HESTIACP_HTTP_ALLOWED_ORIGINS),
+  });
+
+  return {
+    enabled: parsed.enabled,
+    host: parsed.host,
+    port: parsed.port,
+    ...(parsed.authToken ? { authToken: parsed.authToken } : {}),
+    allowedOrigins: parsed.allowedOrigins,
+  };
+}
+
 export function loadEnvConfig(env: NodeJS.ProcessEnv = process.env): LoadedEnvConfig {
   const raw = RawEnvSchema.parse(env);
 
@@ -251,11 +340,14 @@ export function loadEnvConfig(env: NodeJS.ProcessEnv = process.env): LoadedEnvCo
 
   const expectedVersion = raw.HESTIACP_EXPECTED_VERSION ?? VERIFIED_HESTIA_VERSION;
   const targetId = raw.HESTIACP_TARGET_ID ?? 'default';
-  const enabledToolsets = parseToolsets(raw.HESTIACP_TOOLSETS);
+  const toolsetConfig = parseToolsetConfig(raw.HESTIACP_TOOLSETS, raw.HESTIACP_DYNAMIC_TOOLSETS);
+  const enabledToolsets = toolsetConfig.enabledToolsets;
+  const dynamicToolsets = toolsetConfig.dynamicMode;
   const auditLogPath = raw.HESTIACP_AUDIT_LOG
     ? validateAuditLogPath(raw.HESTIACP_AUDIT_LOG)
     : undefined;
   const advisor = parseAdvisorAcceptedChecksEnv(raw.HESTIACP_ADVISOR_ACCEPTED_CHECKS);
+  const http = parseHttpServerEnv(raw);
 
   const hasAnyApiVar = Boolean(
     raw.HESTIACP_API_URL || raw.HESTIACP_ACCESS_KEY || raw.HESTIACP_SECRET_KEY,
@@ -269,16 +361,20 @@ export function loadEnvConfig(env: NodeJS.ProcessEnv = process.env): LoadedEnvCo
 
   const transportKind = inferTransportKind(raw.HESTIACP_TRANSPORT, hasAnyApiVar, hasAnySshVar);
 
+  const baseConfig: LoadedEnvConfig = {
+    defaultPolicy: policy,
+    expectedVersion,
+    enabledToolsets,
+    dynamicToolsets,
+    ...(auditLogPath ? { auditLogPath } : {}),
+    ...(raw.HESTIACP_SERVERS_FILE ? { serversFilePath: raw.HESTIACP_SERVERS_FILE } : {}),
+    ...(raw.HESTIACP_OVERLAY_DIR ? { overlayDirPath: raw.HESTIACP_OVERLAY_DIR } : {}),
+    ...(advisor ? { advisor } : {}),
+    ...(http ? { http } : {}),
+  };
+
   if (!transportKind) {
-    return {
-      defaultPolicy: policy,
-      expectedVersion,
-      enabledToolsets,
-      ...(auditLogPath ? { auditLogPath } : {}),
-      ...(raw.HESTIACP_SERVERS_FILE ? { serversFilePath: raw.HESTIACP_SERVERS_FILE } : {}),
-      ...(raw.HESTIACP_OVERLAY_DIR ? { overlayDirPath: raw.HESTIACP_OVERLAY_DIR } : {}),
-      ...(advisor ? { advisor } : {}),
-    };
+    return baseConfig;
   }
 
   if (transportKind === 'api') {
@@ -290,13 +386,7 @@ export function loadEnvConfig(env: NodeJS.ProcessEnv = process.env): LoadedEnvCo
     const sanitizedApiUrl = validateHestiaApiUrl(parsedApi.apiUrl, policy.allowInsecureHttp);
 
     return {
-      defaultPolicy: policy,
-      expectedVersion,
-      enabledToolsets,
-      ...(auditLogPath ? { auditLogPath } : {}),
-      ...(raw.HESTIACP_SERVERS_FILE ? { serversFilePath: raw.HESTIACP_SERVERS_FILE } : {}),
-      ...(raw.HESTIACP_OVERLAY_DIR ? { overlayDirPath: raw.HESTIACP_OVERLAY_DIR } : {}),
-      ...(advisor ? { advisor } : {}),
+      ...baseConfig,
       defaultTarget: {
         id: targetId,
         transport: 'api',
@@ -322,13 +412,7 @@ export function loadEnvConfig(env: NodeJS.ProcessEnv = process.env): LoadedEnvCo
   });
 
   return {
-    defaultPolicy: policy,
-    expectedVersion,
-    enabledToolsets,
-    ...(auditLogPath ? { auditLogPath } : {}),
-    ...(raw.HESTIACP_SERVERS_FILE ? { serversFilePath: raw.HESTIACP_SERVERS_FILE } : {}),
-    ...(raw.HESTIACP_OVERLAY_DIR ? { overlayDirPath: raw.HESTIACP_OVERLAY_DIR } : {}),
-    ...(advisor ? { advisor } : {}),
+    ...baseConfig,
     defaultTarget: {
       id: targetId,
       transport: 'ssh',

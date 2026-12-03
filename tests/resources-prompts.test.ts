@@ -10,6 +10,7 @@ import { STATIC_RESOURCE_COUNT } from '../src/resources/register-resources.js';
 import { createHestiaMcpServer } from '../src/server.js';
 import type { SshCommandRunner } from '../src/transport/ssh-transport.js';
 import { SshHestiaTransport } from '../src/transport/ssh-transport.js';
+import { MCP_APP_RESOURCE_COUNT, MCP_APP_URIS } from '../src/ui/mcp-apps.js';
 
 function makeSshTarget(): SshTargetConfig {
   return {
@@ -51,7 +52,7 @@ describe('MCP Resources, Prompts, and 3-layer hestia_get_guide', () => {
     }
   });
 
-  it('exposes 19 static resources, 1 resource template, hestia_get_guide, and 12 operational prompts', async () => {
+  it('exposes 22 non-overlay resources (19 static/knowledge + 3 ui:// apps), 1 overlay guide, 1 template, hestia_get_guide, and 12 operational prompts', async () => {
     const dir = mkdtempSync(path.join(tmpdir(), 'hestia-res-overlay-'));
     dirs.push(dir);
     mkdirSync(path.join(dir, 'knowledge'));
@@ -98,9 +99,10 @@ describe('MCP Resources, Prompts, and 3-layer hestia_get_guide', () => {
     });
 
     expect(STATIC_RESOURCE_COUNT).toBe(19);
+    expect(MCP_APP_RESOURCE_COUNT).toBe(3);
     const resources = await client.listResources();
-    // 3 static resources + 16 bundled knowledge guides + 1 overlay guide = 20 listed entries
-    expect(resources.resources).toHaveLength(STATIC_RESOURCE_COUNT + 1);
+    // 3 static resources + 16 bundled knowledge guides + 3 ui:// MCP App resources + 1 overlay guide = 23 listed entries (22 non-overlay)
+    expect(resources.resources).toHaveLength(STATIC_RESOURCE_COUNT + MCP_APP_RESOURCE_COUNT + 1);
     expect(resources.resources.some((r) => r.uri === 'hestia://capabilities')).toBe(true);
     expect(resources.resources.some((r) => r.uri === 'hestia://audit/recent')).toBe(true);
     expect(resources.resources.some((r) => r.uri === 'hestia://targets')).toBe(true);
@@ -110,6 +112,9 @@ describe('MCP Resources, Prompts, and 3-layer hestia_get_guide', () => {
     expect(resources.resources.some((r) => r.uri === 'hestia://knowledge/overlay-vps-notes')).toBe(
       true,
     );
+    expect(resources.resources.some((r) => r.uri === MCP_APP_URIS.scorecard)).toBe(true);
+    expect(resources.resources.some((r) => r.uri === MCP_APP_URIS.hardeningAdvisor)).toBe(true);
+    expect(resources.resources.some((r) => r.uri === MCP_APP_URIS.fleetMatrix)).toBe(true);
 
     const templates = await client.listResourceTemplates();
     expect(templates.resourceTemplates).toHaveLength(1);

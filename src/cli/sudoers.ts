@@ -200,6 +200,8 @@ export function generateLiteralSudoers(options: GenerateLiteralSudoersOptions = 
   const crowdsecBin = resolvePlatformBinary('crowdsec', profile);
   const cscliBin = resolvePlatformBinary('cscli', profile);
   const aptGetBin = resolvePlatformBinary('apt-get', profile);
+  const pgIsReadyBin = resolvePlatformBinary('pg_isready', profile);
+  const postqueueBin = resolvePlatformBinary('postqueue', profile);
 
   const lines: string[] = [
     '# Least-privilege literal sudoers drop-in for hestiacp-mcp (SSH sudo mode)',
@@ -248,8 +250,22 @@ export function generateLiteralSudoers(options: GenerateLiteralSudoersOptions = 
     ruleLine(user, `${exim4Bin} -bpc`),
     ruleLine(user, `${exim4Bin} -bp`),
     ruleLine(user, `${exim4Bin} -bpr`),
+  );
+
+  const postfixDetected =
+    profile.hestiaStack.mail === 'postfix' ||
+    (!profile.hestiaStack.installed && Boolean(profile.binaries['postqueue']));
+  if (postfixDetected) {
+    lines.push(
+      '',
+      '# Read-only Postfix queue inspection',
+      ruleLine(user, `${postqueueBin} -p`),
+    );
+  }
+
+  lines.push(
     '',
-    '# Read-only socket and MariaDB/MySQL status',
+    '# Read-only socket and database status',
     ruleLine(user, `${ssBin} -tuln`),
     ruleLine(user, `${ssBin} -tulnp`),
     ruleLine(user, `${mariadbAdminBin} ping`),
@@ -258,6 +274,15 @@ export function generateLiteralSudoers(options: GenerateLiteralSudoersOptions = 
     ruleLine(user, `${mysqlAdminBin} ping`),
     ruleLine(user, `${mysqlAdminBin} status`),
     ruleLine(user, `${mysqlAdminBin} extended-status`),
+  );
+
+  const postgresDetected =
+    profile.hestiaStack.db.includes('pgsql') || Boolean(profile.binaries['pg_isready']);
+  if (postgresDetected) {
+    lines.push(ruleLine(user, pgIsReadyBin));
+  }
+
+  lines.push(
     '',
     '# Read-only host hardening & scorecard/snapshot probes (exact literals; zero wildcards)',
     ruleLine(user, `${sshdBin} -T`),

@@ -153,11 +153,12 @@ describe('diagnostic read-only tools', () => {
     return { client };
   }
 
-  it('registers all 5 diagnostic tools with readOnlyHint annotations', async () => {
+  it('registers all 6 diagnostic tools with readOnlyHint annotations', async () => {
     const { client } = await setupSshDiagnostics(() => ({ exitCode: 0, stdout: '', stderr: '' }));
     const listed = await client.listTools();
     expect(listed.tools).toHaveLength(DIAGNOSTIC_TOOL_COUNT);
     expect(listed.tools.map((t) => t.name).sort()).toEqual([
+      'hestia_backup_archive_inspect',
       'hestia_backup_freshness',
       'hestia_exim_queue_status',
       'hestia_health_snapshot',

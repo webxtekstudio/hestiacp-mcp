@@ -10,10 +10,16 @@
 | `HESTIACP_TRANSPORT` | Auto-inferred | `api` or `ssh` |
 | `HESTIACP_SERVERS_FILE` | Unset | Multi-server JSON profile path (`0600`/`0400` on POSIX) |
 | `HESTIACP_OVERLAY_DIR` | Unset | Custom admin overlay directory (`commands.json`, `status-files.json`, `knowledge/*.md`) |
-| `HESTIACP_TOOLSETS` | `all` | Preset (`all`, `minimal`, `ops`) or comma-separated toolset names |
+| `HESTIACP_TOOLSETS` | `all` | Preset (`all`, `minimal`, `ops`, `dynamic`) or comma-separated toolset names |
+| `HESTIACP_DYNAMIC_TOOLSETS` | `false` | Enable runtime toolset toggling via `hestia_manage_toolsets` |
 | `HESTIACP_AUDIT_LOG` | Unset | Optional symlink-safe JSONL audit ledger path (`0600` on POSIX) |
 | `HESTIACP_EXPECTED_VERSION` | `1.10.10` | Expected HestiaCP version for drift checks |
 | `HESTIACP_ADVISOR_ACCEPTED_CHECKS` | Unset | Comma-separated accepted hardening check IDs (`HX-<AREA>-<NNN>`, max `100`) |
+| `HESTIACP_HTTP_ENABLED` | `false` | Enable optional stateless Streamable HTTP transport (`--http`) |
+| `HESTIACP_HTTP_HOST` | `127.0.0.1` | Bind address for Streamable HTTP transport |
+| `HESTIACP_HTTP_PORT` | `3100` | Listening TCP port (`1..65535`) for Streamable HTTP transport |
+| `HESTIACP_HTTP_AUTH_TOKEN` | Unset | Required Bearer token (`>= 32` non-whitespace chars) when HTTP is enabled |
+| `HESTIACP_HTTP_ALLOWED_ORIGINS` | Unset | Comma-separated extra `http://` or `https://` Origin allowlist entries |
 | `HESTIACP_ALLOW_WRITE` | `false` | Policy opt-in for `write` risk tools |
 | `HESTIACP_ALLOW_DESTRUCTIVE` | `false` | Policy opt-in for `destructive` risk tools |
 | `HESTIACP_ALLOW_SYSTEM` | `false` | Policy opt-in for `system` risk tools |

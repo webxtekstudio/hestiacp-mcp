@@ -7,6 +7,12 @@ import { runInitCli } from './cli/init.js';
 import { TargetRegistry } from './config/target-registry.js';
 import { redactError } from './security/redact.js';
 import { createHestiaMcpServer } from './server.js';
+import {
+  DEFAULT_HTTP_HOST,
+  DEFAULT_HTTP_PORT,
+  MIN_HTTP_AUTH_TOKEN_LENGTH,
+  startHttpMcpServer,
+} from './transport/http-server.js';
 
 function readPackageVersion(): string {
   try {
@@ -28,6 +34,7 @@ function formatHelpText(serverVersion: string): string {
     '',
     'Usage:',
     '  hestiacp-mcp                     Start the MCP server over stdio (default)',
+    '  hestiacp-mcp --http              Start the stateless Streamable HTTP MCP server',
     '  hestiacp-mcp init [options]      Print stdout-only MCP client and servers.json snippets',
     '  hestiacp-mcp doctor [options]    Run pre-flight config, catalog, knowledge, and target checks',
     '  hestiacp-mcp --version | -v      Print package version and exit',
@@ -36,7 +43,7 @@ function formatHelpText(serverVersion: string): string {
     'Init options:',
     '  --client <name>                  claude | cursor | vscode | codex | generic (default: generic)',
     '  --transport <kind>               ssh | api (default: ssh)',
-    '  --toolsets <value>               minimal | ops | all | comma-separated list (default: ops)',
+    '  --toolsets <value>               minimal | ops | all | dynamic | comma-separated list (default: ops)',
     '  --target <id>                    Target identifier (default: default)',
     '  --json                           Emit machine-readable JSON output',
     '',
@@ -52,7 +59,13 @@ function formatHelpText(serverVersion: string): string {
     'Key environment variables:',
     '  HESTIACP_TRANSPORT               "api" or "ssh"',
     '  HESTIACP_SERVERS_FILE            Multi-target JSON config path (0600/0400 on POSIX)',
-    '  HESTIACP_TOOLSETS                "all" (default), "minimal", "ops", or comma-separated toolsets',
+    '  HESTIACP_TOOLSETS                "all" (default), "minimal", "ops", "dynamic", or comma-separated toolsets',
+    '  HESTIACP_DYNAMIC_TOOLSETS        "true" to enable runtime toolset toggling via hestia_manage_toolsets',
+    '  HESTIACP_HTTP_ENABLED            "true" to start Streamable HTTP transport instead of stdio',
+    '  HESTIACP_HTTP_HOST               HTTP bind host (default: 127.0.0.1)',
+    '  HESTIACP_HTTP_PORT               HTTP listen port (default: 3100)',
+    '  HESTIACP_HTTP_AUTH_TOKEN         Required Bearer token (>= 32 chars) when HTTP transport is active',
+    '  HESTIACP_HTTP_ALLOWED_ORIGINS    Optional comma-separated http/https Origin allowlist',
     '  HESTIACP_AUDIT_LOG               Optional JSONL audit ledger file path',
     '  HESTIACP_OVERLAY_DIR             Optional local overlay directory',
     '  HESTIACP_SSH_MAX_CONCURRENT      Per-target SSH concurrency limit (1..16, default: 4)',
@@ -95,6 +108,58 @@ async function main(): Promise<void> {
   }
 
   const registry = TargetRegistry.fromEnv(process.env);
+  const httpFlag = process.argv.slice(2).includes('--http');
+  const httpConfig = registry.getHttpConfig();
+  const httpEnabled = httpFlag || Boolean(httpConfig?.enabled);
+
+  if (httpEnabled) {
+    const authToken = httpConfig?.authToken ?? process.env.HESTIACP_HTTP_AUTH_TOKEN?.trim();
+    if (
+      typeof authToken !== 'string' ||
+      authToken.length < MIN_HTTP_AUTH_TOKEN_LENGTH ||
+      authToken.trim().length < MIN_HTTP_AUTH_TOKEN_LENGTH
+    ) {
+      logStderr(
+        `HTTP MCP server refused to start: HESTIACP_HTTP_AUTH_TOKEN must be set and at least ${MIN_HTTP_AUTH_TOKEN_LENGTH} non-whitespace characters.`,
+      );
+      process.exit(1);
+    }
+
+    const httpServer = await startHttpMcpServer({
+      host: httpConfig?.host ?? DEFAULT_HTTP_HOST,
+      port: httpConfig?.port ?? DEFAULT_HTTP_PORT,
+      authToken,
+      allowedOrigins: httpConfig?.allowedOrigins,
+      createServer: () => createHestiaMcpServer({ registry, serverVersion }),
+      logger: logStderr,
+    });
+
+    let shuttingDown = false;
+    const shutdownHttp = async (signal: string): Promise<void> => {
+      if (shuttingDown) {
+        return;
+      }
+      shuttingDown = true;
+      logStderr(`Received ${signal}; shutting down HTTP server.`);
+      try {
+        await httpServer.close();
+      } catch (error) {
+        logStderr(`HTTP shutdown error: ${redactError(error, [authToken])}`);
+        process.exitCode = 1;
+      }
+    };
+
+    process.once('SIGINT', () => {
+      void shutdownHttp('SIGINT');
+    });
+    process.once('SIGTERM', () => {
+      void shutdownHttp('SIGTERM');
+    });
+
+    logStderr(`Server v${serverVersion} listening on ${httpServer.url}/mcp (Streamable HTTP).`);
+    return;
+  }
+
   const server = createHestiaMcpServer({ registry, serverVersion });
   const transport = new StdioServerTransport();
 
