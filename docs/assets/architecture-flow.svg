@@ -1,0 +1,189 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg width="1200" height="650" viewBox="0 0 1200 650" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <pattern id="obsGrid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="12" cy="12" r="1" fill="#0f2a17"/>
+    </pattern>
+    <marker id="arrowGreen" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#54ff8a"/>
+    </marker>
+    <marker id="arrowCyan" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#5cf6ff"/>
+    </marker>
+  </defs>
+
+  <!-- Void Black Obsidian Canvas & Dot Matrix -->
+  <rect x="0" y="0" width="1200" height="650" fill="#040605"/>
+  <rect x="0" y="0" width="1200" height="650" fill="url(#obsGrid)"/>
+
+  <!-- CRT Panel Shell -->
+  <rect x="28" y="28" width="1144" height="594" rx="6" fill="#060a07" fill-opacity="0.96" stroke="#18421b" stroke-width="1.5"/>
+  <rect x="29" y="29" width="1142" height="56" rx="5" fill="#08100a"/>
+  <line x1="28" y1="85" x2="1172" y2="85" stroke="#18421b" stroke-width="1.5"/>
+
+  <!-- 4 Phosphor HUD Corner Brackets -->
+  <path d="M 18 38 L 18 18 L 38 18" stroke="#54ff8a" stroke-width="3" fill="none"/>
+  <path d="M 1162 18 L 1182 18 L 1182 38" stroke="#54ff8a" stroke-width="3" fill="none"/>
+  <path d="M 18 612 L 18 632 L 38 632" stroke="#54ff8a" stroke-width="3" fill="none"/>
+  <path d="M 1162 632 L 1182 632 L 1182 612" stroke="#54ff8a" stroke-width="3" fill="none"/>
+
+  <!-- Header HUD Pill & Status -->
+  <rect x="50" y="40" width="466" height="34" rx="4" fill="#0b180f" stroke="#245c31" stroke-width="1.25"/>
+  <path d="M 64 51 L 71 57 L 64 63 M 73 63 L 81 63" stroke="#54ff8a" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+  <text x="92" y="62" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="13" font-weight="bold" fill="#54ff8a" letter-spacing="1.2">HESTIACP-MCP // ARCHITECTURE &amp; TRANSPORTS</text>
+
+  <circle cx="964" cy="57" r="4" fill="#54ff8a"/>
+  <text x="1150" y="61" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="12" font-weight="bold" fill="#95a89a" text-anchor="end" letter-spacing="1.2">READ-ONLY BY DEFAULT</text>
+
+  <!-- COLUMN 1: CLIENTS -->
+  <rect x="50" y="104" width="215" height="452" rx="5" fill="#070c08" stroke="#18421b" stroke-width="1.25"/>
+  <text x="64" y="129" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="11" font-weight="bold" fill="#54ff8a" letter-spacing="1.1">01 // CLIENTS</text>
+
+  <!-- Card 1A -->
+  <rect x="64" y="148" width="187" height="116" rx="4" fill="#0b130d" stroke="#1b4d54" stroke-width="1.25"/>
+  <text x="76" y="172" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="bold" fill="#f2f7f3">Desktop &amp; IDE</text>
+  <text x="76" y="193" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#95a89a">Claude, Cursor, VS Code</text>
+  <text x="76" y="210" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#95a89a">Antigravity, Zed</text>
+  <rect x="76" y="226" width="128" height="22" rx="3" fill="#071a1e" stroke="#1b4d54" stroke-width="1"/>
+  <text x="86" y="241" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="11" font-weight="bold" fill="#5cf6ff">stdio (default)</text>
+
+  <!-- Card 1B -->
+  <rect x="64" y="284" width="187" height="120" rx="4" fill="#0b130d" stroke="#1b4d54" stroke-width="1.25"/>
+  <text x="76" y="308" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="bold" fill="#f2f7f3">HTTP &amp; Docker</text>
+  <text x="76" y="329" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#95a89a">127.0.0.1:3100, Bearer &gt;=32</text>
+  <text x="76" y="346" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#95a89a">Host + Origin 403 gate</text>
+  <rect x="76" y="364" width="136" height="22" rx="3" fill="#071a1e" stroke="#1b4d54" stroke-width="1"/>
+  <text x="86" y="379" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="11" font-weight="bold" fill="#5cf6ff">Streamable HTTP</text>
+
+  <!-- Card 1C -->
+  <rect x="64" y="424" width="187" height="114" rx="4" fill="#0b130d" stroke="#245c31" stroke-width="1.25"/>
+  <text x="76" y="448" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="bold" fill="#f2f7f3">CLI Onboarding</text>
+  <text x="76" y="469" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="11" fill="#95a89a">hestiacp-mcp init</text>
+  <text x="76" y="486" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="11" fill="#95a89a">doctor --security</text>
+  <rect x="76" y="502" width="136" height="22" rx="3" fill="#0b180f" stroke="#245c31" stroke-width="1"/>
+  <text x="86" y="517" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="11" font-weight="bold" fill="#54ff8a">Zero-Secret CLI</text>
+
+  <!-- COLUMN 2: CORE MCP SERVER -->
+  <rect x="305" y="104" width="320" height="452" rx="5" fill="#09110b" stroke="#245c31" stroke-width="1.5"/>
+  <text x="321" y="129" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="11" font-weight="bold" fill="#54ff8a" letter-spacing="1.1">02 // @WEBXTEKSTUDIO/HESTIACP-MCP</text>
+
+  <!-- Stage 1 -->
+  <rect x="321" y="148" width="288" height="82" rx="4" fill="#0d160f" stroke="#245c31" stroke-width="1.25"/>
+  <rect x="321" y="148" width="4" height="82" rx="2" fill="#54ff8a"/>
+  <text x="335" y="170" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="bold" fill="#f2f7f3">1. Toolset Budget &amp; Protocol v1.0</text>
+  <text x="335" y="191" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#95a89a">ops (71) | minimal (33) | dynamic | all (82-130)</text>
+  <text x="335" y="211" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="10.5" fill="#54ff8a">Tasks, Logging, Completions, Progress</text>
+
+  <line x1="465" y1="230" x2="465" y2="246" stroke="#54ff8a" stroke-width="1.75" marker-end="url(#arrowGreen)"/>
+
+  <!-- Stage 2 -->
+  <rect x="321" y="250" width="288" height="82" rx="4" fill="#0d160f" stroke="#6b5617" stroke-width="1.25"/>
+  <rect x="321" y="250" width="4" height="82" rx="2" fill="#ffd24a"/>
+  <text x="335" y="272" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="bold" fill="#f2f7f3">2. Zod Schema &amp; Fail-Closed Gate</text>
+  <text x="335" y="293" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#95a89a">5 risk classes, 15 blocked internal commands</text>
+  <text x="335" y="313" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="10.5" fill="#ffd24a">Elicitation or 2-step HMAC confirmation</text>
+
+  <line x1="465" y1="332" x2="465" y2="348" stroke="#54ff8a" stroke-width="1.75" marker-end="url(#arrowGreen)"/>
+
+  <!-- Stage 3 -->
+  <rect x="321" y="352" width="288" height="82" rx="4" fill="#0d160f" stroke="#1b4d54" stroke-width="1.25"/>
+  <rect x="321" y="352" width="4" height="82" rx="2" fill="#5cf6ff"/>
+  <text x="335" y="374" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="bold" fill="#f2f7f3">3. 526-Cmd Catalog &amp; Intelligence</text>
+  <text x="335" y="395" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#95a89a">5-distro host profile, Hardening HX-* advisor</text>
+  <text x="335" y="415" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="10.5" fill="#5cf6ff">16 Guides + 3 sandboxed ui:// MCP Apps</text>
+
+  <line x1="465" y1="434" x2="465" y2="450" stroke="#54ff8a" stroke-width="1.75" marker-end="url(#arrowGreen)"/>
+
+  <!-- Stage 4 -->
+  <rect x="321" y="454" width="288" height="84" rx="4" fill="#0d160f" stroke="#245c31" stroke-width="1.25"/>
+  <rect x="321" y="454" width="4" height="84" rx="2" fill="#54ff8a"/>
+  <text x="335" y="476" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="bold" fill="#f2f7f3">4. Redaction, Framing &amp; Audit</text>
+  <text x="335" y="497" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#95a89a">Mask SSL keys &amp; MD5, [UNTRUSTED DATA]</text>
+  <text x="335" y="517" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="10.5" fill="#54ff8a">JSONL audit log (O_NOFOLLOW, 0600)</text>
+
+  <!-- COLUMN 3: OUTBOUND TRANSPORT -->
+  <rect x="665" y="104" width="215" height="452" rx="5" fill="#070c08" stroke="#18421b" stroke-width="1.25"/>
+  <text x="679" y="129" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="11" font-weight="bold" fill="#54ff8a" letter-spacing="1.1">03 // OUTBOUND</text>
+
+  <!-- Card 3A: OpenSSH -->
+  <rect x="679" y="148" width="187" height="184" rx="4" fill="#0b130d" stroke="#245c31" stroke-width="1.25"/>
+  <text x="691" y="174" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="bold" fill="#f2f7f3">OpenSSH (Primary)</text>
+  <text x="691" y="198" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="11" fill="#95a89a">execFile, shell: false</text>
+  <text x="691" y="218" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#95a89a">POSIX single-quoting</text>
+  <text x="691" y="238" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#95a89a">direct or literal sudo -n</text>
+  <text x="691" y="258" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#95a89a">Cap 4 + read-only retry</text>
+  <rect x="691" y="290" width="132" height="22" rx="3" fill="#0b180f" stroke="#245c31" stroke-width="1"/>
+  <text x="701" y="305" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="11" font-weight="bold" fill="#54ff8a">Full Host + CLI</text>
+
+  <!-- Card 3B: REST API -->
+  <rect x="679" y="354" width="187" height="184" rx="4" fill="#0b130d" stroke="#1b4d54" stroke-width="1.25"/>
+  <text x="691" y="380" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="bold" fill="#f2f7f3">HestiaCP REST API</text>
+  <text x="691" y="404" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="11" fill="#95a89a">HTTPS /api/ enforced</text>
+  <text x="691" y="424" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="11" fill="#95a89a">redirect: 'error'</text>
+  <text x="691" y="444" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#95a89a">Access + Secret Key</text>
+  <text x="691" y="464" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#95a89a">Zero shell footprint</text>
+  <rect x="691" y="496" width="144" height="22" rx="3" fill="#071a1e" stroke="#1b4d54" stroke-width="1"/>
+  <text x="701" y="511" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="11" font-weight="bold" fill="#5cf6ff">HestiaCP v-* Only</text>
+
+  <!-- COLUMN 4: TARGET HOST -->
+  <rect x="920" y="104" width="230" height="452" rx="5" fill="#070c08" stroke="#18421b" stroke-width="1.25"/>
+  <text x="934" y="129" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="11" font-weight="bold" fill="#54ff8a" letter-spacing="1.1">04 // TARGET HOST</text>
+
+  <!-- Card 4A -->
+  <rect x="934" y="148" width="202" height="82" rx="4" fill="#0b130d" stroke="#245c31" stroke-width="1.25"/>
+  <text x="946" y="170" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="bold" fill="#f2f7f3">HestiaCP v-* CLI</text>
+  <text x="946" y="191" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#95a89a">526 commands / 13 domains</text>
+  <text x="946" y="211" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="10.5" fill="#54ff8a">HestiaCP 1.10.10</text>
+
+  <!-- Card 4B -->
+  <rect x="934" y="250" width="202" height="82" rx="4" fill="#0b130d" stroke="#1b4d54" stroke-width="1.25"/>
+  <text x="946" y="272" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="bold" fill="#f2f7f3">Linux Host Plane</text>
+  <text x="946" y="293" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#95a89a">Debian 12-13, Ubuntu 22-26</text>
+  <text x="946" y="313" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="10.5" fill="#5cf6ff">systemd, logs, TLS, DB, IDS</text>
+
+  <!-- Card 4C -->
+  <rect x="934" y="352" width="202" height="82" rx="4" fill="#0b130d" stroke="#245c31" stroke-width="1.25"/>
+  <text x="946" y="374" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="bold" fill="#f2f7f3">hestiacp-useful-tools</text>
+  <text x="946" y="395" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#95a89a">Auto-detected companion</text>
+  <text x="946" y="415" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="10.5" fill="#54ff8a">Restic, audit, hardening</text>
+
+  <!-- Card 4D -->
+  <rect x="934" y="454" width="202" height="84" rx="4" fill="#0b130d" stroke="#6b5617" stroke-width="1.25"/>
+  <text x="946" y="476" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="bold" fill="#f2f7f3">Local Host Overlay</text>
+  <text x="946" y="497" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="10.5" fill="#95a89a">HESTIACP_OVERLAY_DIR</text>
+  <text x="946" y="517" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="10.5" fill="#ffd24a">O_NOFOLLOW, no shadowing</text>
+
+  <!-- INTER-COLUMN ARROWS -->
+  <!-- Col 1 -> Col 2 -->
+  <line x1="251" y1="206" x2="301" y2="206" stroke="#5cf6ff" stroke-width="1.75" marker-end="url(#arrowCyan)"/>
+  <line x1="251" y1="344" x2="301" y2="344" stroke="#5cf6ff" stroke-width="1.75" marker-end="url(#arrowCyan)"/>
+  <line x1="251" y1="482" x2="301" y2="482" stroke="#54ff8a" stroke-width="1.75" stroke-dasharray="4 3" marker-end="url(#arrowGreen)"/>
+
+  <!-- Col 2 -> Col 3 -->
+  <line x1="625" y1="240" x2="675" y2="240" stroke="#54ff8a" stroke-width="1.85" marker-end="url(#arrowGreen)"/>
+  <line x1="625" y1="446" x2="675" y2="446" stroke="#5cf6ff" stroke-width="1.85" marker-end="url(#arrowCyan)"/>
+
+  <!-- Col 3 -> Col 4 (OpenSSH Spine + Branches) -->
+  <line x1="866" y1="240" x2="904" y2="240" stroke="#54ff8a" stroke-width="1.85"/>
+  <line x1="904" y1="180" x2="904" y2="496" stroke="#54ff8a" stroke-width="1.85"/>
+  <line x1="904" y1="180" x2="930" y2="180" stroke="#54ff8a" stroke-width="1.85" marker-end="url(#arrowGreen)"/>
+  <line x1="904" y1="291" x2="930" y2="291" stroke="#54ff8a" stroke-width="1.85" marker-end="url(#arrowGreen)"/>
+  <line x1="904" y1="393" x2="930" y2="393" stroke="#54ff8a" stroke-width="1.85" marker-end="url(#arrowGreen)"/>
+  <line x1="904" y1="496" x2="930" y2="496" stroke="#54ff8a" stroke-width="1.85" marker-end="url(#arrowGreen)"/>
+
+  <!-- Col 3 -> Col 4 (REST API Dashed Cyan Route) -->
+  <path d="M 866 446 L 892 446 L 892 206 L 930 206" stroke="#5cf6ff" stroke-width="1.6" stroke-dasharray="5 3" fill="none" marker-end="url(#arrowCyan)"/>
+
+  <!-- FOOTER BAR -->
+  <line x1="50" y1="574" x2="1150" y2="574" stroke="#18421b" stroke-width="1.5"/>
+  <text x="50" y="601" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="12" fill="#95a89a" letter-spacing="1.1">@WEBXTEKSTUDIO/HESTIACP-MCP // V1.0.0 // MIT</text>
+
+  <line x1="540" y1="597" x2="562" y2="597" stroke="#54ff8a" stroke-width="2"/>
+  <text x="570" y="601" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="11" fill="#95a89a">SSH / CORE</text>
+  <line x1="664" y1="597" x2="686" y2="597" stroke="#5cf6ff" stroke-width="2"/>
+  <text x="694" y="601" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="11" fill="#95a89a">MCP / REST</text>
+  <line x1="788" y1="597" x2="810" y2="597" stroke="#ffd24a" stroke-width="2"/>
+  <text x="818" y="601" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="11" fill="#95a89a">POLICY / OVERLAY</text>
+
+  <text x="1150" y="601" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="14" font-weight="bold" fill="#54ff8a" text-anchor="end" letter-spacing="1.8">WEBXTEK STUDIO</text>
+</svg>

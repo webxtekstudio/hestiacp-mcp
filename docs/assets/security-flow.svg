@@ -1,0 +1,180 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg width="1200" height="680" viewBox="0 0 1200 680" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <pattern id="obsGridSec" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="12" cy="12" r="1" fill="#0f2a17"/>
+    </pattern>
+    <marker id="secGreen" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#54ff8a"/>
+    </marker>
+    <marker id="secCyan" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#5cf6ff"/>
+    </marker>
+    <marker id="secAmber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#ffd24a"/>
+    </marker>
+    <marker id="secRed" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#ff5c7a"/>
+    </marker>
+  </defs>
+
+  <!-- Void Black Obsidian Canvas & Dot Matrix -->
+  <rect x="0" y="0" width="1200" height="680" fill="#040605"/>
+  <rect x="0" y="0" width="1200" height="680" fill="url(#obsGridSec)"/>
+
+  <!-- CRT Panel Shell -->
+  <rect x="28" y="28" width="1144" height="624" rx="6" fill="#060a07" fill-opacity="0.96" stroke="#18421b" stroke-width="1.5"/>
+  <rect x="29" y="29" width="1142" height="56" rx="5" fill="#08100a"/>
+  <line x1="28" y1="85" x2="1172" y2="85" stroke="#18421b" stroke-width="1.5"/>
+
+  <!-- 4 Phosphor HUD Corner Brackets -->
+  <path d="M 18 38 L 18 18 L 38 18" stroke="#54ff8a" stroke-width="3" fill="none"/>
+  <path d="M 1162 18 L 1182 18 L 1182 38" stroke="#54ff8a" stroke-width="3" fill="none"/>
+  <path d="M 18 642 L 18 662 L 38 662" stroke="#54ff8a" stroke-width="3" fill="none"/>
+  <path d="M 1162 662 L 1182 662 L 1182 642" stroke="#54ff8a" stroke-width="3" fill="none"/>
+
+  <!-- Header HUD Pill & Status -->
+  <rect x="50" y="40" width="548" height="34" rx="4" fill="#0b180f" stroke="#245c31" stroke-width="1.25"/>
+  <path d="M 64 57 L 70 50 L 76 57 L 70 64 z" stroke="#54ff8a" stroke-width="1.7" fill="none"/>
+  <circle cx="70" cy="57" r="1.5" fill="#54ff8a"/>
+  <text x="88" y="62" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="13" font-weight="bold" fill="#54ff8a" letter-spacing="1.2">HESTIACP-MCP // FAIL-CLOSED EXECUTION &amp; APPROVAL</text>
+
+  <circle cx="944" cy="57" r="4" fill="#54ff8a"/>
+  <text x="1150" y="61" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="12" font-weight="bold" fill="#95a89a" text-anchor="end" letter-spacing="1.2">ZERO SHELL INTERPOLATION</text>
+
+  <!-- TOP ENTRY ROW (y=104..172) -->
+  <rect x="50" y="104" width="265" height="68" rx="4" fill="#0b130d" stroke="#1b4d54" stroke-width="1.5"/>
+  <text x="66" y="126" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="bold" fill="#f2f7f3">1. Incoming Tool Call</text>
+  <text x="66" y="145" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="11" fill="#5cf6ff">MCP tools/call + target</text>
+  <text x="66" y="162" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#95a89a">Toolset membership check</text>
+
+  <line x1="315" y1="138" x2="351" y2="138" stroke="#5cf6ff" stroke-width="1.85" marker-end="url(#secCyan)"/>
+
+  <rect x="355" y="104" width="390" height="68" rx="4" fill="#0b130d" stroke="#6b5617" stroke-width="1.5"/>
+  <text x="371" y="126" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="bold" fill="#f2f7f3">2. Zod Validation &amp; Hard Blocklist</text>
+  <text x="371" y="145" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#95a89a">Strict schema + POSIX safe arguments</text>
+  <text x="371" y="162" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="11" fill="#ffd24a">15 internal auth / raw-fs cmds blocked</text>
+
+  <text x="780" y="130" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="10" font-weight="bold" fill="#ff5c7a" text-anchor="middle">BLOCKED</text>
+  <line x1="745" y1="138" x2="811" y2="138" stroke="#ff5c7a" stroke-width="1.85" marker-end="url(#secRed)"/>
+
+  <rect x="815" y="104" width="335" height="68" rx="4" fill="#18090c" stroke="#7a2233" stroke-width="1.5"/>
+  <text x="831" y="126" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="12.5" font-weight="bold" fill="#ff5c7a">REJECTED + AUDIT LOGGED</text>
+  <text x="831" y="145" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#f2f7f3">Zero command execution</text>
+  <text x="831" y="162" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#95a89a">Structured MCP error response</text>
+
+  <!-- DISTRIBUTION BUS (y=172..210) -->
+  <line x1="550" y1="172" x2="550" y2="190" stroke="#54ff8a" stroke-width="1.75"/>
+  <line x1="225" y1="190" x2="975" y2="190" stroke="#54ff8a" stroke-width="1.75"/>
+  <line x1="225" y1="190" x2="225" y2="206" stroke="#54ff8a" stroke-width="1.75" marker-end="url(#secGreen)"/>
+  <line x1="600" y1="190" x2="600" y2="206" stroke="#ffd24a" stroke-width="1.75" marker-end="url(#secAmber)"/>
+  <line x1="975" y1="190" x2="975" y2="206" stroke="#ff5c7a" stroke-width="1.75" marker-end="url(#secRed)"/>
+
+  <!-- LANE 1: READ-ONLY (x=50, w=350) -->
+  <rect x="50" y="210" width="350" height="312" rx="5" fill="#070d08" stroke="#245c31" stroke-width="1.25"/>
+  <rect x="51" y="211" width="348" height="32" rx="4" fill="#0a160d"/>
+  <text x="66" y="232" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="11" font-weight="bold" fill="#54ff8a" letter-spacing="1.0">TIER 1 // READ-ONLY (DEFAULT)</text>
+
+  <rect x="68" y="256" width="314" height="68" rx="4" fill="#0c140e" stroke="#245c31" stroke-width="1.25"/>
+  <text x="82" y="277" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="bold" fill="#f2f7f3">Always Allowed (82 Read Tools)</text>
+  <text x="82" y="295" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#95a89a">Curated reads, forensics, advisor,</text>
+  <text x="82" y="312" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#95a89a">ServerOps, host intel, 16 guides</text>
+
+  <line x1="225" y1="324" x2="225" y2="344" stroke="#54ff8a" stroke-width="1.75" marker-end="url(#secGreen)"/>
+
+  <rect x="68" y="348" width="314" height="68" rx="4" fill="#0c140e" stroke="#245c31" stroke-width="1.25"/>
+  <text x="82" y="369" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="bold" fill="#f2f7f3">Bounded Read Execution</text>
+  <text x="82" y="387" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#95a89a">SSH semaphore max 4 + 1 read retry</text>
+  <text x="82" y="404" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="10.5" fill="#5cf6ff">Non-extracting tar -tf, fixed grep -F</text>
+
+  <line x1="225" y1="416" x2="225" y2="436" stroke="#54ff8a" stroke-width="1.75" marker-end="url(#secGreen)"/>
+
+  <rect x="68" y="440" width="314" height="64" rx="4" fill="#0b1d11" stroke="#54ff8a" stroke-width="1.5"/>
+  <text x="225" y="467" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="12.5" font-weight="bold" fill="#54ff8a" text-anchor="middle">EXECUTE READ-ONLY</text>
+  <text x="225" y="487" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#95a89a" text-anchor="middle">Zero mutations on target host</text>
+
+  <!-- LANE 2: WRITE OPT-IN (x=425, w=350) -->
+  <rect x="425" y="210" width="350" height="312" rx="5" fill="#090c08" stroke="#6b5617" stroke-width="1.25"/>
+  <rect x="426" y="211" width="348" height="32" rx="4" fill="#141108"/>
+  <text x="441" y="232" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="11" font-weight="bold" fill="#ffd24a" letter-spacing="1.0">TIER 2 // WRITE (OPT-IN)</text>
+
+  <rect x="443" y="256" width="314" height="68" rx="4" fill="#10120b" stroke="#6b5617" stroke-width="1.25"/>
+  <text x="457" y="277" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="bold" fill="#f2f7f3">Opt-In Policy Gate</text>
+  <text x="457" y="295" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="10.5" fill="#ffd24a">HESTIACP_ALLOW_WRITE=true</text>
+  <text x="457" y="312" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#95a89a">AND mutations in HESTIACP_TOOLSETS</text>
+
+  <!-- Split lines -->
+  <line x1="600" y1="324" x2="600" y2="334" stroke="#ffd24a" stroke-width="1.6"/>
+  <line x1="516" y1="334" x2="684" y2="334" stroke="#ffd24a" stroke-width="1.6"/>
+  <line x1="516" y1="334" x2="516" y2="344" stroke="#ff5c7a" stroke-width="1.6" marker-end="url(#secRed)"/>
+  <line x1="684" y1="334" x2="684" y2="344" stroke="#ffd24a" stroke-width="1.6" marker-end="url(#secAmber)"/>
+
+  <rect x="443" y="348" width="146" height="68" rx="4" fill="#18090c" stroke="#7a2233" stroke-width="1.25"/>
+  <text x="516" y="370" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="11.5" font-weight="bold" fill="#ff5c7a" text-anchor="middle">NO -&gt; DENY</text>
+  <text x="516" y="388" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#95a89a" text-anchor="middle">Fail-closed</text>
+  <text x="516" y="404" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#95a89a" text-anchor="middle">Zero mutations</text>
+
+  <rect x="611" y="348" width="146" height="68" rx="4" fill="#171308" stroke="#6b5617" stroke-width="1.25"/>
+  <text x="684" y="370" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="11.5" font-weight="bold" fill="#ffd24a" text-anchor="middle">YES -&gt; ALLOW</text>
+  <text x="684" y="388" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#95a89a" text-anchor="middle">Validated args</text>
+  <text x="684" y="404" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#95a89a" text-anchor="middle">No shell eval</text>
+
+  <line x1="684" y1="416" x2="684" y2="436" stroke="#ffd24a" stroke-width="1.75" marker-end="url(#secAmber)"/>
+
+  <rect x="443" y="440" width="314" height="64" rx="4" fill="#191408" stroke="#ffd24a" stroke-width="1.5"/>
+  <text x="600" y="467" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="12.5" font-weight="bold" fill="#ffd24a" text-anchor="middle">EXECUTE WRITE ACTION</text>
+  <text x="600" y="487" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#95a89a" text-anchor="middle">22 curated write tools (opt-in only)</text>
+
+  <!-- LANE 3: DESTRUCTIVE & SYSTEM (x=800, w=350) -->
+  <rect x="800" y="210" width="350" height="312" rx="5" fill="#0d080a" stroke="#7a2233" stroke-width="1.25"/>
+  <rect x="801" y="211" width="348" height="32" rx="4" fill="#180a0e"/>
+  <text x="816" y="232" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="11" font-weight="bold" fill="#ff5c7a" letter-spacing="1.0">TIER 3 // DESTRUCTIVE &amp; SYSTEM</text>
+
+  <rect x="818" y="256" width="314" height="62" rx="4" fill="#140b0e" stroke="#7a2233" stroke-width="1.25"/>
+  <text x="832" y="276" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="bold" fill="#f2f7f3">Strict Opt-In + dryRun Gate</text>
+  <text x="832" y="293" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="10.5" fill="#ff5c7a">ALLOW_DESTRUCTIVE / ALLOW_SYSTEM</text>
+  <text x="832" y="309" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#95a89a">dryRun=true returns preview + pre-flight</text>
+
+  <line x1="975" y1="318" x2="975" y2="334" stroke="#ffd24a" stroke-width="1.75" marker-end="url(#secAmber)"/>
+
+  <rect x="818" y="338" width="314" height="78" rx="4" fill="#171308" stroke="#ffd24a" stroke-width="1.25"/>
+  <text x="832" y="358" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="bold" fill="#ffd24a">Human-in-the-Loop Approval</text>
+  <text x="832" y="376" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#95a89a">MCP elicitation/create form OR</text>
+  <text x="832" y="392" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#95a89a">2-step single-use HMAC confirmationToken</text>
+  <text x="832" y="408" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="10.5" fill="#ff5c7a">Declined or missing -&gt; ABORT</text>
+
+  <line x1="975" y1="416" x2="975" y2="436" stroke="#ff5c7a" stroke-width="1.75" marker-end="url(#secRed)"/>
+
+  <rect x="818" y="440" width="314" height="64" rx="4" fill="#1c0a10" stroke="#ff5c7a" stroke-width="1.5"/>
+  <text x="975" y="467" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="12.5" font-weight="bold" fill="#ff5c7a" text-anchor="middle">EXECUTE HIGH-RISK ACTION</text>
+  <text x="975" y="487" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#95a89a" text-anchor="middle">26 destructive / system tools</text>
+
+  <!-- CONVERGE ARROWS TO OUTPUT BAR -->
+  <line x1="225" y1="504" x2="225" y2="542" stroke="#54ff8a" stroke-width="1.75" marker-end="url(#secGreen)"/>
+  <line x1="600" y1="504" x2="600" y2="542" stroke="#ffd24a" stroke-width="1.75" marker-end="url(#secAmber)"/>
+  <line x1="975" y1="504" x2="975" y2="542" stroke="#ff5c7a" stroke-width="1.75" marker-end="url(#secRed)"/>
+
+  <!-- BOTTOM OUTPUT PIPELINE BAR (y=546..606) -->
+  <rect x="50" y="546" width="1100" height="60" rx="5" fill="#09130c" stroke="#54ff8a" stroke-width="1.5"/>
+
+  <rect x="68" y="556" width="318" height="40" rx="4" fill="#0d1b11" stroke="#245c31" stroke-width="1"/>
+  <text x="82" y="573" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="11.5" font-weight="bold" fill="#54ff8a">1. SECRET REDACTION</text>
+  <text x="82" y="589" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#95a89a">Mask SSL keys, MD5 hashes &amp; tokens</text>
+
+  <line x1="392" y1="576" x2="434" y2="576" stroke="#54ff8a" stroke-width="1.75" marker-end="url(#secGreen)"/>
+
+  <rect x="441" y="556" width="318" height="40" rx="4" fill="#0d1b11" stroke="#1b4d54" stroke-width="1"/>
+  <text x="455" y="573" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="11.5" font-weight="bold" fill="#5cf6ff">2. UNTRUSTED FRAMING</text>
+  <text x="455" y="589" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#95a89a">Wrap remote output in [UNTRUSTED DATA]</text>
+
+  <line x1="765" y1="576" x2="807" y2="576" stroke="#54ff8a" stroke-width="1.75" marker-end="url(#secGreen)"/>
+
+  <rect x="814" y="556" width="318" height="40" rx="4" fill="#0d1b11" stroke="#245c31" stroke-width="1"/>
+  <text x="828" y="573" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="11.5" font-weight="bold" fill="#54ff8a">3. JSONL AUDIT LOG</text>
+  <text x="828" y="589" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#95a89a">SHA-256 argsHash, O_NOFOLLOW, mode 0600</text>
+
+  <!-- FOOTER BAR -->
+  <line x1="50" y1="620" x2="1150" y2="620" stroke="#18421b" stroke-width="1.5"/>
+  <text x="50" y="641" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="12" fill="#95a89a" letter-spacing="1.1">@WEBXTEKSTUDIO/HESTIACP-MCP // FAIL-CLOSED SECURITY PIPELINE</text>
+  <text x="1150" y="641" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="14" font-weight="bold" fill="#54ff8a" text-anchor="end" letter-spacing="1.8">WEBXTEK STUDIO</text>
+</svg>

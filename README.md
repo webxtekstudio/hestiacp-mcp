@@ -2,10 +2,10 @@
 
 [![CI](https://github.com/webxtekstudio/hestiacp-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/webxtekstudio/hestiacp-mcp/actions/workflows/ci.yml)
 [![Platform Compatibility](https://github.com/webxtekstudio/hestiacp-mcp/actions/workflows/platform-compat.yml/badge.svg)](https://github.com/webxtekstudio/hestiacp-mcp/actions/workflows/platform-compat.yml)
-[![npm](https://img.shields.io/npm/v/@webxtekstudio/hestiacp-mcp)](https://www.npmjs.com/package/@webxtekstudio/hestiacp-mcp)
-[![GHCR](https://img.shields.io/badge/ghcr.io-hestiacp--mcp-2496ED?logo=docker&logoColor=white)](https://github.com/webxtekstudio/hestiacp-mcp/pkgs/container/hestiacp-mcp)
-[![Node.js >= 22](https://img.shields.io/badge/node-%3E%3D22-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
+[![npm](https://img.shields.io/npm/v/@webxtekstudio/hestiacp-mcp?style=flat-square&labelColor=080c09&color=54ff8a)](https://www.npmjs.com/package/@webxtekstudio/hestiacp-mcp)
+[![GHCR](https://img.shields.io/badge/ghcr.io-hestiacp--mcp-5cf6ff?style=flat-square&labelColor=080c09&logo=docker&logoColor=5cf6ff)](https://github.com/webxtekstudio/hestiacp-mcp/pkgs/container/hestiacp-mcp)
+[![Node.js >= 22](https://img.shields.io/badge/node-%3E%3D22-54ff8a?style=flat-square&labelColor=080c09&logo=node.js&logoColor=54ff8a)](https://nodejs.org/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-ffd24a?style=flat-square&labelColor=080c09)](./LICENSE)
 
 Clean-room TypeScript MCP (Model Context Protocol) server (`v1.0.0`) for **HestiaCP** (`1.10.10`) and **Linux host administration** over `stdio` (plus optional stateless Streamable HTTP via `--http`).
 
@@ -54,75 +54,11 @@ Set `HESTIACP_TOOLSETS=ops`, `minimal`, or `dynamic` in your MCP client config t
 
 ### End-to-End Architecture & Transports
 
-```mermaid
-flowchart LR
-  subgraph Clients["MCP Clients"]
-    C1["Claude, Cursor, VS Code, Antigravity"]
-    C2["Local HTTP or Docker Clients"]
-  end
-
-  subgraph Inbound["Inbound MCP Transport"]
-    T1["stdio (default)"]
-    T2["Streamable HTTP (Bearer + Host/Origin)"]
-  end
-
-  subgraph Core["@webxtekstudio/hestiacp-mcp"]
-    S1["Toolset Filter (ops / minimal / dynamic / all)"]
-    S2["Zod Input Validation + Fail-Closed Policy Gate"]
-    S3["526-Cmd Catalog, Host Intel, 16 Guides, ui:// Apps"]
-    S4["Secret Redaction + Untrusted Framing + JSONL Audit"]
-    S1 --> S2 --> S3 --> S4
-  end
-
-  subgraph Outbound["Outbound Transport"]
-    O1["OpenSSH (execFile, shell:false, literal sudo -n)"]
-    O2["HestiaCP REST API (HTTPS /api/, no redirects)"]
-  end
-
-  subgraph Host["HestiaCP & Linux Host"]
-    H1["HestiaCP v-* CLI (526 commands)"]
-    H2["Linux Host (systemd, logs, TLS, DB)"]
-    H3["hestiacp-useful-tools (optional)"]
-    H4["Local Overlay (HESTIACP_OVERLAY_DIR)"]
-  end
-
-  C1 --> T1 --> S1
-  C2 --> T2 --> S1
-  S4 --> O1
-  S4 --> O2
-  O1 --> H1
-  O1 --> H2
-  O1 --> H3
-  O1 --> H4
-  O2 --> H1
-```
+![End-to-End Architecture and Transports](./docs/assets/architecture-flow.svg)
 
 ### Fail-Closed Execution & Approval Flow
 
-```mermaid
-flowchart TD
-  REQ["Tool Call (args + target)"] --> VAL["Zod Schema & Blocklist Check (15 blocked internal cmds)"]
-  VAL -->|Invalid or blocked| DENY1["Reject + Log Denial"]
-  VAL -->|Valid| TIER{"Risk Tier?"}
-
-  TIER -->|read| EXEC["Execute Read-Only via SSH or REST API"]
-
-  TIER -->|write| WFLAG{"HESTIACP_ALLOW_WRITE=true & mutations toolset?"}
-  WFLAG -->|No| DENY2["Fail-Closed Denial"]
-  WFLAG -->|Yes| EXECW["Execute Write Action"]
-
-  TIER -->|destructive or system| DFLAG{"Opt-In Flag Enabled? (ALLOW_DESTRUCTIVE / ALLOW_SYSTEM)"}
-  DFLAG -->|No| DENY3["Fail-Closed Denial"]
-  DFLAG -->|Yes| DRY{"dryRun=true?"}
-  DRY -->|Yes| PREV["Return Preview + Pre-Flight Checks (zero mutations)"]
-  DRY -->|No| CONF{"Human Approval (MCP Elicitation or 2-Step HMAC Token)"}
-  CONF -->|Declined or missing| DENY4["Abort (Zero Side Effects)"]
-  CONF -->|Approved| EXECD["Execute High-Risk Action"]
-
-  EXEC --> OUT["Redact Secrets + Untrusted Data Framing + JSONL Audit"]
-  EXECW --> OUT
-  EXECD --> OUT
-```
+![Fail-Closed Execution and Approval Flow](./docs/assets/security-flow.svg)
 
 ## Transport Configuration
 
