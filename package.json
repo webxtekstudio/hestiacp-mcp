@@ -20,7 +20,7 @@
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "bin": {
-    "hestiacp-mcp": "./dist/index.js"
+    "hestiacp-mcp": "dist/index.js"
   },
   "files": [
     "dist",
