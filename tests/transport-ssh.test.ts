@@ -226,11 +226,12 @@ describe('transport/ssh-transport', () => {
       expect(result.checkId).toBe(checkId);
     }
 
-    expect(executedCommands).toHaveLength(8);
+    expect(executedCommands).toHaveLength(9);
     expect(executedCommands[0]).toBe('sudo -n nginx -t');
     expect(executedCommands[5]).toBe("grep -E '^VERSION=' /usr/local/hestia/conf/hestia.conf");
     expect(executedCommands[6]).toBe('ls -1 /usr/local/hestia/bin');
     expect(executedCommands[7]).toBe('apt-mark showhold');
+    expect(executedCommands[8]).toContain('/var/log/hestia/hestia-tools-version-hold.state');
 
     expect(await transport.detectVersion()).toBe('1.10.10');
 

@@ -12,7 +12,9 @@ import { COMMAND_DOMAINS, RISK_CLASSES } from '../catalog/types.js';
 import type { TargetRegistry } from '../config/target-registry.js';
 import { countCuratedMutationTools, CURATED_TOOL_COUNT } from './curated/index.js';
 import type { HestiaExecutor } from './executor.js';
+import { GUIDE_TOOL_COUNT } from './guide-tool.js';
 import { buildExecutorMcpContext, clientSupportsFormElicitation } from './mcp-context.js';
+import { UPGRADE_ASSISTANT_TOOL_COUNT, USEFUL_TOOLS_COUNT } from './useful-tools/index.js';
 
 const META_READ_ANNOTATIONS: ToolAnnotations = {
   readOnlyHint: true,
@@ -366,6 +368,11 @@ export function registerMetaTools(
       const defaultPolicy = registry.getDefaultPolicy();
       const targets = registry.listRedactedSummaries();
       const effectiveCaps = registry.getEffectiveSurfaceCapabilities();
+      const overlay = registry.getOverlay();
+      const overlayTools =
+        (overlay.commands.length > 0 ? 2 : 0) + (overlay.statusFiles.length > 0 ? 1 : 0);
+      const toolkitAndGuideTools =
+        USEFUL_TOOLS_COUNT + UPGRADE_ASSISTANT_TOOL_COUNT + GUIDE_TOOL_COUNT;
       const curatedMutationTools = countCuratedMutationTools(effectiveCaps);
       const metaTools =
         4 +
@@ -375,20 +382,37 @@ export function registerMetaTools(
       const readOnlySurfaceOnly =
         !effectiveCaps.allowWrite &&
         !effectiveCaps.allowDestructive &&
-        !effectiveCaps.allowSystem;
+        !effectiveCaps.allowSystem &&
+        !overlay.commands.some((cmd) => cmd.risk !== 'read');
+      const totalTools =
+        CURATED_TOOL_COUNT +
+        curatedMutationTools +
+        metaTools +
+        toolkitAndGuideTools +
+        overlayTools;
       const elicitationSupportedByClient = clientSupportsFormElicitation(server, ctx);
 
       const payload = {
         ok: true,
         catalog,
+        defaultTargetId: registry.getDefaultTargetId(),
         defaultPolicy,
         targets,
+        overlay: {
+          enabled: overlay.rootDir.length > 0,
+          commandCount: overlay.commands.length,
+          statusFileCount: overlay.statusFiles.length,
+          guideCount: overlay.guides.length,
+        },
         surface: {
           curatedTools: CURATED_TOOL_COUNT + curatedMutationTools,
           curatedReadTools: CURATED_TOOL_COUNT,
           curatedMutationTools,
           metaTools,
-          totalTools: CURATED_TOOL_COUNT + curatedMutationTools + metaTools,
+          toolkitAndUpgradeTools: USEFUL_TOOLS_COUNT + UPGRADE_ASSISTANT_TOOL_COUNT,
+          guideTools: GUIDE_TOOL_COUNT,
+          overlayTools,
+          totalTools,
           readOnlySurfaceOnly,
           elicitationSupportedByClient,
         },
@@ -403,8 +427,8 @@ export function registerMetaTools(
 
       const text = [
         `HestiaCP Catalog: ${catalog.total} commands (verified ${catalog.verifiedHestiaVersion})`,
-        `Surface: ${CURATED_TOOL_COUNT} curated read + ${curatedMutationTools} curated mutation + ${metaTools} meta-tools (${CURATED_TOOL_COUNT + curatedMutationTools + metaTools} total)`,
-        `Default Policy: write=${defaultPolicy.allowWrite}, destructive=${defaultPolicy.allowDestructive}, system=${defaultPolicy.allowSystem}, nonInteractiveConfirm=${defaultPolicy.allowNonInteractiveConfirm}, unverifiedVersion=${defaultPolicy.allowUnverifiedVersion}`,
+        `Surface: ${totalTools} total tools (${CURATED_TOOL_COUNT} curated read, ${curatedMutationTools} curated mutation, ${metaTools} meta, ${toolkitAndGuideTools} toolkit/upgrade/guide, ${overlayTools} overlay)`,
+        `Default Target: ${registry.getDefaultTargetId()} | Default Policy: write=${defaultPolicy.allowWrite}, destructive=${defaultPolicy.allowDestructive}, system=${defaultPolicy.allowSystem}, nonInteractiveConfirm=${defaultPolicy.allowNonInteractiveConfirm}, unverifiedVersion=${defaultPolicy.allowUnverifiedVersion}`,
         `Client Elicitation: ${elicitationSupportedByClient}`,
         `Targets: ${targetSummary}`,
       ].join('\n');

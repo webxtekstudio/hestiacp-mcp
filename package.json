@@ -1,6 +1,6 @@
 {
   "name": "@webxtekstudio/hestiacp-mcp",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Clean-room TypeScript MCP server for HestiaCP administration",
   "license": "MIT",
   "author": "Josué Trindade <jt@webxtek.com>",
@@ -23,6 +23,7 @@
   },
   "files": [
     "dist",
+    "knowledge",
     "README.md",
     "SECURITY.md",
     "CHANGELOG.md",
@@ -34,7 +35,9 @@
     "lint": "eslint src scripts",
     "test": "vitest run",
     "generate:catalog": "tsx scripts/generate-catalog.ts",
-    "check:catalog": "tsx scripts/check-catalog-drift.ts"
+    "check:catalog": "tsx scripts/check-catalog-drift.ts",
+    "sync:knowledge": "tsx scripts/sync-knowledge.ts",
+    "check:knowledge": "tsx scripts/sync-knowledge.ts --check"
   },
   "dependencies": {
     "@modelcontextprotocol/server": "^2.4.0",

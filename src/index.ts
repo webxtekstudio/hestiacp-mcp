@@ -10,9 +10,9 @@ function readPackageVersion(): string {
   try {
     const pkgPath = new URL('../package.json', import.meta.url);
     const parsed = JSON.parse(readFileSync(pkgPath, 'utf8')) as { version?: unknown };
-    return typeof parsed.version === 'string' && parsed.version.length > 0 ? parsed.version : '0.2.0';
+    return typeof parsed.version === 'string' && parsed.version.length > 0 ? parsed.version : '0.3.0';
   } catch {
-    return '0.2.0';
+    return '0.3.0';
   }
 }
 

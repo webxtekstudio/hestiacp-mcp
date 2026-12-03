@@ -1,0 +1,155 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { Client, InMemoryTransport } from '@modelcontextprotocol/client';
+import { afterEach, describe, expect, it } from 'vitest';
+import type { SshTargetConfig } from '../src/config/env.js';
+import { loadOverlayDir } from '../src/config/overlay.js';
+import { TargetRegistry } from '../src/config/target-registry.js';
+import { createHestiaMcpServer } from '../src/server.js';
+import type { SshCommandRunner } from '../src/transport/ssh-transport.js';
+import { SshHestiaTransport } from '../src/transport/ssh-transport.js';
+
+function makeSshTarget(): SshTargetConfig {
+  return {
+    id: 'default',
+    transport: 'ssh',
+    host: 'panel.example.test',
+    port: 22,
+    user: 'hestia-mcp',
+    sshExecMode: 'sudo',
+    strictHostKeyChecking: 'yes',
+    binDir: '/usr/local/hestia/bin',
+    expectedVersion: '1.10.10',
+    policy: {
+      allowWrite: false,
+      allowDestructive: false,
+      allowSystem: false,
+      allowNonInteractiveConfirm: false,
+      allowUnverifiedVersion: false,
+      allowInsecureHttp: false,
+      timeoutMs: 30_000,
+      longRunningTimeoutMs: 300_000,
+      maxOutputBytes: 1_048_576,
+    },
+  };
+}
+
+describe('MCP Resources, Prompts, and 3-layer hestia_get_guide', () => {
+  const dirs: string[] = [];
+  const cleanups: Array<() => Promise<void>> = [];
+
+  afterEach(async () => {
+    while (cleanups.length > 0) {
+      const fn = cleanups.pop();
+      if (fn) await fn();
+    }
+    while (dirs.length > 0) {
+      const dir = dirs.pop();
+      if (dir) rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('exposes capabilities resource, knowledge resource template, hestia_get_guide, and 5 operational prompts', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'hestia-res-overlay-'));
+    dirs.push(dir);
+    mkdirSync(path.join(dir, 'knowledge'));
+    writeFileSync(
+      path.join(dir, 'knowledge', 'vps-notes.md'),
+      '# Custom VPS Notes\n\nLocal runbook notes.\n',
+      'utf8',
+    );
+    const overlay = loadOverlayDir(dir);
+
+    const runner: SshCommandRunner = async (_file, argv) => {
+      const cmd = argv[argv.length - 1] ?? '';
+      if (cmd.includes('hestia.conf')) {
+        return { exitCode: 0, stdout: "VERSION='1.10.11'\n", stderr: '' };
+      }
+      if (cmd === 'ls -1 /usr/local/hestia/bin') {
+        return { exitCode: 0, stdout: 'v-list-users\n', stderr: '' };
+      }
+      return { exitCode: 0, stdout: '', stderr: '' };
+    };
+
+    const target = makeSshTarget();
+    const registry = new TargetRegistry(target.policy, [target], { overlay });
+    const server = createHestiaMcpServer({
+      registry,
+      transportFactory: (cfg) => new SshHestiaTransport(cfg as SshTargetConfig, runner),
+    });
+
+    const client = new Client({ name: 'res-prompts-test', version: '0.3.0' });
+    const [cTx, sTx] = InMemoryTransport.createLinkedPair();
+    await server.connect(sTx);
+    await client.connect(cTx);
+    cleanups.push(async () => {
+      await client.close();
+      await server.close();
+    });
+
+    const resources = await client.listResources();
+    expect(resources.resources.some((r) => r.uri === 'hestia://capabilities')).toBe(true);
+    expect(resources.resources.some((r) => r.uri === 'hestia://knowledge/01-hestia-system-paths')).toBe(
+      true,
+    );
+    expect(resources.resources.some((r) => r.uri === 'hestia://knowledge/overlay-vps-notes')).toBe(
+      true,
+    );
+
+    const capRead = await client.readResource({ uri: 'hestia://capabilities' });
+    const capParsed = JSON.parse((capRead.contents[0] as { text: string }).text) as {
+      overlay: { enabled: boolean; guides: string[] };
+    };
+    expect(capParsed.overlay.enabled).toBe(true);
+    expect(capParsed.overlay.guides).toContain('overlay-vps-notes');
+
+    const guideRead = await client.readResource({
+      uri: 'hestia://knowledge/12-hestia-cli-reference',
+    });
+    expect((guideRead.contents[0] as { text: string }).text).toContain('v-list-users');
+
+    // hestia_get_guide marks toolkit guide unavailable when toolkit scripts are absent on target + emits version drift warning
+    const guideList = await client.callTool({
+      name: 'hestia_get_guide',
+      arguments: { targetId: 'default' },
+    });
+    const listData = guideList.structuredContent as {
+      versionDriftWarning?: string;
+      guides: Array<{ topic: string; scope: string; availableOnTarget?: boolean }>;
+    };
+    expect(listData.versionDriftWarning).toContain('1.10.11');
+    const toolkitGuide = listData.guides.find(
+      (g) => g.topic === '16-hestia-custom-tools-extended',
+    );
+    expect(toolkitGuide?.scope).toBe('toolkit');
+    expect(toolkitGuide?.availableOnTarget).toBe(false);
+
+    const overlayGuide = await client.callTool({
+      name: 'hestia_get_guide',
+      arguments: { topic: 'overlay-vps-notes' },
+    });
+    expect(overlayGuide.isError).not.toBe(true);
+    expect((overlayGuide.structuredContent as { content: string }).content).toContain(
+      'Custom VPS Notes',
+    );
+
+    const prompts = await client.listPrompts();
+    expect(prompts.prompts).toHaveLength(5);
+    expect(prompts.prompts.map((p) => p.name)).toEqual(
+      expect.arrayContaining([
+        'hestia_diagnose_exim',
+        'hestia_diagnose_backups',
+        'hestia_diagnose_web_php',
+        'hestia_diagnose_ssl_dns',
+        'hestia_post_upgrade_checklist',
+      ]),
+    );
+
+    const eximPrompt = await client.getPrompt({
+      name: 'hestia_diagnose_exim',
+      arguments: { domain: 'mail.example.test' },
+    });
+    expect(eximPrompt.messages[0]?.content.type).toBe('text');
+  });
+});

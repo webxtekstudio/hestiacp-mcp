@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.3.0] - 2026-12-03
+
+### Added
+
+- Multi-server hybrid profile loader (`HESTIACP_SERVERS_FILE`) with per-target isolated policies, env-var secret indirection (`accessKeyEnv` / `secretKeyEnv`), POSIX permission checks, and prototype-pollution guards.
+- Optional custom admin overlay loader (`HESTIACP_OVERLAY_DIR`) supporting `commands.json`, `status-files.json`, and `knowledge/*.md` with strict symlink and realpath containment checks.
+- Companion `webxtekstudio/hestiacp-useful-tools` auto-detection and read-only wrappers (`hestia_useful_tools_status`, `hestia_verify_backups`, `hestia_security_audit`, `hestia_system_report`, `hestia_mail_forward_audit`, `hestia_fail2ban_status`, `hestia_restic_status`, `hestia_harden_status`) with clean degradation when absent or in REST API mode.
+- Read-only HestiaCP upgrade assistant (`hestia_upgrade_check`, `hestia_upgrade_verify_post`) checking version drift, `hestia-tools-version-hold.state`, remote binary drift, and post-upgrade service syntax checks.
+- Bundled 16-guide 3-layer operational knowledge base (`scripts/sync-knowledge.ts`, `hestia_get_guide`), MCP Resources (`hestia://capabilities`, `hestia://knowledge/{topic}`), and 5 diagnostic MCP Prompts.
+
 ## [0.2.0] - 2026-12-03
 
 ### Added

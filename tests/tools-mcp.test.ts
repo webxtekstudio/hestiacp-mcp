@@ -160,12 +160,12 @@ describe('HestiaCP MCP server and tools', () => {
     return { client, mock, registry };
   }
 
-  it('lists all 17 curated tools and 4 meta-tools with readOnlyHint annotations', async () => {
+  it('lists all 32 default read-only tools with readOnlyHint annotations', async () => {
     const { client } = await setupConnectedClient();
     const result = await client.listTools();
     const names = result.tools.map((tool) => tool.name);
 
-    expect(names).toHaveLength(21);
+    expect(names).toHaveLength(32);
     expect(names).toEqual(
       expect.arrayContaining([
         'hestia_get_system_overview',
@@ -454,7 +454,7 @@ describe('HestiaCP MCP server and tools', () => {
     expect(names).not.toContain('hestia_run_destructive');
     expect(names).not.toContain('hestia_delete_web_domain');
     expect(names).not.toContain('hestia_run_system');
-    expect(listed.tools).toHaveLength(31);
+    expect(listed.tools).toHaveLength(42);
 
     const preview = await client.callTool({
       name: 'hestia_add_mail_account',
@@ -533,7 +533,7 @@ describe('HestiaCP MCP server and tools', () => {
     });
 
     const listed = await client.listTools();
-    expect(listed.tools).toHaveLength(38);
+    expect(listed.tools).toHaveLength(49);
 
     const approvedDelete = await client.callTool({
       name: 'hestia_delete_web_domain',

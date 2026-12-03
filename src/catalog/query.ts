@@ -40,6 +40,10 @@ export function getCatalogMetadata(): CatalogMetadata {
   return GENERATED_CATALOG.metadata;
 }
 
+export function getAllCommands(): readonly CommandSpec[] {
+  return GENERATED_CATALOG.commands;
+}
+
 export function getCommand(name: string): CommandSpec | undefined {
   return COMMAND_MAP.get(name.trim());
 }

@@ -36,6 +36,8 @@ export interface LoadedEnvConfig {
   readonly defaultPolicy: TargetPolicy;
   readonly expectedVersion: string;
   readonly defaultTarget?: TargetConfig;
+  readonly serversFilePath?: string;
+  readonly overlayDirPath?: string;
 }
 
 function envBoolean(defaultValue: boolean) {
@@ -121,6 +123,8 @@ const RawEnvSchema = z.object({
     return val.trim().toLowerCase();
   }, z.enum(['yes', 'accept-new'])),
   HESTIACP_BIN_DIR: optionalNonEmptyString(),
+  HESTIACP_SERVERS_FILE: optionalNonEmptyString(),
+  HESTIACP_OVERLAY_DIR: optionalNonEmptyString(),
 });
 
 const ApiCredentialsSchema = z.object({
@@ -192,6 +196,8 @@ export function loadEnvConfig(env: NodeJS.ProcessEnv = process.env): LoadedEnvCo
     return {
       defaultPolicy: policy,
       expectedVersion,
+      ...(raw.HESTIACP_SERVERS_FILE ? { serversFilePath: raw.HESTIACP_SERVERS_FILE } : {}),
+      ...(raw.HESTIACP_OVERLAY_DIR ? { overlayDirPath: raw.HESTIACP_OVERLAY_DIR } : {}),
     };
   }
 
@@ -214,6 +220,8 @@ export function loadEnvConfig(env: NodeJS.ProcessEnv = process.env): LoadedEnvCo
     return {
       defaultPolicy: policy,
       expectedVersion,
+      ...(raw.HESTIACP_SERVERS_FILE ? { serversFilePath: raw.HESTIACP_SERVERS_FILE } : {}),
+      ...(raw.HESTIACP_OVERLAY_DIR ? { overlayDirPath: raw.HESTIACP_OVERLAY_DIR } : {}),
       defaultTarget: {
         id: targetId,
         transport: 'api',
@@ -240,6 +248,8 @@ export function loadEnvConfig(env: NodeJS.ProcessEnv = process.env): LoadedEnvCo
   return {
     defaultPolicy: policy,
     expectedVersion,
+    ...(raw.HESTIACP_SERVERS_FILE ? { serversFilePath: raw.HESTIACP_SERVERS_FILE } : {}),
+    ...(raw.HESTIACP_OVERLAY_DIR ? { overlayDirPath: raw.HESTIACP_OVERLAY_DIR } : {}),
     defaultTarget: {
       id: targetId,
       transport: 'ssh',

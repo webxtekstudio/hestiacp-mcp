@@ -1,0 +1,167 @@
+{
+  "schemaVersion": 1,
+  "verifiedHestiaVersion": "1.10.10",
+  "entries": [
+    {
+      "topic": "01-hestia-system-paths",
+      "title": "HestiaCP & Debian 12 System Paths Map",
+      "filename": "01-hestia-system-paths.md",
+      "scope": "core",
+      "verifiedHestia": "1.10.10",
+      "requiredScripts": [],
+      "sha256": "46877901cf889faec3ff4eee9e6e4de1b06b9ebe1199b595b48641de3e5e4754"
+    },
+    {
+      "topic": "02-hestia-troubleshooting-logs",
+      "title": "HestiaCP Logs & Troubleshooting Guide",
+      "filename": "02-hestia-troubleshooting-logs.md",
+      "scope": "core",
+      "verifiedHestia": "1.10.10",
+      "requiredScripts": [],
+      "sha256": "87f44a3909b8bb36b884bfecc283f28f198e6642814a966f54c1daa5c4f8ce29"
+    },
+    {
+      "topic": "03-hestia-cron-guide",
+      "title": "HestiaCP Cron Jobs & Automation Guide",
+      "filename": "03-hestia-cron-guide.md",
+      "scope": "core",
+      "verifiedHestia": "1.10.10",
+      "requiredScripts": [],
+      "sha256": "580cc7b8493f68fb665f1f52ac742046abd3a9446561c06b0937108f5f779058"
+    },
+    {
+      "topic": "04-hestia-php-tuning",
+      "title": "PHP-FPM Performance Tuning Guide",
+      "filename": "04-hestia-php-tuning.md",
+      "scope": "core",
+      "verifiedHestia": "1.10.10",
+      "requiredScripts": [],
+      "sha256": "a5d9b22451930117852f99a1a48992f1164d23a7d2e2e3822df2496cef75aea6"
+    },
+    {
+      "topic": "05-hestia-database-guide",
+      "title": "HestiaCP Database Maintenance (MariaDB)",
+      "filename": "05-hestia-database-guide.md",
+      "scope": "core",
+      "verifiedHestia": "1.10.10",
+      "requiredScripts": [],
+      "sha256": "155a17d6c7a383a3d2b277633eb4dc28e63244386f27ee7b2cfba2c918887e30"
+    },
+    {
+      "topic": "06-hestia-fail2ban-guide",
+      "title": "HestiaCP Fail2Ban & Firewall Guide",
+      "filename": "06-hestia-fail2ban-guide.md",
+      "scope": "core",
+      "verifiedHestia": "1.10.10",
+      "requiredScripts": [],
+      "sha256": "c171b0e45aee29b6b24e51b74423a44de9a22003aa80228472c72e6982ec49c1"
+    },
+    {
+      "topic": "07-hestia-ssl-guide",
+      "title": "HestiaCP SSL Certificate Management",
+      "filename": "07-hestia-ssl-guide.md",
+      "scope": "core",
+      "verifiedHestia": "1.10.10",
+      "requiredScripts": [],
+      "sha256": "be7af559a51d87eee9439742bdb2cc456744bc5f4e003dc671821d06ec550c9b"
+    },
+    {
+      "topic": "08-hestia-clamav-guide",
+      "title": "HestiaCP ClamAV & Security Guide",
+      "filename": "08-hestia-clamav-guide.md",
+      "scope": "core",
+      "verifiedHestia": "1.10.10",
+      "requiredScripts": [],
+      "sha256": "a1bb7cbf6dd5b0b1bc40ff0512f49577d64dc8c2a6ce36cf234860234a2c806b"
+    },
+    {
+      "topic": "09-hestia-exim-troubleshooting",
+      "title": "Exim4 Troubleshooting Guide for HestiaCP",
+      "filename": "09-hestia-exim-troubleshooting.md",
+      "scope": "core",
+      "verifiedHestia": "1.10.10",
+      "requiredScripts": [],
+      "sha256": "1385bc9d39904b5528bf589d07255b7174ff30ba453b6988018fcf4b1bb79490"
+    },
+    {
+      "topic": "10-hestia-nginx-templates",
+      "title": "HestiaCP Web Templates Guide (Nginx & Apache)",
+      "filename": "10-hestia-nginx-templates.md",
+      "scope": "core",
+      "verifiedHestia": "1.10.10",
+      "requiredScripts": [],
+      "sha256": "5308cc157925959511162e61c51ad80d37e1a8cacd264d25ce883e1fdfa09d07"
+    },
+    {
+      "topic": "11-hestia-backups",
+      "title": "HestiaCP Backup & Restore Guide",
+      "filename": "11-hestia-backups.md",
+      "scope": "core",
+      "verifiedHestia": "1.10.10",
+      "requiredScripts": [],
+      "sha256": "742dfde826cce66c9454fbd622bbf81fba8a1c755c31e266eeee5587bfd7d108"
+    },
+    {
+      "topic": "12-hestia-cli-reference",
+      "title": "HestiaCP CLI Commands Reference",
+      "filename": "12-hestia-cli-reference.md",
+      "scope": "core",
+      "verifiedHestia": "1.10.10",
+      "requiredScripts": [],
+      "sha256": "7d6404d7e3274c53452358531f0106b48a21ead8e1b4e27235109b887316f19d"
+    },
+    {
+      "topic": "13-hestia-common-issues",
+      "title": "HestiaCP Common Issues & Troubleshooting Playbook",
+      "filename": "13-hestia-common-issues.md",
+      "scope": "core",
+      "verifiedHestia": "1.10.10",
+      "requiredScripts": [],
+      "sha256": "911bf934b5b0bacbdcbe94095f9a126f6ace8be91af3d6b3dca98ed8f8c0ee06"
+    },
+    {
+      "topic": "14-hestia-dovecot-guide",
+      "title": "HestiaCP Dovecot (IMAP/POP3) Troubleshooting Guide",
+      "filename": "14-hestia-dovecot-guide.md",
+      "scope": "core",
+      "verifiedHestia": "1.10.10",
+      "requiredScripts": [],
+      "sha256": "7c4b1c7b96972b8d1811aa1db213d15fd6bc7062fbef46117696e587a0ff06c5"
+    },
+    {
+      "topic": "15-exim-forensics",
+      "title": "Email Forensics (Exim4 & Dovecot) in HestiaCP",
+      "filename": "15-exim-forensics.md",
+      "scope": "core",
+      "verifiedHestia": "1.10.10",
+      "requiredScripts": [],
+      "sha256": "4fe177ba8cc912c75eea755361a1d30f98b3fbdd9a25908f99d686780d1302bb"
+    },
+    {
+      "topic": "16-hestia-custom-tools-extended",
+      "title": "HestiaCP Custom Tools - Extended Reference",
+      "filename": "16-hestia-custom-tools-extended.md",
+      "scope": "toolkit",
+      "verifiedHestia": "1.10.10",
+      "requiredScripts": [
+        "v-add-exim-limit",
+        "v-backup-user-hook",
+        "v-backup-user-notify-hook",
+        "v-backup-users-notify-hook",
+        "v-backup-users-retention-hook",
+        "v-fix-web-permissions",
+        "v-github-mirror",
+        "v-harden-server",
+        "v-mail-forward-policy",
+        "v-optimize-fail2ban",
+        "v-optimize-logrotate",
+        "v-patch-nginx-txt-nocache",
+        "v-prune-backups",
+        "v-restic-manager",
+        "v-security-audit",
+        "v-verify-backups"
+      ],
+      "sha256": "d6be344cf78ad37c2534cbc7f0cc52146e000f36373a500e766203f22bac68bf"
+    }
+  ]
+}

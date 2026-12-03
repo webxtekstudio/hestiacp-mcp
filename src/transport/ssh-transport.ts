@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { getHestiaExitCode } from '../catalog/exit-codes.js';
 import type { SshTargetConfig } from '../config/env.js';
-import { buildRemoteHestiaCommand } from '../security/posix-quote.js';
+import { buildRemoteHestiaCommand, posixQuote } from '../security/posix-quote.js';
 import { collectTargetSecrets, redactError, redactText } from '../security/redact.js';
 import { STATIC_HEALTH_CHECK_IDS, type StaticHealthCheckId } from '../security/types.js';
 import { safeJsonParse, UnsafeJsonKeyError } from './api-transport.js';
@@ -10,8 +10,22 @@ import type {
   ExecutionResult,
   HealthCheckResult,
   HestiaTransport,
+  OverlayExecutionRequest,
+  OverlayStatusReadRequest,
   StaticHealthCheckRequest,
+  ToolkitExecutionRequest,
 } from './types.js';
+
+const OVERLAY_ABS_PATH_REGEX = /^\/[a-zA-Z0-9._/-]+$/;
+const ALLOWED_TOOLKIT_SCRIPTS = new Set([
+  'v-verify-backups',
+  'v-security-audit',
+  'v-system-report',
+  'v-mail-forward-policy',
+  'v-optimize-fail2ban',
+  'v-restic-manager',
+  'v-harden-server',
+]);
 
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHAR_REGEX = /[\x00-\x1f\x7f]/;
@@ -82,6 +96,11 @@ const STATIC_HEALTH_CHECKS: Readonly<Record<StaticHealthCheckId, StaticHealthChe
     command: 'apt-mark showhold',
     needsSudo: false,
     label: 'APT package hold state check',
+  },
+  toolkit_version_hold: {
+    command: 'head -c 4096 -- /var/log/hestia/hestia-tools-version-hold.state 2>/dev/null || true',
+    needsSudo: false,
+    label: 'Toolkit version-gate hold file check',
   },
 };
 
@@ -271,28 +290,25 @@ export class SshHestiaTransport implements HestiaTransport {
     this.runner = runner;
   }
 
-  public async execute(request: ExecutionRequest): Promise<ExecutionResult> {
+  private async runRemoteAndFormat(options: {
+    readonly commandLabel: string;
+    readonly remoteCommand: string;
+    readonly timeoutMs: number;
+    readonly maxOutputBytes: number;
+    readonly extraSecrets: readonly string[];
+  }): Promise<ExecutionResult> {
     const startedAt = Date.now();
-    const extraSecrets = collectRequestSecrets(this.target, request);
-
-    const remoteCommand = buildRemoteHestiaCommand({
-      commandName: request.command.name,
-      args: request.args,
-      binDir: this.target.binDir,
-      execMode: this.target.sshExecMode,
-    });
-
-    const sshArgv = buildSshArgv(this.target, remoteCommand, request.timeoutMs);
+    const sshArgv = buildSshArgv(this.target, options.remoteCommand, options.timeoutMs);
 
     try {
       const result = await this.runner('ssh', sshArgv, {
-        timeoutMs: request.timeoutMs,
-        maxOutputBytes: request.maxOutputBytes,
+        timeoutMs: options.timeoutMs,
+        maxOutputBytes: options.maxOutputBytes,
       });
 
       const truncated = Boolean(result.truncated);
-      const stdout = redactText(result.stdout, extraSecrets);
-      const stderr = redactText(result.stderr, extraSecrets);
+      const stdout = redactText(result.stdout, options.extraSecrets);
+      const stderr = redactText(result.stderr, options.extraSecrets);
       const exitCode = result.exitCode;
       const exitCodeInfo = getHestiaExitCode(exitCode);
       const ok = exitCode === 0;
@@ -314,7 +330,7 @@ export class SshHestiaTransport implements HestiaTransport {
         ok,
         transport: 'ssh',
         targetId: this.targetId,
-        command: request.command.name,
+        command: options.commandLabel,
         exitCode,
         exitCodeInfo,
         stdout,
@@ -324,8 +340,97 @@ export class SshHestiaTransport implements HestiaTransport {
         durationMs: Date.now() - startedAt,
       };
     } catch (err) {
-      throw new Error(redactError(err, extraSecrets));
+      throw new Error(redactError(err, options.extraSecrets));
     }
+  }
+
+  public async execute(request: ExecutionRequest): Promise<ExecutionResult> {
+    const extraSecrets = collectRequestSecrets(this.target, request);
+    const remoteCommand = buildRemoteHestiaCommand({
+      commandName: request.command.name,
+      args: request.args,
+      binDir: this.target.binDir,
+      execMode: this.target.sshExecMode,
+    });
+
+    return this.runRemoteAndFormat({
+      commandLabel: request.command.name,
+      remoteCommand,
+      timeoutMs: request.timeoutMs,
+      maxOutputBytes: request.maxOutputBytes,
+      extraSecrets,
+    });
+  }
+
+  public async executeToolkitCommand(
+    request: ToolkitExecutionRequest,
+  ): Promise<ExecutionResult> {
+    if (!ALLOWED_TOOLKIT_SCRIPTS.has(request.scriptName)) {
+      throw new Error(`Disallowed toolkit script: ${request.scriptName}`);
+    }
+    const remoteCommand = buildRemoteHestiaCommand({
+      commandName: request.scriptName,
+      args: request.args,
+      binDir: this.target.binDir,
+      execMode: this.target.sshExecMode,
+    });
+
+    return this.runRemoteAndFormat({
+      commandLabel: request.scriptName,
+      remoteCommand,
+      timeoutMs: request.timeoutMs,
+      maxOutputBytes: request.maxOutputBytes,
+      extraSecrets: collectTargetSecrets(this.target),
+    });
+  }
+
+  public async executeOverlayCommand(
+    request: OverlayExecutionRequest,
+  ): Promise<ExecutionResult> {
+    if (
+      !OVERLAY_ABS_PATH_REGEX.test(request.binaryPath) ||
+      request.binaryPath.includes('..') ||
+      request.binaryPath.includes('//')
+    ) {
+      throw new Error(`Disallowed overlay binary path: ${request.binaryPath}`);
+    }
+    const prefix = this.target.sshExecMode === 'sudo' ? 'sudo -n ' : '';
+    const quotedArgs = request.args.map((arg) => posixQuote(arg));
+    const remoteCommand =
+      quotedArgs.length > 0
+        ? `${prefix}${request.binaryPath} ${quotedArgs.join(' ')}`
+        : `${prefix}${request.binaryPath}`;
+
+    return this.runRemoteAndFormat({
+      commandLabel: request.name,
+      remoteCommand,
+      timeoutMs: request.timeoutMs,
+      maxOutputBytes: request.maxOutputBytes,
+      extraSecrets: collectTargetSecrets(this.target),
+    });
+  }
+
+  public async readOverlayStatusFile(
+    request: OverlayStatusReadRequest,
+  ): Promise<ExecutionResult> {
+    if (
+      !OVERLAY_ABS_PATH_REGEX.test(request.path) ||
+      request.path.includes('..') ||
+      request.path.includes('//')
+    ) {
+      throw new Error(`Disallowed overlay status path: ${request.path}`);
+    }
+    const boundedBytes = Math.max(64, Math.min(65_536, Math.trunc(request.maxBytes)));
+    const prefix = this.target.sshExecMode === 'sudo' ? 'sudo -n ' : '';
+    const remoteCommand = `${prefix}head -c ${boundedBytes} -- ${posixQuote(request.path)}`;
+
+    return this.runRemoteAndFormat({
+      commandLabel: `read:${request.name}`,
+      remoteCommand,
+      timeoutMs: request.timeoutMs,
+      maxOutputBytes: boundedBytes,
+      extraSecrets: collectTargetSecrets(this.target),
+    });
   }
 
   public async runStaticHealthCheck(

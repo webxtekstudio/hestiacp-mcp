@@ -9,6 +9,7 @@ export const STATIC_HEALTH_CHECK_IDS = [
   'hestia_conf_version',
   'hestia_bin_list',
   'toolkit_hold_state',
+  'toolkit_version_hold',
 ] as const;
 
 export type StaticHealthCheckId = (typeof STATIC_HEALTH_CHECK_IDS)[number];

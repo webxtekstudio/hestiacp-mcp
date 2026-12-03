@@ -10,10 +10,14 @@ import { z } from 'zod';
 import { getCommand } from '../catalog/query.js';
 import type { RiskClass } from '../catalog/types.js';
 import type { TargetConfig } from '../config/env.js';
+import type {
+  OverlayCommandDefinition,
+  OverlayStatusFileDefinition,
+} from '../config/overlay.js';
 import type { TargetRegistry } from '../config/target-registry.js';
 import { ConfirmationManager, type OperationBinding } from '../security/confirmation.js';
 import { evaluateAndValidateInvocation } from '../security/policy.js';
-import { buildDryRunPreview } from '../security/posix-quote.js';
+import { buildDryRunPreview, posixQuote } from '../security/posix-quote.js';
 import { collectTargetSecrets, redactError, redactText } from '../security/redact.js';
 import { createTransport } from '../transport/factory.js';
 import type { ExecutionResult, HestiaTransport } from '../transport/types.js';
@@ -54,8 +58,50 @@ export interface CreateHestiaExecutorOptions {
   readonly confirmationManager?: ConfirmationManager;
 }
 
+export interface ResolvedTargetContext {
+  readonly ok: true;
+  readonly target: TargetConfig;
+  readonly transport: HestiaTransport;
+  readonly detectedVersion: string | null;
+  readonly versionDriftWarning: string | undefined;
+  readonly secrets: readonly string[];
+}
+
+export interface ResolvedTargetError {
+  readonly ok: false;
+  readonly errorResult: CallToolResult;
+}
+
+export interface ExecuteOverlayInput {
+  readonly targetId?: string;
+  readonly definition: OverlayCommandDefinition;
+  readonly dryRun?: boolean;
+  readonly confirm?: boolean;
+  readonly confirmationToken?: string;
+  readonly mcpContext?: ExecutorMcpContext;
+}
+
+export interface ReadOverlayStatusInput {
+  readonly targetId?: string;
+  readonly definition: OverlayStatusFileDefinition;
+}
+
 export interface HestiaExecutor {
   execute(input: ExecuteHestiaCommandInput): Promise<CallToolResult | InputRequiredResult>;
+  resolveTargetTransport(
+    targetId?: string,
+    commandLabel?: string,
+  ): Promise<ResolvedTargetContext | ResolvedTargetError>;
+  executeOverlayCommand(input: ExecuteOverlayInput): Promise<CallToolResult | InputRequiredResult>;
+  readOverlayStatusFile(input: ReadOverlayStatusInput): Promise<CallToolResult>;
+  formatExternalResult(options: {
+    readonly result: ExecutionResult;
+    readonly secrets: readonly string[];
+    readonly maxOutputBytes: number;
+    readonly detectedVersion: string | null;
+    readonly versionDriftWarning: string | undefined;
+    readonly supportsJson?: boolean;
+  }): CallToolResult;
   close(): Promise<void>;
 }
 
@@ -262,35 +308,229 @@ export function createHestiaExecutor(options: CreateHestiaExecutorOptions): Hest
     return probe;
   }
 
-  return {
-    async execute(
-      input: ExecuteHestiaCommandInput,
-    ): Promise<CallToolResult | InputRequiredResult> {
-      const targetId = input.targetId?.trim() || 'default';
-      const target = registry.find(targetId);
+  async function resolveTargetTransportInternal(
+    rawTargetId?: string,
+    commandLabel = 'unknown',
+  ): Promise<ResolvedTargetContext | ResolvedTargetError> {
+    const requested = rawTargetId?.trim() || registry.getDefaultTargetId();
+    const target = registry.find(requested);
 
-      if (!target) {
-        const reason = `Target "${targetId}" is not configured. Configure HestiaCP API or SSH environment variables.`;
-        return {
+    if (!target) {
+      const reason = `Target "${requested}" is not configured. Configure HestiaCP API, SSH, or HESTIACP_SERVERS_FILE.`;
+      return {
+        ok: false,
+        errorResult: {
           content: [{ type: 'text', text: reason }],
           structuredContent: {
             ok: false,
-            targetId,
-            command: input.commandName,
+            targetId: requested,
+            command: commandLabel,
             reasonCode: 'TARGET_NOT_CONFIGURED',
             reason,
+          },
+          isError: true,
+        },
+      };
+    }
+
+    const secrets = collectTargetSecrets(target);
+    const transport = getOrCreateTransport(target);
+    const detectedVersion = await detectTargetVersion(target, transport);
+    const versionDriftWarning = buildVersionDriftWarning(
+      detectedVersion,
+      target.expectedVersion,
+    );
+
+    return {
+      ok: true,
+      target,
+      transport,
+      detectedVersion,
+      versionDriftWarning,
+      secrets,
+    };
+  }
+
+  function handleHighRiskGate(options: {
+    readonly target: TargetConfig;
+    readonly binding: OperationBinding;
+    readonly redactedPreview: string;
+    readonly redactedArgs: readonly string[];
+    readonly detectedVersion: string | null;
+    readonly versionDriftWarning: string | undefined;
+    readonly confirm?: boolean;
+    readonly confirmationToken?: string;
+    readonly mcpContext?: ExecutorMcpContext;
+  }): CallToolResult | InputRequiredResult | undefined {
+    const {
+      target,
+      binding,
+      redactedPreview,
+      redactedArgs,
+      detectedVersion,
+      versionDriftWarning,
+      confirm,
+      confirmationToken,
+      mcpContext,
+    } = options;
+    const clientSupportsElicitation = mcpContext?.clientSupportsElicitation === true;
+
+    if (clientSupportsElicitation) {
+      const respView = inputResponse(mcpContext?.inputResponses, 'confirm');
+      if (respView.kind === 'missing') {
+        const requestState = confirmationManager.sealElicitationState(binding);
+        return inputRequired({
+          inputRequests: {
+            confirm: inputRequired.elicit({
+              message: `Approve HestiaCP ${binding.risk.toUpperCase()} command on target "${target.id}"?\nCommand: ${redactedPreview}`,
+              requestedSchema: ElicitationConfirmSchema,
+            }),
+          },
+          requestState,
+        });
+      }
+
+      const stateCheck = confirmationManager.verifyAndConsumeElicitationState(
+        mcpContext?.requestState,
+        binding,
+      );
+      if (!stateCheck.ok) {
+        return {
+          content: [{ type: 'text', text: stateCheck.reason }],
+          structuredContent: {
+            ok: false,
+            targetId: target.id,
+            command: binding.commandName,
+            reasonCode: 'INVALID_CONFIRMATION_TOKEN',
+            reason: stateCheck.reason,
+            detectedVersion,
+            ...(versionDriftWarning ? { versionDriftWarning } : {}),
           },
           isError: true,
         };
       }
 
-      const targetSecrets = collectTargetSecrets(target);
-      const transport = getOrCreateTransport(target);
-      const detectedVersion = await detectTargetVersion(target, transport);
-      const versionDriftWarning = buildVersionDriftWarning(
-        detectedVersion,
-        target.expectedVersion,
+      const parsedConfirm = acceptedContent(
+        mcpContext?.inputResponses,
+        'confirm',
+        ElicitationConfirmSchema,
       );
+      if (respView.kind !== 'elicit' || respView.action !== 'accept' || parsedConfirm?.confirm !== true) {
+        const reason = `Execution of "${binding.commandName}" was declined during human confirmation.`;
+        return {
+          content: [{ type: 'text', text: reason }],
+          structuredContent: {
+            ok: false,
+            targetId: target.id,
+            command: binding.commandName,
+            reasonCode: 'ELICITATION_DECLINED',
+            reason,
+            detectedVersion,
+            ...(versionDriftWarning ? { versionDriftWarning } : {}),
+          },
+          isError: true,
+        };
+      }
+
+      return undefined;
+    }
+
+    if (!target.policy.allowNonInteractiveConfirm) {
+      const reason = `Command "${binding.commandName}" (${binding.risk}) requires an MCP client supporting human-in-the-loop elicitation. Set HESTIACP_ALLOW_NON_INTERACTIVE_CONFIRM=true only for explicitly supervised automation.`;
+      return {
+        content: [{ type: 'text', text: reason }],
+        structuredContent: {
+          ok: false,
+          targetId: target.id,
+          command: binding.commandName,
+          reasonCode: 'ELICITATION_REQUIRED',
+          reason,
+          detectedVersion,
+          ...(versionDriftWarning ? { versionDriftWarning } : {}),
+        },
+        isError: true,
+      };
+    }
+
+    const tokenProvided =
+      typeof confirmationToken === 'string' && confirmationToken.trim().length > 0;
+    if (confirm !== true || !tokenProvided) {
+      const issued = confirmationManager.issueToken(binding);
+      const reason = `Confirmation required before executing ${binding.risk} command "${binding.commandName}". Re-submit with confirm=true and the issued single-use confirmationToken.`;
+      return {
+        content: [
+          {
+            type: 'text',
+            text: `${reason}\n\nPreview: ${redactedPreview}\nconfirmationToken: ${issued.token}`,
+          },
+        ],
+        structuredContent: {
+          ok: false,
+          targetId: target.id,
+          command: binding.commandName,
+          risk: binding.risk,
+          reasonCode: 'CONFIRMATION_REQUIRED',
+          reason,
+          preview: redactedPreview,
+          redactedArgs,
+          confirmationToken: issued.token,
+          expiresAt: issued.expiresAt,
+          detectedVersion,
+          ...(versionDriftWarning ? { versionDriftWarning } : {}),
+        },
+        isError: true,
+      };
+    }
+
+    const tokenCheck = confirmationManager.consumeToken(confirmationToken, binding);
+    if (!tokenCheck.ok) {
+      return {
+        content: [{ type: 'text', text: tokenCheck.reason }],
+        structuredContent: {
+          ok: false,
+          targetId: target.id,
+          command: binding.commandName,
+          reasonCode: 'INVALID_CONFIRMATION_TOKEN',
+          reason: tokenCheck.reason,
+          detectedVersion,
+          ...(versionDriftWarning ? { versionDriftWarning } : {}),
+        },
+        isError: true,
+      };
+    }
+
+    return undefined;
+  }
+
+  return {
+    resolveTargetTransport: resolveTargetTransportInternal,
+
+    formatExternalResult(opts): CallToolResult {
+      return formatExecutionResult(
+        opts.result,
+        opts.secrets,
+        opts.maxOutputBytes,
+        opts.detectedVersion,
+        opts.versionDriftWarning,
+        opts.supportsJson ?? false,
+      );
+    },
+
+    async execute(
+      input: ExecuteHestiaCommandInput,
+    ): Promise<CallToolResult | InputRequiredResult> {
+      const resolved = await resolveTargetTransportInternal(input.targetId, input.commandName);
+      if (!resolved.ok) {
+        return resolved.errorResult;
+      }
+
+      const {
+        target,
+        transport,
+        detectedVersion,
+        versionDriftWarning,
+        secrets: targetSecrets,
+      } = resolved;
 
       const effectiveArgs = resolveEffectiveArgs(
         input.commandName,
@@ -418,128 +658,19 @@ export function createHestiaExecutor(options: CreateHestiaExecutorOptions): Hest
       }
 
       if (highRiskBinding) {
-        if (clientSupportsElicitation) {
-          const respView = inputResponse(input.mcpContext?.inputResponses, 'confirm');
-          if (respView.kind === 'missing') {
-            const requestState = confirmationManager.sealElicitationState(highRiskBinding);
-            return inputRequired({
-              inputRequests: {
-                confirm: inputRequired.elicit({
-                  message: `Approve HestiaCP ${highRiskBinding.risk.toUpperCase()} command on target "${target.id}"?\nCommand: ${redactedPreview}`,
-                  requestedSchema: ElicitationConfirmSchema,
-                }),
-              },
-              requestState,
-            });
-          }
-
-          const stateCheck = confirmationManager.verifyAndConsumeElicitationState(
-            input.mcpContext?.requestState,
-            highRiskBinding,
-          );
-          if (!stateCheck.ok) {
-            return {
-              content: [{ type: 'text', text: stateCheck.reason }],
-              structuredContent: {
-                ok: false,
-                targetId: target.id,
-                command: invocation.command.name,
-                reasonCode: 'INVALID_CONFIRMATION_TOKEN',
-                reason: stateCheck.reason,
-                detectedVersion,
-                ...(versionDriftWarning ? { versionDriftWarning } : {}),
-              },
-              isError: true,
-            };
-          }
-
-          const parsedConfirm = acceptedContent(
-            input.mcpContext?.inputResponses,
-            'confirm',
-            ElicitationConfirmSchema,
-          );
-          if (respView.kind !== 'elicit' || respView.action !== 'accept' || parsedConfirm?.confirm !== true) {
-            const reason = `Execution of "${invocation.command.name}" was declined during human confirmation.`;
-            return {
-              content: [{ type: 'text', text: reason }],
-              structuredContent: {
-                ok: false,
-                targetId: target.id,
-                command: invocation.command.name,
-                reasonCode: 'ELICITATION_DECLINED',
-                reason,
-                detectedVersion,
-                ...(versionDriftWarning ? { versionDriftWarning } : {}),
-              },
-              isError: true,
-            };
-          }
-        } else if (!target.policy.allowNonInteractiveConfirm) {
-          const reason = `Command "${invocation.command.name}" (${invocation.command.risk}) requires an MCP client supporting human-in-the-loop elicitation. Set HESTIACP_ALLOW_NON_INTERACTIVE_CONFIRM=true only for explicitly supervised automation.`;
-          return {
-            content: [{ type: 'text', text: reason }],
-            structuredContent: {
-              ok: false,
-              targetId: target.id,
-              command: invocation.command.name,
-              reasonCode: 'ELICITATION_REQUIRED',
-              reason,
-              detectedVersion,
-              ...(versionDriftWarning ? { versionDriftWarning } : {}),
-            },
-            isError: true,
-          };
-        } else {
-          const tokenProvided =
-            typeof input.confirmationToken === 'string' &&
-            input.confirmationToken.trim().length > 0;
-          if (input.confirm !== true || !tokenProvided) {
-            const issued = confirmationManager.issueToken(highRiskBinding);
-            const reason = `Confirmation required before executing ${invocation.command.risk} command "${invocation.command.name}". Re-submit with confirm=true and the issued single-use confirmationToken.`;
-            return {
-              content: [
-                {
-                  type: 'text',
-                  text: `${reason}\n\nPreview: ${redactedPreview}\nconfirmationToken: ${issued.token}`,
-                },
-              ],
-              structuredContent: {
-                ok: false,
-                targetId: target.id,
-                command: invocation.command.name,
-                risk: invocation.command.risk,
-                reasonCode: 'CONFIRMATION_REQUIRED',
-                reason,
-                preview: redactedPreview,
-                redactedArgs: rawPreview.redactedArgs,
-                confirmationToken: issued.token,
-                expiresAt: issued.expiresAt,
-                detectedVersion,
-                ...(versionDriftWarning ? { versionDriftWarning } : {}),
-              },
-              isError: true,
-            };
-          }
-
-          const tokenCheck = confirmationManager.consumeToken(
-            input.confirmationToken as string,
-            highRiskBinding,
-          );
-          if (!tokenCheck.ok) {
-            return {
-              content: [{ type: 'text', text: tokenCheck.reason }],
-              structuredContent: {
-                ok: false,
-                targetId: target.id,
-                command: invocation.command.name,
-                reasonCode: 'INVALID_CONFIRMATION_TOKEN',
-                reason: tokenCheck.reason,
-                detectedVersion,
-                ...(versionDriftWarning ? { versionDriftWarning } : {}),
-              },
-              isError: true,
-            };
-          }
+        const gateFailure = handleHighRiskGate({
+          target,
+          binding: highRiskBinding,
+          redactedPreview,
+          redactedArgs: rawPreview.redactedArgs,
+          detectedVersion,
+          versionDriftWarning,
+          confirm: input.confirm,
+          confirmationToken: input.confirmationToken,
+          mcpContext: input.mcpContext,
+        });
+        if (gateFailure) {
+          return gateFailure;
         }
       }
 
@@ -578,6 +709,232 @@ export function createHestiaExecutor(options: CreateHestiaExecutorOptions): Hest
             reason: redactedMessage,
             detectedVersion,
             ...(versionDriftWarning ? { versionDriftWarning } : {}),
+          },
+          isError: true,
+        };
+      }
+    },
+
+    async executeOverlayCommand(
+      input: ExecuteOverlayInput,
+    ): Promise<CallToolResult | InputRequiredResult> {
+      const resolved = await resolveTargetTransportInternal(
+        input.targetId,
+        input.definition.name,
+      );
+      if (!resolved.ok) {
+        return resolved.errorResult;
+      }
+
+      const { target, transport, detectedVersion, versionDriftWarning, secrets } = resolved;
+      const risk = input.definition.risk;
+      const allowedByRisk =
+        risk === 'read' ||
+        (risk === 'write' && target.policy.allowWrite) ||
+        (risk === 'destructive' && target.policy.allowDestructive) ||
+        (risk === 'system' && target.policy.allowSystem);
+
+      if (!allowedByRisk) {
+        const reason = `Overlay command "${input.definition.name}" has risk "${risk}", which is denied by target "${target.id}" policy.`;
+        return {
+          content: [{ type: 'text', text: reason }],
+          structuredContent: {
+            ok: false,
+            targetId: target.id,
+            command: input.definition.name,
+            reasonCode: 'RISK_NOT_ALLOWED',
+            reason,
+            detectedVersion,
+            ...(versionDriftWarning ? { versionDriftWarning } : {}),
+          },
+          isError: true,
+        };
+      }
+
+      if (
+        risk !== 'read' &&
+        detectedVersion &&
+        detectedVersion !== target.expectedVersion &&
+        !target.policy.allowUnverifiedVersion
+      ) {
+        const reason = `Non-read overlay command "${input.definition.name}" blocked because detected version (${detectedVersion}) differs from expected (${target.expectedVersion}).`;
+        return {
+          content: [{ type: 'text', text: reason }],
+          structuredContent: {
+            ok: false,
+            targetId: target.id,
+            command: input.definition.name,
+            reasonCode: 'UNVERIFIED_VERSION',
+            reason,
+            detectedVersion,
+            ...(versionDriftWarning ? { versionDriftWarning } : {}),
+          },
+          isError: true,
+        };
+      }
+
+      if (!transport.executeOverlayCommand) {
+        const reason = `Overlay command "${input.definition.name}" requires an SSH target transport.`;
+        return {
+          content: [{ type: 'text', text: reason }],
+          structuredContent: {
+            ok: false,
+            targetId: target.id,
+            command: input.definition.name,
+            reasonCode: 'SSH_TRANSPORT_REQUIRED',
+            reason,
+          },
+          isError: true,
+        };
+      }
+
+      const args = input.definition.fixedArgs ?? [];
+      const prefix = target.transport === 'ssh' && target.sshExecMode === 'sudo' ? 'sudo -n ' : '';
+      const preview =
+        args.length > 0
+          ? `${prefix}${input.definition.binaryPath} ${args.map((a) => posixQuote(a)).join(' ')}`
+          : `${prefix}${input.definition.binaryPath}`;
+      const redactedPreview = redactText(preview, secrets);
+      const timeoutMs =
+        input.definition.timeoutMs ??
+        (input.definition.longRunning
+          ? target.policy.longRunningTimeoutMs
+          : target.policy.timeoutMs);
+
+      const highRiskBinding: OperationBinding | undefined =
+        risk === 'destructive' || risk === 'system'
+          ? {
+              targetId: target.id,
+              commandName: `overlay:${input.definition.name}`,
+              risk,
+              args,
+            }
+          : undefined;
+
+      if (input.dryRun) {
+        const issued =
+          highRiskBinding &&
+          !input.mcpContext?.clientSupportsElicitation &&
+          target.policy.allowNonInteractiveConfirm
+            ? confirmationManager.issueToken(highRiskBinding)
+            : undefined;
+        return {
+          content: [{ type: 'text', text: `Dry-run preview: ${redactedPreview}` }],
+          structuredContent: {
+            ok: true,
+            dryRun: true,
+            targetId: target.id,
+            command: input.definition.name,
+            risk,
+            posixCommandPreview: redactedPreview,
+            timeoutMs,
+            ...(issued
+              ? { confirmationToken: issued.token, confirmationExpiresAt: issued.expiresAt }
+              : {}),
+          },
+        };
+      }
+
+      if (highRiskBinding) {
+        const gateFailure = handleHighRiskGate({
+          target,
+          binding: highRiskBinding,
+          redactedPreview,
+          redactedArgs: args,
+          detectedVersion,
+          versionDriftWarning,
+          confirm: input.confirm,
+          confirmationToken: input.confirmationToken,
+          mcpContext: input.mcpContext,
+        });
+        if (gateFailure) {
+          return gateFailure;
+        }
+      }
+
+      try {
+        const result = await transport.executeOverlayCommand({
+          targetId: target.id,
+          name: input.definition.name,
+          binaryPath: input.definition.binaryPath,
+          args,
+          timeoutMs,
+          maxOutputBytes: target.policy.maxOutputBytes,
+        });
+        return formatExecutionResult(
+          result,
+          secrets,
+          target.policy.maxOutputBytes,
+          detectedVersion,
+          versionDriftWarning,
+          false,
+        );
+      } catch (error) {
+        const redactedMessage = redactError(error, secrets);
+        return {
+          content: [{ type: 'text', text: redactedMessage }],
+          structuredContent: {
+            ok: false,
+            targetId: target.id,
+            command: input.definition.name,
+            reasonCode: 'TRANSPORT_ERROR',
+            reason: redactedMessage,
+          },
+          isError: true,
+        };
+      }
+    },
+
+    async readOverlayStatusFile(input: ReadOverlayStatusInput): Promise<CallToolResult> {
+      const resolved = await resolveTargetTransportInternal(
+        input.targetId,
+        `read:${input.definition.name}`,
+      );
+      if (!resolved.ok) {
+        return resolved.errorResult;
+      }
+
+      const { target, transport, detectedVersion, versionDriftWarning, secrets } = resolved;
+      if (!transport.readOverlayStatusFile) {
+        const reason = `Reading overlay status file "${input.definition.name}" requires an SSH target transport.`;
+        return {
+          content: [{ type: 'text', text: reason }],
+          structuredContent: {
+            ok: false,
+            targetId: target.id,
+            reasonCode: 'SSH_TRANSPORT_REQUIRED',
+            reason,
+          },
+          isError: true,
+        };
+      }
+
+      try {
+        const maxBytes = input.definition.maxBytes ?? 16_384;
+        const result = await transport.readOverlayStatusFile({
+          targetId: target.id,
+          name: input.definition.name,
+          path: input.definition.path,
+          maxBytes,
+          timeoutMs: target.policy.timeoutMs,
+        });
+        return formatExecutionResult(
+          result,
+          secrets,
+          maxBytes,
+          detectedVersion,
+          versionDriftWarning,
+          false,
+        );
+      } catch (error) {
+        const redactedMessage = redactError(error, secrets);
+        return {
+          content: [{ type: 'text', text: redactedMessage }],
+          structuredContent: {
+            ok: false,
+            targetId: target.id,
+            reasonCode: 'TRANSPORT_ERROR',
+            reason: redactedMessage,
           },
           isError: true,
         };

@@ -13,6 +13,31 @@ export interface ExecutionRequest {
   readonly maxOutputBytes: number;
 }
 
+export interface ToolkitExecutionRequest {
+  readonly targetId: string;
+  readonly scriptName: string;
+  readonly args: readonly string[];
+  readonly timeoutMs: number;
+  readonly maxOutputBytes: number;
+}
+
+export interface OverlayExecutionRequest {
+  readonly targetId: string;
+  readonly name: string;
+  readonly binaryPath: string;
+  readonly args: readonly string[];
+  readonly timeoutMs: number;
+  readonly maxOutputBytes: number;
+}
+
+export interface OverlayStatusReadRequest {
+  readonly targetId: string;
+  readonly name: string;
+  readonly path: string;
+  readonly maxBytes: number;
+  readonly timeoutMs: number;
+}
+
 export interface StaticHealthCheckRequest {
   readonly targetId: string;
   readonly checkId: StaticHealthCheckId;
@@ -51,6 +76,9 @@ export interface HestiaTransport {
   readonly kind: TransportKind;
   readonly targetId: string;
   execute(request: ExecutionRequest): Promise<ExecutionResult>;
+  executeToolkitCommand?(request: ToolkitExecutionRequest): Promise<ExecutionResult>;
+  executeOverlayCommand?(request: OverlayExecutionRequest): Promise<ExecutionResult>;
+  readOverlayStatusFile?(request: OverlayStatusReadRequest): Promise<ExecutionResult>;
   detectVersion?(timeoutMs?: number): Promise<string | null>;
   runStaticHealthCheck?(request: StaticHealthCheckRequest): Promise<HealthCheckResult>;
   close?(): Promise<void>;

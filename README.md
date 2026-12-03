@@ -104,6 +104,8 @@ Validate with `visudo -cf /etc/sudoers.d/hestiacp-mcp` and set permissions to `0
 | :--- | :--- | :--- |
 | `HESTIACP_TARGET_ID` | `default` | Target identifier in registry |
 | `HESTIACP_TRANSPORT` | Auto-inferred | `api` or `ssh` |
+| `HESTIACP_SERVERS_FILE` | Unset | Optional multi-server JSON profile path |
+| `HESTIACP_OVERLAY_DIR` | Unset | Optional custom overlay directory (`commands.json`, `status-files.json`, `knowledge/*.md`) |
 | `HESTIACP_EXPECTED_VERSION` | `1.10.10` | Expected HestiaCP version for drift checks |
 | `HESTIACP_ALLOW_WRITE` | `false` | Policy opt-in for `write` risk commands |
 | `HESTIACP_ALLOW_DESTRUCTIVE` | `false` | Policy opt-in for `destructive` risk commands |
@@ -118,6 +120,35 @@ Validate with `visudo -cf /etc/sudoers.d/hestiacp-mcp` and set permissions to `0
 | `HESTIACP_SSH_EXEC_MODE` | `direct` | `direct` or `sudo` (`sudo -n`) |
 | `HESTIACP_SSH_STRICT_HOST_KEY_CHECKING` | `yes` | `yes` or `accept-new` |
 | `HESTIACP_BIN_DIR` | `/usr/local/hestia/bin` | Remote HestiaCP CLI directory |
+
+### Option C: Multi-Server Profiles (`HESTIACP_SERVERS_FILE`)
+
+Manage multiple isolated HestiaCP servers with per-server risk policies and env-referenced API secrets:
+
+```json
+{
+  "defaultTarget": "prod",
+  "targets": {
+    "prod": {
+      "transport": "ssh",
+      "host": "prod.example.com",
+      "user": "hestia-mcp",
+      "sshExecMode": "sudo"
+    },
+    "staging": {
+      "transport": "api",
+      "apiUrl": "https://staging.example.com:8083",
+      "accessKeyEnv": "STAGING_HESTIA_ACCESS_KEY",
+      "secretKeyEnv": "STAGING_HESTIA_SECRET_KEY",
+      "policy": { "allowWrite": true }
+    }
+  }
+}
+```
+
+### Option D: Custom Admin Overlay (`HESTIACP_OVERLAY_DIR`)
+
+Standard installations need zero configuration beyond API or SSH env vars. Advanced administrators with custom host scripts or local runbooks can point `HESTIACP_OVERLAY_DIR` to a local directory containing optional `commands.json`, `status-files.json`, and `knowledge/*.md`. Package upgrades never overwrite external overlays.
 
 ## Curated Tools
 
@@ -142,6 +173,11 @@ Validate with `visudo -cf /etc/sudoers.d/hestiacp-mcp` and set permissions to `0
 For production HestiaCP hardening scripts, PHP/MariaDB tuning guides, backup verification helpers, and curated operational knowledge bases, pair this MCP server with:
 
 - **[webxtekstudio/hestiacp-useful-tools](https://github.com/webxtekstudio/hestiacp-useful-tools)**
+
+When installed on an SSH-managed host, `hestiacp-mcp` detects its scripts automatically and enables:
+- Dedicated read-only tools: `hestia_useful_tools_status`, `hestia_verify_backups`, `hestia_security_audit`, `hestia_system_report`, `hestia_mail_forward_audit`, `hestia_fail2ban_status`, `hestia_restic_status`, `hestia_harden_status`
+- Read-only HestiaCP upgrade diagnostics: `hestia_upgrade_check` and `hestia_upgrade_verify_post` (`nginx -t`, `apache2ctl -t`, `fail2ban-client ping`, `crowdsec -t`, `sshd -t`, and toolkit status)
+- Bundled 3-layer knowledge guides (`hestia_get_guide`, `hestia://knowledge/{topic}`, `hestia://capabilities`) and 5 diagnostic MCP Prompts (`hestia_diagnose_*`, `hestia_post_upgrade_checklist`).
 
 ## Development & Verification
 

@@ -1,6 +1,8 @@
 import type { TargetPolicy } from '../security/types.js';
 import type { TransportKind } from '../transport/types.js';
 import { loadEnvConfig, type TargetConfig } from './env.js';
+import { EMPTY_OVERLAY_CONFIG, loadOverlayDir, type OverlayConfig } from './overlay.js';
+import { loadServersFile } from './servers-file.js';
 
 export interface RedactedTargetSummary {
   readonly id: string;
@@ -17,43 +19,97 @@ export interface EffectiveSurfaceCapabilities {
   readonly allowNonInteractiveConfirm: boolean;
 }
 
+export interface TargetRegistryOptions {
+  readonly defaultTargetId?: string;
+  readonly overlay?: OverlayConfig;
+}
+
 export class TargetRegistry {
   private readonly targets = new Map<string, TargetConfig>();
   private readonly defaultPolicy: TargetPolicy;
+  private readonly defaultTargetId: string;
+  private readonly overlay: OverlayConfig;
 
-  constructor(defaultPolicy: TargetPolicy, initialTargets: readonly TargetConfig[] = []) {
+  constructor(
+    defaultPolicy: TargetPolicy,
+    initialTargets: readonly TargetConfig[] = [],
+    options: TargetRegistryOptions = {},
+  ) {
     this.defaultPolicy = defaultPolicy;
+    this.overlay = options.overlay ?? EMPTY_OVERLAY_CONFIG;
     for (const target of initialTargets) {
       this.targets.set(target.id, target);
     }
+    this.defaultTargetId =
+      options.defaultTargetId ??
+      (this.targets.has('default') ? 'default' : initialTargets[0]?.id ?? 'default');
   }
 
   static fromEnv(env: NodeJS.ProcessEnv = process.env): TargetRegistry {
     const loaded = loadEnvConfig(env);
+    const overlay = loaded.overlayDirPath
+      ? loadOverlayDir(loaded.overlayDirPath)
+      : EMPTY_OVERLAY_CONFIG;
+
+    if (loaded.serversFilePath) {
+      const serversFile = loadServersFile(loaded.serversFilePath, {
+        basePolicy: loaded.defaultPolicy,
+        defaultExpectedVersion: loaded.expectedVersion,
+        env,
+      });
+      return new TargetRegistry(loaded.defaultPolicy, serversFile.targets, {
+        defaultTargetId: serversFile.defaultTargetId,
+        overlay,
+      });
+    }
+
     const initialTargets = loaded.defaultTarget ? [loaded.defaultTarget] : [];
-    return new TargetRegistry(loaded.defaultPolicy, initialTargets);
+    return new TargetRegistry(loaded.defaultPolicy, initialTargets, {
+      defaultTargetId: loaded.defaultTarget?.id ?? 'default',
+      overlay,
+    });
   }
 
   register(config: TargetConfig): void {
     this.targets.set(config.id, config);
   }
 
-  has(targetId = 'default'): boolean {
-    return this.targets.has(targetId);
+  private resolveTargetId(targetId?: string): string {
+    const trimmed = targetId?.trim();
+    if (!trimmed) {
+      return this.defaultTargetId;
+    }
+    if (trimmed === 'default' && !this.targets.has('default')) {
+      return this.defaultTargetId;
+    }
+    return trimmed;
   }
 
-  find(targetId = 'default'): TargetConfig | undefined {
-    return this.targets.get(targetId);
+  has(targetId?: string): boolean {
+    return this.targets.has(this.resolveTargetId(targetId));
   }
 
-  get(targetId = 'default'): TargetConfig {
-    const target = this.targets.get(targetId);
+  find(targetId?: string): TargetConfig | undefined {
+    return this.targets.get(this.resolveTargetId(targetId));
+  }
+
+  get(targetId?: string): TargetConfig {
+    const resolved = this.resolveTargetId(targetId);
+    const target = this.targets.get(resolved);
     if (!target) {
       throw new Error(
-        `Target "${targetId}" is not configured. Configure HestiaCP API or SSH environment variables.`,
+        `Target "${resolved}" is not configured. Configure HestiaCP API, SSH, or HESTIACP_SERVERS_FILE.`,
       );
     }
     return target;
+  }
+
+  getDefaultTargetId(): string {
+    return this.defaultTargetId;
+  }
+
+  getOverlay(): OverlayConfig {
+    return this.overlay;
   }
 
   listTargetIds(): string[] {
