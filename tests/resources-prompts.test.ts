@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Client, InMemoryTransport } from '@modelcontextprotocol/client';
@@ -60,6 +60,11 @@ describe('MCP Resources, Prompts, and 3-layer hestia_get_guide', () => {
       '# Custom VPS Notes\n\nLocal runbook notes.\n',
       'utf8',
     );
+    if (process.platform !== 'win32') {
+      chmodSync(dir, 0o700);
+      chmodSync(path.join(dir, 'knowledge'), 0o700);
+      chmodSync(path.join(dir, 'knowledge', 'vps-notes.md'), 0o600);
+    }
     const overlay = loadOverlayDir(dir);
 
     const runner: SshCommandRunner = async (_file, argv) => {

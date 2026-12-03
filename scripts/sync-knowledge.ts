@@ -171,10 +171,11 @@ function runCheck(targetDir: string): void {
       rootReal,
       label: `knowledge/${entry.filename}`,
     });
-    if (sha256(content) !== entry.sha256) {
+    const normalized = content.replace(/\r\n/g, '\n');
+    if (sha256(normalized) !== entry.sha256) {
       throw new Error(`Checksum mismatch in knowledge/${entry.filename}. Re-run sync:knowledge.`);
     }
-    validateMarkdown(entry.filename, content, validCommands);
+    validateMarkdown(entry.filename, normalized, validCommands);
   }
 
   process.stdout.write(

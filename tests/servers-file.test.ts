@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -62,6 +62,9 @@ describe('HESTIACP_SERVERS_FILE multi-server hybrid profiles', () => {
       }),
       'utf8',
     );
+    if (process.platform !== 'win32') {
+      chmodSync(filePath, 0o600);
+    }
 
     const env = {
       HESTIACP_SERVERS_FILE: filePath,

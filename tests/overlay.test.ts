@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Client, InMemoryTransport } from '@modelcontextprotocol/client';
@@ -95,6 +95,13 @@ describe('HESTIACP_OVERLAY_DIR custom admin overlay', () => {
       '# Custom Host Runbook\n\nCustom maintenance notes.\n',
       'utf8',
     );
+    if (process.platform !== 'win32') {
+      chmodSync(dir, 0o700);
+      chmodSync(path.join(dir, 'commands.json'), 0o600);
+      chmodSync(path.join(dir, 'status-files.json'), 0o600);
+      chmodSync(path.join(dir, 'knowledge'), 0o700);
+      chmodSync(path.join(dir, 'knowledge', 'custom-runbook.md'), 0o600);
+    }
 
     const overlay = loadOverlayDir(dir);
     expect(overlay.commands).toHaveLength(2);
@@ -189,6 +196,12 @@ describe('HESTIACP_OVERLAY_DIR custom admin overlay', () => {
 
     const cleanDir = makeTempOverlay();
     mkdirSync(path.join(cleanDir, 'knowledge'));
+    if (process.platform !== 'win32') {
+      chmodSync(outsideDir, 0o700);
+      chmodSync(outsideFile, 0o600);
+      chmodSync(cleanDir, 0o700);
+      chmodSync(path.join(cleanDir, 'knowledge'), 0o700);
+    }
     try {
       symlinkSync(outsideFile, path.join(cleanDir, 'knowledge', 'escape.md'));
       expect(() => loadOverlayDir(cleanDir)).toThrow(/non-symlink|escapes/i);

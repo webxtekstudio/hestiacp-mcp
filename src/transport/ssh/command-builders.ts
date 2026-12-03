@@ -1263,15 +1263,19 @@ export function deriveControlMasterPaths(
   target: SshTargetConfig,
   baseTmpDir: string = tmpdir(),
 ): { readonly dir: string; readonly socketPath: string } {
+  const effectiveBase =
+    baseTmpDir.length > 44 && process.platform !== 'win32' && baseTmpDir.startsWith('/')
+      ? '/tmp'
+      : baseTmpDir;
   const uidSuffix = typeof process.getuid === 'function' ? String(process.getuid()) : 'u';
-  const dirName = baseTmpDir.length > 42 ? 'h' : `hmcp-${uidSuffix}`;
-  const dir = path.join(baseTmpDir, dirName);
+  const dirName = effectiveBase.length > 34 ? 'h' : `hmcp-${uidSuffix}`;
+  const dir = path.join(effectiveBase, dirName);
   const hash = createHash('sha256')
     .update(`${target.id}\0${target.user}\0${target.host}\0${target.port}`)
     .digest('hex');
 
   const availableNameChars = Math.max(10, MAX_CONTROL_SOCKET_PATH_CHARS - dir.length - 1);
-  const hashLen = Math.max(8, Math.min(16, availableNameChars - 3));
+  const hashLen = Math.max(6, Math.min(16, availableNameChars - 3));
   const socketPath = path.join(dir, `cm-${hash.slice(0, hashLen)}`);
   return { dir, socketPath };
 }
