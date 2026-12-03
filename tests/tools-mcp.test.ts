@@ -1,5 +1,10 @@
 import { readFileSync } from 'node:fs';
 import { Client, InMemoryTransport } from '@modelcontextprotocol/client';
+import type {
+  CallToolResult,
+  ElicitRequestFormParams,
+  ElicitResult,
+} from '@modelcontextprotocol/server';
 import { afterEach, describe, expect, it } from 'vitest';
 import { getHestiaExitCode } from '../src/catalog/exit-codes.js';
 import type { TargetConfig } from '../src/config/env.js';
@@ -22,6 +27,7 @@ function createApiTarget(overrides: Partial<TargetConfig> = {}): TargetConfig {
     allowWrite: false,
     allowDestructive: false,
     allowSystem: false,
+    allowNonInteractiveConfirm: false,
     allowUnverifiedVersion: false,
     allowInsecureHttp: false,
     timeoutMs: 30_000,
@@ -106,6 +112,7 @@ describe('HestiaCP MCP server and tools', () => {
     detectedVersion?: string | null;
     handler?: (req: ExecutionRequest) => Partial<ExecutionResult>;
     maxToolInputElements?: number;
+    elicitationHandler?: (params: ElicitRequestFormParams) => ElicitResult;
   } = {}) {
     const target = options.target === undefined ? createApiTarget() : options.target;
     const registry = new TargetRegistry(createApiTarget().policy, target ? [target] : []);
@@ -116,14 +123,30 @@ describe('HestiaCP MCP server and tools', () => {
     const server = createHestiaMcpServer({
       registry,
       transportFactory: mock.factory,
-      serverVersion: '0.1.0-test',
+      serverVersion: '0.2.0-test',
       maxToolInputElements: options.maxToolInputElements,
     });
 
-    const client = new Client({
-      name: 'hestiacp-mcp-test-client',
-      version: '0.1.0',
-    });
+    const client = new Client(
+      {
+        name: 'hestiacp-mcp-test-client',
+        version: '0.2.0',
+      },
+      options.elicitationHandler
+        ? {
+            capabilities: {
+              elicitation: { form: {} },
+            },
+          }
+        : undefined,
+    );
+
+    if (options.elicitationHandler) {
+      const elicitHandler = options.elicitationHandler;
+      client.setRequestHandler('elicitation/create', async (request) =>
+        elicitHandler(request.params as ElicitRequestFormParams),
+      );
+    }
 
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     await server.connect(serverTransport);
@@ -377,10 +400,10 @@ describe('HestiaCP MCP server and tools', () => {
       transportFactory: mock.factory,
     });
 
-    const writeDenied = await executor.execute({
+    const writeDenied = (await executor.execute({
       commandName: 'v-add-user',
       rawArgs: ['appuser', 'SecretPass123!', 'user@example.com'],
-    });
+    })) as CallToolResult;
     expect(writeDenied.isError).toBe(true);
     expect((writeDenied.structuredContent as { reasonCode: string }).reasonCode).toBe(
       'RISK_NOT_ALLOWED',
@@ -399,10 +422,10 @@ describe('HestiaCP MCP server and tools', () => {
       registry: optInRegistry,
       transportFactory: mock.factory,
     });
-    const driftDenied = await optInExecutor.execute({
+    const driftDenied = (await optInExecutor.execute({
       commandName: 'v-add-user',
       rawArgs: ['appuser', 'SecretPass123!', 'user@example.com'],
-    });
+    })) as CallToolResult;
     expect(driftDenied.isError).toBe(true);
     expect((driftDenied.structuredContent as { reasonCode: string }).reasonCode).toBe(
       'UNVERIFIED_VERSION',
@@ -411,5 +434,243 @@ describe('HestiaCP MCP server and tools', () => {
 
     await executor.close();
     await optInExecutor.close();
+  });
+
+  it('registers write tools when allowWrite=true, supports dryRun, redacts secrets, and blocks cross-risk calls', async () => {
+    const base = createApiTarget();
+    const target = createApiTarget({
+      policy: {
+        ...base.policy,
+        allowWrite: true,
+      },
+    });
+    const { client, mock } = await setupConnectedClient({ target });
+    const listed = await client.listTools();
+    const names = listed.tools.map((tool) => tool.name);
+
+    expect(names).toContain('hestia_run_write');
+    expect(names).toContain('hestia_add_web_domain');
+    expect(names).toContain('hestia_add_mail_account');
+    expect(names).not.toContain('hestia_run_destructive');
+    expect(names).not.toContain('hestia_delete_web_domain');
+    expect(names).not.toContain('hestia_run_system');
+    expect(listed.tools).toHaveLength(31);
+
+    const preview = await client.callTool({
+      name: 'hestia_add_mail_account',
+      arguments: {
+        user: 'opsuser',
+        domain: 'site.example.test',
+        account: 'info',
+        password: 'MailSecretPassword!99',
+        dryRun: true,
+      },
+    });
+    expect(preview.isError).not.toBe(true);
+    expect(JSON.stringify(preview)).not.toContain('MailSecretPassword!99');
+    expect((preview.structuredContent as { posixCommandPreview: string }).posixCommandPreview).toContain(
+      '[REDACTED]',
+    );
+    expect(mock.requests).toHaveLength(0);
+
+    const execRes = await client.callTool({
+      name: 'hestia_run_write',
+      arguments: {
+        command: 'v-add-web-domain',
+        args: ['opsuser', 'site.example.test'],
+      },
+    });
+    expect(execRes.isError).not.toBe(true);
+    expect(mock.requests).toHaveLength(1);
+    expect(mock.requests[0]?.command.name).toBe('v-add-web-domain');
+
+    const crossRisk = await client.callTool({
+      name: 'hestia_run_write',
+      arguments: {
+        command: 'v-delete-web-domain',
+        args: ['opsuser', 'site.example.test'],
+      },
+    });
+    expect(crossRisk.isError).toBe(true);
+    expect((crossRisk.structuredContent as { reasonCode: string }).reasonCode).toBe(
+      'RISK_NOT_ALLOWED',
+    );
+
+    const blocked = await client.callTool({
+      name: 'hestia_run_write',
+      arguments: {
+        command: 'v-run-cli-cmd',
+        args: ['id'],
+      },
+    });
+    expect(blocked.isError).toBe(true);
+    expect((blocked.structuredContent as { reasonCode: string }).reasonCode).toBe(
+      'BLOCKED_COMMAND',
+    );
+    expect(mock.requests).toHaveLength(1);
+  });
+
+  it('requires human elicitation approval for destructive/system tools when client supports elicitation', async () => {
+    const base = createApiTarget();
+    const target = createApiTarget({
+      policy: {
+        ...base.policy,
+        allowWrite: true,
+        allowDestructive: true,
+        allowSystem: true,
+      },
+    });
+
+    const prompts: string[] = [];
+    let nextDecision: ElicitResult = { action: 'accept', content: { confirm: true } };
+
+    const { client, mock } = await setupConnectedClient({
+      target,
+      elicitationHandler: (params) => {
+        prompts.push(params.message);
+        return nextDecision;
+      },
+    });
+
+    const listed = await client.listTools();
+    expect(listed.tools).toHaveLength(38);
+
+    const approvedDelete = await client.callTool({
+      name: 'hestia_delete_web_domain',
+      arguments: {
+        user: 'opsuser',
+        domain: 'site.example.test',
+      },
+    });
+    expect(approvedDelete.isError).not.toBe(true);
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]).toContain('DESTRUCTIVE');
+    expect(prompts[0]).toContain('v-delete-web-domain');
+    expect(mock.requests).toHaveLength(1);
+
+    nextDecision = { action: 'decline' };
+    const declinedService = await client.callTool({
+      name: 'hestia_restart_service',
+      arguments: {
+        service: 'nginx',
+      },
+    });
+    expect(declinedService.isError).toBe(true);
+    expect((declinedService.structuredContent as { reasonCode: string }).reasonCode).toBe(
+      'ELICITATION_DECLINED',
+    );
+    expect(mock.requests).toHaveLength(1);
+
+    nextDecision = { action: 'accept', content: { confirm: false } };
+    const rejectedConfirmFalse = await client.callTool({
+      name: 'hestia_run_system',
+      arguments: {
+        command: 'v-delete-firewall-ban',
+        args: ['192.0.2.10', 'SSH'],
+      },
+    });
+    expect(rejectedConfirmFalse.isError).toBe(true);
+    expect((rejectedConfirmFalse.structuredContent as { reasonCode: string }).reasonCode).toBe(
+      'ELICITATION_DECLINED',
+    );
+    expect(mock.requests).toHaveLength(1);
+  });
+
+  it('denies non-elicitation clients by default and enforces single-use HMAC tokens when opted in', async () => {
+    const base = createApiTarget();
+    const strictTarget = createApiTarget({
+      policy: {
+        ...base.policy,
+        allowDestructive: true,
+        allowNonInteractiveConfirm: false,
+      },
+    });
+    const strictSetup = await setupConnectedClient({ target: strictTarget });
+    const noElicit = await strictSetup.client.callTool({
+      name: 'hestia_delete_database',
+      arguments: {
+        user: 'opsuser',
+        database: 'opsuser_app',
+      },
+    });
+    expect(noElicit.isError).toBe(true);
+    expect((noElicit.structuredContent as { reasonCode: string }).reasonCode).toBe(
+      'ELICITATION_REQUIRED',
+    );
+    expect(strictSetup.mock.requests).toHaveLength(0);
+
+    const nonInteractiveTarget = createApiTarget({
+      policy: {
+        ...base.policy,
+        allowDestructive: true,
+        allowNonInteractiveConfirm: true,
+      },
+    });
+    const fallbackSetup = await setupConnectedClient({ target: nonInteractiveTarget });
+
+    const step1 = await fallbackSetup.client.callTool({
+      name: 'hestia_delete_dns_record',
+      arguments: {
+        user: 'opsuser',
+        domain: 'site.example.test',
+        id: '42',
+      },
+    });
+    expect(step1.isError).toBe(true);
+    const step1Data = step1.structuredContent as {
+      reasonCode: string;
+      confirmationToken: string;
+    };
+    expect(step1Data.reasonCode).toBe('CONFIRMATION_REQUIRED');
+    expect(step1Data.confirmationToken).toBeTruthy();
+    expect(fallbackSetup.mock.requests).toHaveLength(0);
+
+    // Tampered args with valid token must fail without consuming token or calling transport.
+    const tampered = await fallbackSetup.client.callTool({
+      name: 'hestia_delete_dns_record',
+      arguments: {
+        user: 'opsuser',
+        domain: 'site.example.test',
+        id: '99',
+        confirm: true,
+        confirmationToken: step1Data.confirmationToken,
+      },
+    });
+    expect(tampered.isError).toBe(true);
+    expect((tampered.structuredContent as { reasonCode: string }).reasonCode).toBe(
+      'INVALID_CONFIRMATION_TOKEN',
+    );
+    expect(fallbackSetup.mock.requests).toHaveLength(0);
+
+    // Matching args + token succeed once.
+    const step2 = await fallbackSetup.client.callTool({
+      name: 'hestia_delete_dns_record',
+      arguments: {
+        user: 'opsuser',
+        domain: 'site.example.test',
+        id: '42',
+        confirm: true,
+        confirmationToken: step1Data.confirmationToken,
+      },
+    });
+    expect(step2.isError).not.toBe(true);
+    expect(fallbackSetup.mock.requests).toHaveLength(1);
+
+    // Token replay must fail.
+    const replay = await fallbackSetup.client.callTool({
+      name: 'hestia_delete_dns_record',
+      arguments: {
+        user: 'opsuser',
+        domain: 'site.example.test',
+        id: '42',
+        confirm: true,
+        confirmationToken: step1Data.confirmationToken,
+      },
+    });
+    expect(replay.isError).toBe(true);
+    expect((replay.structuredContent as { reasonCode: string }).reasonCode).toBe(
+      'INVALID_CONFIRMATION_TOKEN',
+    );
+    expect(fallbackSetup.mock.requests).toHaveLength(1);
   });
 });

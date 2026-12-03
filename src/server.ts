@@ -1,6 +1,6 @@
 import { McpServer } from '@modelcontextprotocol/server';
 import type { TargetRegistry } from './config/target-registry.js';
-import { registerCuratedTools } from './tools/curated/index.js';
+import { registerCuratedMutationTools, registerCuratedTools } from './tools/curated/index.js';
 import { createHestiaExecutor, type TransportFactory } from './tools/executor.js';
 import { registerMetaTools } from './tools/meta-tools.js';
 
@@ -23,7 +23,7 @@ export function createHestiaMcpServer(options: CreateHestiaMcpServerOptions): Mc
   const server = new McpServer(
     {
       name: 'hestiacp-mcp',
-      version: options.serverVersion ?? '0.1.0',
+      version: options.serverVersion ?? '0.2.0',
     },
     {
       maxToolInputElements: options.maxToolInputElements ?? 256,
@@ -36,6 +36,7 @@ export function createHestiaMcpServer(options: CreateHestiaMcpServerOptions): Mc
   );
 
   registerCuratedTools(server, executor);
+  registerCuratedMutationTools(server, options.registry, executor);
   registerMetaTools(server, options.registry, executor);
 
   const previousOnClose = server.server.onclose;

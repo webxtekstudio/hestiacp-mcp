@@ -129,6 +129,15 @@ export function registerCuratedToolGroup(
   }
 }
 
+export {
+  countCuratedMutationTools,
+  DESTRUCTIVE_CURATED_TOOL_COUNT,
+  packPositionalArgs,
+  registerCuratedMutationTools,
+  SYSTEM_CURATED_TOOL_COUNT,
+  WRITE_CURATED_TOOL_COUNT,
+} from './mutations.js';
+
 export const CURATED_TOOL_COUNT = 17;
 
 /**

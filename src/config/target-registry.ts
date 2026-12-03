@@ -10,6 +10,13 @@ export interface RedactedTargetSummary {
   readonly policy: TargetPolicy;
 }
 
+export interface EffectiveSurfaceCapabilities {
+  readonly allowWrite: boolean;
+  readonly allowDestructive: boolean;
+  readonly allowSystem: boolean;
+  readonly allowNonInteractiveConfirm: boolean;
+}
+
 export class TargetRegistry {
   private readonly targets = new Map<string, TargetConfig>();
   private readonly defaultPolicy: TargetPolicy;
@@ -55,6 +62,16 @@ export class TargetRegistry {
 
   getDefaultPolicy(): TargetPolicy {
     return this.defaultPolicy;
+  }
+
+  getEffectiveSurfaceCapabilities(): EffectiveSurfaceCapabilities {
+    const policies = [this.defaultPolicy, ...[...this.targets.values()].map((t) => t.policy)];
+    return {
+      allowWrite: policies.some((policy) => policy.allowWrite),
+      allowDestructive: policies.some((policy) => policy.allowDestructive),
+      allowSystem: policies.some((policy) => policy.allowSystem),
+      allowNonInteractiveConfirm: policies.some((policy) => policy.allowNonInteractiveConfirm),
+    };
   }
 
   listRedactedSummaries(): RedactedTargetSummary[] {

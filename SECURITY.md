@@ -7,7 +7,8 @@
 ### 1. Fail-Closed Execution Policy
 
 - **Read-only by default:** All mutating risk classes (`write`, `destructive`, `system`) are denied unless explicitly enabled on the target policy (`HESTIACP_ALLOW_WRITE`, `HESTIACP_ALLOW_DESTRUCTIVE`, `HESTIACP_ALLOW_SYSTEM`).
-- **Curated + generic read surfaces only:** By default, the MCP surface registers read-only curated tools and catalog inspection plus `hestia_run_read`, which restricts execution to `risk === 'read'` commands.
+- **Risk-isolated surfaces:** Default registration exposes only the 17 curated read tools and 4 read/catalog meta-tools. Opt-in mutation tools (`hestia_run_write`, `hestia_run_destructive`, `hestia_run_system`, and 14 curated mutation tools) are registered only when their corresponding risk flag is enabled, and the executor re-checks `expectedRisk` on every call.
+- **Human-in-the-loop confirmation (`destructive` / `system`):** High-risk operations require MCP form elicitation approval with single-use HMAC-sealed `requestState` bound to the exact target, command, risk, and validated arguments. Clients without elicitation support are denied (`ELICITATION_REQUIRED`) unless `HESTIACP_ALLOW_NON_INTERACTIVE_CONFIRM=true`, which enforces a 2-step single-use HMAC `confirmationToken` (5-minute TTL, bounded pending capacity).
 - **Unconditional blocklist:** Commands that execute arbitrary binaries (`v-run-cli-cmd`), verify or probe credentials/hashes (`v-check-api-key`, `v-check-access-key`, `v-check-user-password`, `v-check-mail-account-hash`, `v-check-user-2fa`, `v-get-user-salt`, `v-check-user-hash`, `v-generate-password-hash`), manipulate internal temp files (`v-make-tmp-file`), or install unverified panel code (`v-update-sys-hestia-git`, `v-add-sys-dependencies`) are permanently blocked (`BLOCKED_COMMAND`).
 
 ### 2. Command & Argument Hardening

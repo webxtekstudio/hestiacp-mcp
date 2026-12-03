@@ -1,8 +1,19 @@
-import type { CallToolResult } from '@modelcontextprotocol/server';
+import {
+  acceptedContent,
+  inputRequired,
+  inputResponse,
+  type CallToolResult,
+  type InputRequiredResult,
+  type InputResponses,
+} from '@modelcontextprotocol/server';
+import { z } from 'zod';
 import { getCommand } from '../catalog/query.js';
+import type { RiskClass } from '../catalog/types.js';
 import type { TargetConfig } from '../config/env.js';
 import type { TargetRegistry } from '../config/target-registry.js';
+import { ConfirmationManager, type OperationBinding } from '../security/confirmation.js';
 import { evaluateAndValidateInvocation } from '../security/policy.js';
+import { buildDryRunPreview } from '../security/posix-quote.js';
 import { collectTargetSecrets, redactError, redactText } from '../security/redact.js';
 import { createTransport } from '../transport/factory.js';
 import type { ExecutionResult, HestiaTransport } from '../transport/types.js';
@@ -11,23 +22,40 @@ export const VERIFIED_CATALOG_VERSION = '1.10.10';
 
 const FORBIDDEN_JSON_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
+const ElicitationConfirmSchema = z.object({
+  confirm: z
+    .boolean()
+    .describe('Set to true to approve executing this high-risk HestiaCP command.'),
+});
+
 export type TransportFactory = (target: TargetConfig) => HestiaTransport;
+
+export interface ExecutorMcpContext {
+  readonly clientSupportsElicitation: boolean;
+  readonly inputResponses?: InputResponses | Record<string, unknown>;
+  readonly requestState?: string;
+}
 
 export interface ExecuteHestiaCommandInput {
   readonly targetId?: string;
   readonly commandName: string;
   readonly rawArgs?: readonly string[];
+  readonly expectedRisk?: Exclude<RiskClass, 'blocked'>;
   readonly dryRun?: boolean;
+  readonly confirm?: boolean;
+  readonly confirmationToken?: string;
   readonly autoJson?: boolean;
+  readonly mcpContext?: ExecutorMcpContext;
 }
 
 export interface CreateHestiaExecutorOptions {
   readonly registry: TargetRegistry;
   readonly transportFactory?: TransportFactory;
+  readonly confirmationManager?: ConfirmationManager;
 }
 
 export interface HestiaExecutor {
-  execute(input: ExecuteHestiaCommandInput): Promise<CallToolResult>;
+  execute(input: ExecuteHestiaCommandInput): Promise<CallToolResult | InputRequiredResult>;
   close(): Promise<void>;
 }
 
@@ -189,7 +217,11 @@ function formatExecutionResult(
  * transport execution, output parsing, version drift warnings, and secret redaction.
  */
 export function createHestiaExecutor(options: CreateHestiaExecutorOptions): HestiaExecutor {
-  const { registry, transportFactory = createTransport } = options;
+  const {
+    registry,
+    transportFactory = createTransport,
+    confirmationManager = new ConfirmationManager(),
+  } = options;
   const transports = new Map<string, HestiaTransport>();
   const detectedVersions = new Map<string, Promise<string | null>>();
 
@@ -231,7 +263,9 @@ export function createHestiaExecutor(options: CreateHestiaExecutorOptions): Hest
   }
 
   return {
-    async execute(input: ExecuteHestiaCommandInput): Promise<CallToolResult> {
+    async execute(
+      input: ExecuteHestiaCommandInput,
+    ): Promise<CallToolResult | InputRequiredResult> {
       const targetId = input.targetId?.trim() || 'default';
       const target = registry.find(targetId);
 
@@ -294,37 +328,219 @@ export function createHestiaExecutor(options: CreateHestiaExecutorOptions): Hest
       }
 
       const invocation = evaluation.invocation;
+      if (input.expectedRisk && invocation.command.risk !== input.expectedRisk) {
+        const reason = `Command "${invocation.command.name}" has risk "${invocation.command.risk}", which is not permitted through a "${input.expectedRisk}" surface.`;
+        const textLines = [
+          ...(versionDriftWarning ? [`[VERSION DRIFT WARNING] ${versionDriftWarning}`] : []),
+          reason,
+        ];
+        return {
+          content: [{ type: 'text', text: textLines.join('\n\n') }],
+          structuredContent: {
+            ok: false,
+            targetId: target.id,
+            command: invocation.command.name,
+            reasonCode: 'RISK_NOT_ALLOWED',
+            reason,
+            detectedVersion,
+            ...(versionDriftWarning ? { versionDriftWarning } : {}),
+          },
+          isError: true,
+        };
+      }
+
       const argSecrets = invocation.validatedArgs
         .filter((arg) => arg.isSecret)
         .map((arg) => arg.rawValue);
       const allSecrets = [...targetSecrets, ...argSecrets];
 
-      if (evaluation.dryRunPreview) {
-        const redactedPreview = redactText(
-          evaluation.dryRunPreview.posixCommandPreview,
-          allSecrets,
+      const rawPreview =
+        evaluation.dryRunPreview ??
+        buildDryRunPreview(
+          invocation,
+          target.transport === 'ssh'
+            ? {
+                binDir: target.binDir,
+                execMode: target.sshExecMode,
+              }
+            : {},
         );
+      const redactedPreview = redactText(rawPreview.posixCommandPreview, allSecrets);
+      const isHighRisk =
+        invocation.command.risk === 'destructive' || invocation.command.risk === 'system';
+      const clientSupportsElicitation = input.mcpContext?.clientSupportsElicitation === true;
+
+      const highRiskBinding: OperationBinding | undefined = isHighRisk
+        ? {
+            targetId: target.id,
+            commandName: invocation.command.name,
+            risk: invocation.command.risk as 'destructive' | 'system',
+            args: invocation.args,
+          }
+        : undefined;
+
+      if (input.dryRun) {
+        const issued =
+          highRiskBinding &&
+          !clientSupportsElicitation &&
+          target.policy.allowNonInteractiveConfirm
+            ? confirmationManager.issueToken(highRiskBinding)
+            : undefined;
+
         const payload: Record<string, unknown> = {
           ok: true,
           dryRun: true,
-          targetId: evaluation.dryRunPreview.targetId,
-          command: evaluation.dryRunPreview.command,
-          risk: evaluation.dryRunPreview.risk,
-          domain: evaluation.dryRunPreview.domain,
-          redactedArgs: evaluation.dryRunPreview.redactedArgs,
+          targetId: rawPreview.targetId,
+          command: rawPreview.command,
+          risk: rawPreview.risk,
+          domain: rawPreview.domain,
+          redactedArgs: rawPreview.redactedArgs,
           posixCommandPreview: redactedPreview,
-          timeoutMs: evaluation.dryRunPreview.timeoutMs,
+          timeoutMs: rawPreview.timeoutMs,
           detectedVersion,
           ...(versionDriftWarning ? { versionDriftWarning } : {}),
+          ...(issued
+            ? {
+                confirmationToken: issued.token,
+                confirmationExpiresAt: issued.expiresAt,
+              }
+            : {}),
         };
         const textLines = [
           ...(versionDriftWarning ? [`[VERSION DRIFT WARNING] ${versionDriftWarning}`] : []),
           `Dry-run preview: ${redactedPreview}`,
+          ...(issued ? [`Confirmation token issued (single-use, expires ${new Date(issued.expiresAt).toISOString()}).`] : []),
         ];
         return {
           content: [{ type: 'text', text: textLines.join('\n\n') }],
           structuredContent: payload,
         };
+      }
+
+      if (highRiskBinding) {
+        if (clientSupportsElicitation) {
+          const respView = inputResponse(input.mcpContext?.inputResponses, 'confirm');
+          if (respView.kind === 'missing') {
+            const requestState = confirmationManager.sealElicitationState(highRiskBinding);
+            return inputRequired({
+              inputRequests: {
+                confirm: inputRequired.elicit({
+                  message: `Approve HestiaCP ${highRiskBinding.risk.toUpperCase()} command on target "${target.id}"?\nCommand: ${redactedPreview}`,
+                  requestedSchema: ElicitationConfirmSchema,
+                }),
+              },
+              requestState,
+            });
+          }
+
+          const stateCheck = confirmationManager.verifyAndConsumeElicitationState(
+            input.mcpContext?.requestState,
+            highRiskBinding,
+          );
+          if (!stateCheck.ok) {
+            return {
+              content: [{ type: 'text', text: stateCheck.reason }],
+              structuredContent: {
+                ok: false,
+                targetId: target.id,
+                command: invocation.command.name,
+                reasonCode: 'INVALID_CONFIRMATION_TOKEN',
+                reason: stateCheck.reason,
+                detectedVersion,
+                ...(versionDriftWarning ? { versionDriftWarning } : {}),
+              },
+              isError: true,
+            };
+          }
+
+          const parsedConfirm = acceptedContent(
+            input.mcpContext?.inputResponses,
+            'confirm',
+            ElicitationConfirmSchema,
+          );
+          if (respView.kind !== 'elicit' || respView.action !== 'accept' || parsedConfirm?.confirm !== true) {
+            const reason = `Execution of "${invocation.command.name}" was declined during human confirmation.`;
+            return {
+              content: [{ type: 'text', text: reason }],
+              structuredContent: {
+                ok: false,
+                targetId: target.id,
+                command: invocation.command.name,
+                reasonCode: 'ELICITATION_DECLINED',
+                reason,
+                detectedVersion,
+                ...(versionDriftWarning ? { versionDriftWarning } : {}),
+              },
+              isError: true,
+            };
+          }
+        } else if (!target.policy.allowNonInteractiveConfirm) {
+          const reason = `Command "${invocation.command.name}" (${invocation.command.risk}) requires an MCP client supporting human-in-the-loop elicitation. Set HESTIACP_ALLOW_NON_INTERACTIVE_CONFIRM=true only for explicitly supervised automation.`;
+          return {
+            content: [{ type: 'text', text: reason }],
+            structuredContent: {
+              ok: false,
+              targetId: target.id,
+              command: invocation.command.name,
+              reasonCode: 'ELICITATION_REQUIRED',
+              reason,
+              detectedVersion,
+              ...(versionDriftWarning ? { versionDriftWarning } : {}),
+            },
+            isError: true,
+          };
+        } else {
+          const tokenProvided =
+            typeof input.confirmationToken === 'string' &&
+            input.confirmationToken.trim().length > 0;
+          if (input.confirm !== true || !tokenProvided) {
+            const issued = confirmationManager.issueToken(highRiskBinding);
+            const reason = `Confirmation required before executing ${invocation.command.risk} command "${invocation.command.name}". Re-submit with confirm=true and the issued single-use confirmationToken.`;
+            return {
+              content: [
+                {
+                  type: 'text',
+                  text: `${reason}\n\nPreview: ${redactedPreview}\nconfirmationToken: ${issued.token}`,
+                },
+              ],
+              structuredContent: {
+                ok: false,
+                targetId: target.id,
+                command: invocation.command.name,
+                risk: invocation.command.risk,
+                reasonCode: 'CONFIRMATION_REQUIRED',
+                reason,
+                preview: redactedPreview,
+                redactedArgs: rawPreview.redactedArgs,
+                confirmationToken: issued.token,
+                expiresAt: issued.expiresAt,
+                detectedVersion,
+                ...(versionDriftWarning ? { versionDriftWarning } : {}),
+              },
+              isError: true,
+            };
+          }
+
+          const tokenCheck = confirmationManager.consumeToken(
+            input.confirmationToken as string,
+            highRiskBinding,
+          );
+          if (!tokenCheck.ok) {
+            return {
+              content: [{ type: 'text', text: tokenCheck.reason }],
+              structuredContent: {
+                ok: false,
+                targetId: target.id,
+                command: invocation.command.name,
+                reasonCode: 'INVALID_CONFIRMATION_TOKEN',
+                reason: tokenCheck.reason,
+                detectedVersion,
+                ...(versionDriftWarning ? { versionDriftWarning } : {}),
+              },
+              isError: true,
+            };
+          }
+        }
       }
 
       try {

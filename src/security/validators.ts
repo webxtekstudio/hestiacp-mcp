@@ -270,6 +270,19 @@ export function validateCommandArgs(
       continue;
     }
 
+    // HestiaCP CLI scripts use empty string '' as an explicit placeholder for omitted optional positional arguments.
+    if (rawValue === '' && !positionalSpec.required) {
+      args.push('');
+      redactedArgs.push('');
+      validatedArgs.push({
+        spec: positionalSpec,
+        rawValue: '',
+        redactedValue: '',
+        isSecret: false,
+      });
+      continue;
+    }
+
     const result = validateArgValue(positionalSpec.type, rawValue);
     if (!result.ok) {
       errors.push(

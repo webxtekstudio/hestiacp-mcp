@@ -6,16 +6,20 @@ Built for HestiaCP `1.10.10` with a fail-closed, read-only security posture by d
 
 ## Architecture: 2-Layer 526-Command Design
 
-1. **Layer 1 - Curated Read-Only Tools (17 tools):** Ergonomic, strongly typed MCP tools for everyday inspection across system health, services, firewall, users, web domains, DNS, mail, databases, cron jobs, and backups. All curated tools automatically request JSON output (`json`) when supported and return structured JSON alongside readable summaries.
-2. **Layer 2 - Catalog & Generic Read Runner (4 meta-tools):** Full visibility into all **526** HestiaCP `1.10.10` CLI commands across **13** domains and **5** risk classes (`read`, `write`, `destructive`, `system`, `blocked`):
+1. **Layer 1 - Curated Tools (17 read-only by default, up to 31 when mutations enabled):** Ergonomic, strongly typed MCP tools for everyday operations across system health, services, firewall, users, web domains, DNS, mail, databases, cron jobs, and backups. Read tools automatically request JSON output (`json`) when supported and return structured JSON alongside readable summaries.
+2. **Layer 2 - Catalog & Risk-Tiered Runners (4 read meta-tools by default, up to 7 when mutations enabled):** Full visibility into all **526** HestiaCP `1.10.10` CLI commands across **13** domains and **5** risk classes (`read`, `write`, `destructive`, `system`, `blocked`):
    - `hestia_search_commands`: Filter commands by keyword, domain, risk class, or blocked status.
    - `hestia_describe_command`: Inspect exact positional arguments, types, JSON support, long-running flag, risk class, and policy executability.
    - `hestia_run_read`: Execute any `read`-classified HestiaCP command with strict per-argument validation and policy enforcement.
-   - `hestia_get_capabilities`: Inspect configured targets, active policy flags, catalog metadata, and transport mode (with all secrets redacted).
+   - `hestia_get_capabilities`: Inspect configured targets, active policy flags, catalog metadata, client elicitation support, and transport mode (with all secrets redacted).
+   - `hestia_run_write` (when `HESTIACP_ALLOW_WRITE=true`): Execute `write`-classified commands with optional `dryRun` preview.
+   - `hestia_run_destructive` (when `HESTIACP_ALLOW_DESTRUCTIVE=true`): Execute `destructive`-classified commands behind mandatory human elicitation (or gated 2-step HMAC confirmation).
+   - `hestia_run_system` (when `HESTIACP_ALLOW_SYSTEM=true`): Execute `system`-classified commands behind mandatory human elicitation (or gated 2-step HMAC confirmation).
 
 ## Security Posture (Fail-Closed by Default)
 
-- **Read-only out of the box:** `HESTIACP_ALLOW_WRITE`, `HESTIACP_ALLOW_DESTRUCTIVE`, and `HESTIACP_ALLOW_SYSTEM` all default to `false`.
+- **Read-only out of the box:** `HESTIACP_ALLOW_WRITE`, `HESTIACP_ALLOW_DESTRUCTIVE`, `HESTIACP_ALLOW_SYSTEM`, and `HESTIACP_ALLOW_NON_INTERACTIVE_CONFIRM` all default to `false`.
+- **Human-in-the-loop confirmation for high risk:** `destructive` and `system` tools require MCP form elicitation approval by default (`inputRequired` / `elicitation/create`) with HMAC-sealed single-use `requestState`. Non-elicitation clients are denied (`ELICITATION_REQUIRED`) unless `HESTIACP_ALLOW_NON_INTERACTIVE_CONFIRM=true`, which enforces a 2-step single-use HMAC `confirmationToken` bound to the exact target, command, and arguments (5-minute TTL).
 - **Blocked internal helpers:** 12 internal/auth/arbitrary-execution commands (such as `v-run-cli-cmd`, `v-check-api-key`, `v-check-user-password`, `v-make-tmp-file`) are unconditionally blocked and cannot be enabled via policy flags.
 - **Strict argument validation:** Every command argument is validated against its catalog type (`user`, `domain`, `ip`, `email`, `dbName`, `path`, `format`, `yesno`, `port`, `protocol`, `snapshotId`, `identifier`, `secret`, `textSafe`), rejecting control characters, newlines, path traversal (`..`), non-canonical IPv4 literals, and flag injection.
 - **Version drift detection:** Compares detected server version against `HESTIACP_EXPECTED_VERSION` (default `1.10.10`), surfacing a clear drift warning on read operations and blocking non-read operations unless `HESTIACP_ALLOW_UNVERIFIED_VERSION=true`.
@@ -104,6 +108,7 @@ Validate with `visudo -cf /etc/sudoers.d/hestiacp-mcp` and set permissions to `0
 | `HESTIACP_ALLOW_WRITE` | `false` | Policy opt-in for `write` risk commands |
 | `HESTIACP_ALLOW_DESTRUCTIVE` | `false` | Policy opt-in for `destructive` risk commands |
 | `HESTIACP_ALLOW_SYSTEM` | `false` | Policy opt-in for `system` risk commands |
+| `HESTIACP_ALLOW_NON_INTERACTIVE_CONFIRM` | `false` | Allow 2-step HMAC token confirmation when client lacks elicitation |
 | `HESTIACP_ALLOW_UNVERIFIED_VERSION` | `false` | Allow non-read commands if version drifts |
 | `HESTIACP_ALLOW_INSECURE_HTTP` | `false` | Allow `http://` only for loopback hosts |
 | `HESTIACP_TIMEOUT_MS` | `30000` | Standard command timeout in milliseconds |
@@ -116,6 +121,8 @@ Validate with `visudo -cf /etc/sudoers.d/hestiacp-mcp` and set permissions to `0
 
 ## Curated Tools
 
+### Read-Only (Always Registered, 17 tools)
+
 - System & Network: `hestia_get_system_overview`, `hestia_list_services`, `hestia_get_sys_config`, `hestia_list_sys_ips`
 - Firewall: `hestia_list_firewall_rules`, `hestia_list_firewall_bans`
 - Users: `hestia_list_users`, `hestia_get_user`
@@ -123,6 +130,12 @@ Validate with `visudo -cf /etc/sudoers.d/hestiacp-mcp` and set permissions to `0
 - DNS: `hestia_list_dns_domains`, `hestia_list_dns_records`
 - Mail: `hestia_list_mail_domains`, `hestia_list_mail_accounts`
 - Databases, Cron & Backups: `hestia_list_databases`, `hestia_list_cron_jobs`, `hestia_list_backups`
+
+### Controlled Mutations (Opt-In Only, 14 tools)
+
+- Write (`HESTIACP_ALLOW_WRITE=true`): `hestia_add_web_domain`, `hestia_add_letsencrypt_domain`, `hestia_rebuild_web_domain`, `hestia_suspend_web_domain`, `hestia_unsuspend_web_domain`, `hestia_add_dns_record`, `hestia_add_mail_account`, `hestia_add_database`, `hestia_backup_user`
+- Destructive (`HESTIACP_ALLOW_DESTRUCTIVE=true` + human confirmation): `hestia_delete_web_domain`, `hestia_delete_dns_record`, `hestia_delete_database`
+- System (`HESTIACP_ALLOW_SYSTEM=true` + human confirmation): `hestia_restart_service`, `hestia_delete_firewall_ban`
 
 ## Recommended Companion Repository
 

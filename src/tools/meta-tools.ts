@@ -7,15 +7,31 @@ import {
   getCommand,
   searchCommands,
 } from '../catalog/query.js';
+import type { RiskClass } from '../catalog/types.js';
 import { COMMAND_DOMAINS, RISK_CLASSES } from '../catalog/types.js';
 import type { TargetRegistry } from '../config/target-registry.js';
-import { CURATED_TOOL_COUNT } from './curated/index.js';
+import { countCuratedMutationTools, CURATED_TOOL_COUNT } from './curated/index.js';
 import type { HestiaExecutor } from './executor.js';
+import { buildExecutorMcpContext, clientSupportsFormElicitation } from './mcp-context.js';
 
 const META_READ_ANNOTATIONS: ToolAnnotations = {
   readOnlyHint: true,
   destructiveHint: false,
   idempotentHint: true,
+  openWorldHint: false,
+};
+
+const META_WRITE_ANNOTATIONS: ToolAnnotations = {
+  readOnlyHint: false,
+  destructiveHint: false,
+  idempotentHint: false,
+  openWorldHint: false,
+};
+
+const META_HIGH_RISK_ANNOTATIONS: ToolAnnotations = {
+  readOnlyHint: false,
+  destructiveHint: true,
+  idempotentHint: false,
   openWorldHint: false,
 };
 
@@ -38,7 +54,83 @@ const RunReadInputSchema = z.object({
   autoJson: z.boolean().optional().describe('Automatically append "json" format argument when supported and omitted (default true).'),
 });
 
+const RunWriteInputSchema = z.object({
+  command: z.string().min(1).max(100).describe('Exact HestiaCP write-classified CLI command name.'),
+  args: z.array(z.string().max(4096)).max(32).optional().describe('Positional CLI arguments in catalog order.'),
+  targetId: z.string().min(1).max(64).optional().describe('Configured target identifier (defaults to "default").'),
+  dryRun: z.boolean().optional().describe('Validate and return a redacted command preview without executing.'),
+});
+
+const RunHighRiskInputSchema = z.object({
+  command: z.string().min(1).max(100).describe('Exact HestiaCP CLI command name matching this risk tier.'),
+  args: z.array(z.string().max(4096)).max(32).optional().describe('Positional CLI arguments in catalog order.'),
+  targetId: z.string().min(1).max(64).optional().describe('Configured target identifier (defaults to "default").'),
+  dryRun: z.boolean().optional().describe('Validate and return a redacted command preview without executing.'),
+  confirm: z.boolean().optional().describe('Explicit confirmation flag for non-interactive 2-step approval when elicitation is unavailable.'),
+  confirmationToken: z.string().min(1).max(256).optional().describe('Single-use HMAC confirmation token issued by the preview/confirmation step.'),
+});
+
 const GetCapabilitiesInputSchema = z.object({});
+
+function precheckCatalogRisk(
+  commandName: string,
+  expectedRisk: Exclude<RiskClass, 'blocked'>,
+) {
+  const spec = getCommand(commandName);
+  if (!spec) {
+    const payload = {
+      ok: false,
+      reasonCode: 'UNKNOWN_COMMAND',
+      reason: `Unknown HestiaCP command "${commandName.trim()}".`,
+    };
+    return {
+      ok: false as const,
+      result: {
+        content: [{ type: 'text' as const, text: payload.reason }],
+        structuredContent: payload,
+        isError: true,
+      },
+    };
+  }
+
+  if (spec.risk === 'blocked') {
+    const payload = {
+      ok: false,
+      reasonCode: 'BLOCKED_COMMAND',
+      command: spec.name,
+      risk: spec.risk,
+      reason: spec.blockedReason ?? `Command "${spec.name}" is unconditionally blocked.`,
+    };
+    return {
+      ok: false as const,
+      result: {
+        content: [{ type: 'text' as const, text: payload.reason }],
+        structuredContent: payload,
+        isError: true,
+      },
+    };
+  }
+
+  if (spec.risk !== expectedRisk) {
+    const payload = {
+      ok: false,
+      reasonCode: 'RISK_NOT_ALLOWED',
+      command: spec.name,
+      risk: spec.risk,
+      reason: `Tool only permits "${expectedRisk}" commands; "${spec.name}" is classified as "${spec.risk}" and is denied.`,
+    };
+    return {
+      ok: false as const,
+      result: {
+        content: [{ type: 'text' as const, text: payload.reason }],
+        structuredContent: payload,
+        isError: true,
+      },
+    };
+  }
+
+  return { ok: true as const, spec };
+}
 
 /**
  * Registers Layer 2 catalog inspection, policy capability, and generic read-only execution tools.
@@ -153,58 +245,112 @@ export function registerMetaTools(
       annotations: META_READ_ANNOTATIONS,
     },
     async ({ command, args, targetId, autoJson }) => {
-      const spec = getCommand(command);
-      if (!spec) {
-        const payload = {
-          ok: false,
-          reasonCode: 'UNKNOWN_COMMAND',
-          reason: `Unknown HestiaCP command "${command.trim()}".`,
-        };
-        return {
-          content: [{ type: 'text', text: payload.reason }],
-          structuredContent: payload,
-          isError: true,
-        };
-      }
-
-      if (spec.risk === 'blocked') {
-        const payload = {
-          ok: false,
-          reasonCode: 'BLOCKED_COMMAND',
-          command: spec.name,
-          risk: spec.risk,
-          reason: spec.blockedReason ?? `Command "${spec.name}" is unconditionally blocked.`,
-        };
-        return {
-          content: [{ type: 'text', text: payload.reason }],
-          structuredContent: payload,
-          isError: true,
-        };
-      }
-
-      if (spec.risk !== 'read') {
-        const payload = {
-          ok: false,
-          reasonCode: 'RISK_NOT_ALLOWED',
-          command: spec.name,
-          risk: spec.risk,
-          reason: `hestia_run_read only permits "read" commands; "${spec.name}" is classified as "${spec.risk}" and is denied.`,
-        };
-        return {
-          content: [{ type: 'text', text: payload.reason }],
-          structuredContent: payload,
-          isError: true,
-        };
+      const check = precheckCatalogRisk(command, 'read');
+      if (!check.ok) {
+        return check.result;
       }
 
       return executor.execute({
         targetId,
-        commandName: spec.name,
+        commandName: check.spec.name,
         rawArgs: args ?? [],
+        expectedRisk: 'read',
         autoJson: autoJson ?? true,
       });
     },
   );
+
+  const surfaceCaps = registry.getEffectiveSurfaceCapabilities();
+
+  if (surfaceCaps.allowWrite) {
+    server.registerTool(
+      'hestia_run_write',
+      {
+        title: 'Run Write HestiaCP Command',
+        description:
+          'Execute a write-classified HestiaCP command with strict argument validation, version-drift guard, and optional dryRun preview. Requires HESTIACP_ALLOW_WRITE=true.',
+        inputSchema: RunWriteInputSchema,
+        annotations: META_WRITE_ANNOTATIONS,
+      },
+      async ({ command, args, targetId, dryRun }) => {
+        const check = precheckCatalogRisk(command, 'write');
+        if (!check.ok) {
+          return check.result;
+        }
+
+        return executor.execute({
+          targetId,
+          commandName: check.spec.name,
+          rawArgs: args ?? [],
+          expectedRisk: 'write',
+          dryRun,
+          autoJson: false,
+        });
+      },
+    );
+  }
+
+  if (surfaceCaps.allowDestructive) {
+    server.registerTool(
+      'hestia_run_destructive',
+      {
+        title: 'Run Destructive HestiaCP Command',
+        description:
+          'Execute a destructive-classified HestiaCP command with strict argument validation and mandatory human elicitation (or gated 2-step HMAC confirmation). Requires HESTIACP_ALLOW_DESTRUCTIVE=true.',
+        inputSchema: RunHighRiskInputSchema,
+        annotations: META_HIGH_RISK_ANNOTATIONS,
+      },
+      async ({ command, args, targetId, dryRun, confirm, confirmationToken }, ctx) => {
+        const check = precheckCatalogRisk(command, 'destructive');
+        if (!check.ok) {
+          return check.result;
+        }
+
+        return executor.execute({
+          targetId,
+          commandName: check.spec.name,
+          rawArgs: args ?? [],
+          expectedRisk: 'destructive',
+          dryRun,
+          confirm,
+          confirmationToken,
+          autoJson: false,
+          mcpContext: buildExecutorMcpContext(server, ctx),
+        });
+      },
+    );
+  }
+
+  if (surfaceCaps.allowSystem) {
+    server.registerTool(
+      'hestia_run_system',
+      {
+        title: 'Run System HestiaCP Command',
+        description:
+          'Execute a system-level HestiaCP command with strict argument validation and mandatory human elicitation (or gated 2-step HMAC confirmation). Requires HESTIACP_ALLOW_SYSTEM=true.',
+        inputSchema: RunHighRiskInputSchema,
+        annotations: META_HIGH_RISK_ANNOTATIONS,
+      },
+      async ({ command, args, targetId, dryRun, confirm, confirmationToken }, ctx) => {
+        const check = precheckCatalogRisk(command, 'system');
+        if (!check.ok) {
+          return check.result;
+        }
+
+        return executor.execute({
+          targetId,
+          commandName: check.spec.name,
+          rawArgs: args ?? [],
+          expectedRisk: 'system',
+          dryRun,
+          confirm,
+          confirmationToken,
+          autoJson: false,
+          mcpContext: buildExecutorMcpContext(server, ctx),
+        });
+      },
+    );
+  }
 
   server.registerTool(
     'hestia_get_capabilities',
@@ -215,10 +361,22 @@ export function registerMetaTools(
       inputSchema: GetCapabilitiesInputSchema,
       annotations: META_READ_ANNOTATIONS,
     },
-    async () => {
+    async (_args, ctx) => {
       const catalog = getCatalogStats();
       const defaultPolicy = registry.getDefaultPolicy();
       const targets = registry.listRedactedSummaries();
+      const effectiveCaps = registry.getEffectiveSurfaceCapabilities();
+      const curatedMutationTools = countCuratedMutationTools(effectiveCaps);
+      const metaTools =
+        4 +
+        (effectiveCaps.allowWrite ? 1 : 0) +
+        (effectiveCaps.allowDestructive ? 1 : 0) +
+        (effectiveCaps.allowSystem ? 1 : 0);
+      const readOnlySurfaceOnly =
+        !effectiveCaps.allowWrite &&
+        !effectiveCaps.allowDestructive &&
+        !effectiveCaps.allowSystem;
+      const elicitationSupportedByClient = clientSupportsFormElicitation(server, ctx);
 
       const payload = {
         ok: true,
@@ -226,10 +384,13 @@ export function registerMetaTools(
         defaultPolicy,
         targets,
         surface: {
-          curatedTools: CURATED_TOOL_COUNT,
-          metaTools: 4,
-          totalTools: CURATED_TOOL_COUNT + 4,
-          readOnlySurfaceOnly: true,
+          curatedTools: CURATED_TOOL_COUNT + curatedMutationTools,
+          curatedReadTools: CURATED_TOOL_COUNT,
+          curatedMutationTools,
+          metaTools,
+          totalTools: CURATED_TOOL_COUNT + curatedMutationTools + metaTools,
+          readOnlySurfaceOnly,
+          elicitationSupportedByClient,
         },
       };
 
@@ -242,8 +403,9 @@ export function registerMetaTools(
 
       const text = [
         `HestiaCP Catalog: ${catalog.total} commands (verified ${catalog.verifiedHestiaVersion})`,
-        `Surface: ${CURATED_TOOL_COUNT} curated read tools + 4 meta-tools`,
-        `Default Policy: write=${defaultPolicy.allowWrite}, destructive=${defaultPolicy.allowDestructive}, system=${defaultPolicy.allowSystem}, unverifiedVersion=${defaultPolicy.allowUnverifiedVersion}`,
+        `Surface: ${CURATED_TOOL_COUNT} curated read + ${curatedMutationTools} curated mutation + ${metaTools} meta-tools (${CURATED_TOOL_COUNT + curatedMutationTools + metaTools} total)`,
+        `Default Policy: write=${defaultPolicy.allowWrite}, destructive=${defaultPolicy.allowDestructive}, system=${defaultPolicy.allowSystem}, nonInteractiveConfirm=${defaultPolicy.allowNonInteractiveConfirm}, unverifiedVersion=${defaultPolicy.allowUnverifiedVersion}`,
+        `Client Elicitation: ${elicitationSupportedByClient}`,
         `Targets: ${targetSummary}`,
       ].join('\n');
 

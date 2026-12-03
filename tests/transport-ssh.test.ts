@@ -15,6 +15,7 @@ function makePolicy(overrides: Partial<TargetPolicy> = {}): TargetPolicy {
     allowWrite: false,
     allowDestructive: false,
     allowSystem: false,
+    allowNonInteractiveConfirm: false,
     allowUnverifiedVersion: false,
     allowInsecureHttp: false,
     timeoutMs: 15_000,

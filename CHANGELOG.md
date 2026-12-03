@@ -2,6 +2,15 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.2.0] - 2026-12-03
+
+### Added
+
+- Risk-tiered mutation execution (`hestia_run_write`, `hestia_run_destructive`, `hestia_run_system`) and 14 curated mutation tools (`9` write, `3` destructive, `2` system) registered conditionally only when `HESTIACP_ALLOW_WRITE`, `HESTIACP_ALLOW_DESTRUCTIVE`, or `HESTIACP_ALLOW_SYSTEM` is enabled.
+- Dual-era MCP human-in-the-loop elicitation (`inputRequired.elicit` + HMAC-sealed single-use `requestState`) for `destructive` and `system` commands, failing closed (`ELICITATION_REQUIRED`) on non-elicitation clients unless `HESTIACP_ALLOW_NON_INTERACTIVE_CONFIRM=true` enables the 2-step HMAC `confirmationToken` fallback.
+- Cryptographic `ConfirmationManager` (`SHA-256` canonical operation binding, `timingSafeEqual` HMAC verification, 5-minute TTL, bounded pending map) and optional empty-string (`""`) CLI placeholder support in `validateCommandArgs`.
+- Comprehensive confirmation unit tests and end-to-end MCP elicitation / 2-step confirmation protocol tests.
+
 ## [0.1.0] - 2026-12-03
 
 ### Added

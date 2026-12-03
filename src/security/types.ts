@@ -17,6 +17,7 @@ export interface TargetPolicy {
   readonly allowWrite: boolean;
   readonly allowDestructive: boolean;
   readonly allowSystem: boolean;
+  readonly allowNonInteractiveConfirm: boolean;
   readonly allowUnverifiedVersion: boolean;
   readonly allowInsecureHttp: boolean;
   readonly timeoutMs: number;
@@ -30,7 +31,11 @@ export type PolicyDenialReason =
   | 'RISK_NOT_ALLOWED'
   | 'UNVERIFIED_VERSION'
   | 'INVALID_ARGUMENTS'
-  | 'TARGET_NOT_CONFIGURED';
+  | 'TARGET_NOT_CONFIGURED'
+  | 'ELICITATION_REQUIRED'
+  | 'ELICITATION_DECLINED'
+  | 'CONFIRMATION_REQUIRED'
+  | 'INVALID_CONFIRMATION_TOKEN';
 
 export type PolicyDecision =
   | {

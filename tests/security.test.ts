@@ -28,6 +28,7 @@ function makePolicy(overrides: Partial<TargetPolicy> = {}): TargetPolicy {
     allowWrite: false,
     allowDestructive: false,
     allowSystem: false,
+    allowNonInteractiveConfirm: false,
     allowUnverifiedVersion: false,
     allowInsecureHttp: false,
     timeoutMs: 30_000,
@@ -430,9 +431,37 @@ describe('security/policy', () => {
       HESTIACP_SSH_USER: 'hestia-mcp',
       HESTIACP_SSH_EXEC_MODE: 'sudo',
       HESTIACP_ALLOW_WRITE: 'true',
+      HESTIACP_ALLOW_NON_INTERACTIVE_CONFIRM: 'true',
     });
+    expect(empty.defaultPolicy.allowNonInteractiveConfirm).toBe(false);
     expect(sshLoaded.defaultTarget?.transport).toBe('ssh');
     expect(sshLoaded.defaultTarget?.policy.allowWrite).toBe(true);
     expect(sshLoaded.defaultTarget?.policy.allowDestructive).toBe(false);
+    expect(sshLoaded.defaultTarget?.policy.allowNonInteractiveConfirm).toBe(true);
+  });
+
+  it('allows empty-string placeholders only for optional positional arguments', () => {
+    const leCmd = getCommand('v-add-letsencrypt-domain');
+    expect(leCmd).toBeDefined();
+    if (!leCmd) return;
+
+    const validOptionalPlaceholder = validateCommandArgs(leCmd, [
+      'opsuser',
+      'mail.example.test',
+      '',
+      'yes',
+    ]);
+    expect(validOptionalPlaceholder.ok).toBe(true);
+    if (validOptionalPlaceholder.ok) {
+      expect(validOptionalPlaceholder.args).toEqual([
+        'opsuser',
+        'mail.example.test',
+        '',
+        'yes',
+      ]);
+    }
+
+    const emptyRequired = validateCommandArgs(leCmd, ['', 'mail.example.test']);
+    expect(emptyRequired.ok).toBe(false);
   });
 });
