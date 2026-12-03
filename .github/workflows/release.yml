@@ -37,7 +37,6 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          registry-url: https://registry.npmjs.org
 
       - run: npm ci
       - run: npm run build
@@ -71,29 +70,26 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
 
-      - name: Check npm publish token availability
-        env:
-          NPM_TOKEN_VALUE: ${{ secrets.NPM_TOKEN }}
+      - name: Upgrade npm CLI for OIDC Trusted Publishing
         run: |
-          if [ -n "${NPM_TOKEN_VALUE}" ]; then
-            echo "HAS_NPM_TOKEN=true" >> "$GITHUB_ENV"
-          else
-            echo "HAS_NPM_TOKEN=false" >> "$GITHUB_ENV"
-          fi
+          npm install -g npm@latest
+          node -v
+          npm -v
 
-      - name: Publish package to npm
-        if: env.HAS_NPM_TOKEN == 'true'
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      - name: Publish package to npm (OIDC Trusted Publishing)
         run: npm publish --provenance --access public
 
       - name: Create npm tarball asset
         run: npm pack
 
-      - name: Create GitHub Release
+      - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release create "${GITHUB_REF_NAME}" ./*.tgz \
-            --title "${GITHUB_REF_NAME}" \
-            --generate-notes
+          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+            gh release upload "${GITHUB_REF_NAME}" ./*.tgz --clobber
+          else
+            gh release create "${GITHUB_REF_NAME}" ./*.tgz \
+              --title "${GITHUB_REF_NAME}" \
+              --generate-notes
+          fi
