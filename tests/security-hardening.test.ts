@@ -13,7 +13,9 @@ import { loadEnvConfig, type ApiTargetConfig, type SshTargetConfig } from '../sr
 import { assertSafeOverlayCommandDefinition, loadOverlayDir } from '../src/config/overlay.js';
 import { loadServersFile } from '../src/config/servers-file.js';
 import { TargetRegistry } from '../src/config/target-registry.js';
+import { parseToolsets } from '../src/config/toolsets.js';
 import { KnowledgeRepository } from '../src/knowledge/loader.js';
+import { AuditLogger } from '../src/security/audit-log.js';
 import { evaluateAndValidateInvocation, evaluatePolicy } from '../src/security/policy.js';
 import { REDACTED_MARKER, redactError, redactText } from '../src/security/redact.js';
 import type { TargetPolicy } from '../src/security/types.js';
@@ -1232,5 +1234,120 @@ describe('security hardening regressions', () => {
     expect(wlStep2.isError).not.toBe(true);
     expect(calls).toHaveLength(1);
     expect(calls[0]).toContain("v-harden-server '--whitelist' '203.0.113.0/24'");
+  });
+
+  it('enforces vhost probe domain validation, mail audit IPv4 validation, secret-free AuditLogger, and HESTIACP_TOOLSETS gating', async () => {
+    let transportExecCount = 0;
+    const sshTarget = makeSshTarget({
+      policy: makePolicy({
+        allowWrite: true,
+        allowDestructive: true,
+        allowSystem: true,
+      }),
+    });
+    const registry = new TargetRegistry(sshTarget.policy, [sshTarget]);
+    const server = createHestiaMcpServer({
+      registry,
+      transportFactory: (cfg) =>
+        new SshHestiaTransport(cfg as SshTargetConfig, async (_file, argv) => {
+          const cmd = argv[argv.length - 1] ?? '';
+          if (cmd.includes('hestia.conf')) {
+            return { exitCode: 0, stdout: "VERSION='1.10.10'\n", stderr: '' };
+          }
+          transportExecCount += 1;
+          return { exitCode: 0, stdout: '', stderr: '' };
+        }),
+    });
+
+    const client = new Client({ name: 'sec-v07-serverops', version: '0.7.0' });
+    const [cTx, sTx] = InMemoryTransport.createLinkedPair();
+    await server.connect(sTx);
+    await client.connect(cTx);
+    cleanups.push(async () => {
+      await client.close();
+      await server.close();
+    });
+
+    for (const badDomain of ['*.example.com', '../etc/passwd', 'evil.test\nid']) {
+      const probeBad = await client.callTool({
+        name: 'hestia_vhost_http_probe',
+        arguments: { domain: badDomain },
+      });
+      expect(probeBad.isError).toBe(true);
+      expect((probeBad.structuredContent as { reasonCode: string }).reasonCode).toBe(
+        'INVALID_ARGUMENTS',
+      );
+    }
+
+    for (const badIp of ['2001:db8::1', 'not-an-ip', '192.0.2.1;id']) {
+      const mailBad = await client.callTool({
+        name: 'hestia_mail_deliverability_audit',
+        arguments: { ip: badIp },
+      });
+      expect(mailBad.isError).toBe(true);
+      expect((mailBad.structuredContent as { reasonCode: string }).reasonCode).toBe(
+        'INVALID_ARGUMENTS',
+      );
+    }
+
+    expect(transportExecCount).toBe(0);
+
+    // AuditLogger secret-free ledger & safe failure handling
+    const logDir = makeTempDir('hestia-audit-sec-');
+    const logFile = path.join(logDir, 'audit.jsonl');
+    const stderrWarnings: string[] = [];
+    const logger = new AuditLogger({
+      filePath: logFile,
+      skipPosixPermissionCheck: true,
+      stderr: (msg) => stderrWarnings.push(msg),
+    });
+    logger.record({
+      timestamp: '2026-12-03T00:00:00.000Z',
+      targetId: 'default',
+      tool: 'hestia_add_mail_account',
+      command: 'v-add-mail-account',
+      risk: 'write',
+      decision: 'allow',
+      argsHash: 'abc123',
+      redactedArgs: ['alice', 'example.com', 'info', 'password="SuperSecretValue999"'],
+      exitCode: 0,
+      ok: true,
+      durationMs: 12,
+    });
+    const recent = logger.getRecent(5);
+    expect(recent).toHaveLength(1);
+    expect(JSON.stringify(recent)).not.toContain('SuperSecretValue999');
+    expect(JSON.stringify(recent)).toContain(REDACTED_MARKER);
+
+    // Non-existent parent directory must log redacted warning to stderr without throwing
+    const badLogger = new AuditLogger({
+      filePath: path.join(logDir, 'missing-dir', 'audit.jsonl'),
+      stderr: (msg) => stderrWarnings.push(msg),
+    });
+    expect(() =>
+      badLogger.record({
+        timestamp: '2026-12-03T00:00:00.000Z',
+        targetId: 'default',
+        tool: 'hestia_list_users',
+        command: 'v-list-users',
+        risk: 'read',
+        decision: 'allow',
+        argsHash: 'def456',
+        redactedArgs: ['json'],
+        exitCode: 0,
+        ok: true,
+        durationMs: 4,
+      }),
+    ).not.toThrow();
+    expect(stderrWarnings.length).toBeGreaterThanOrEqual(1);
+
+    // Toolset parsing and filtering
+    expect(() => parseToolsets('core,unknown_toolset')).toThrow(/Unknown toolset/i);
+    const opsRegistry = new TargetRegistry(sshTarget.policy, [sshTarget], {
+      enabledToolsets: parseToolsets('ops'),
+    });
+    expect(opsRegistry.isToolsetEnabled('serverops')).toBe(true);
+    expect(opsRegistry.isToolsetEnabled('mutations')).toBe(false);
+    expect(opsRegistry.isToolsetEnabled('toolkit')).toBe(false);
   });
 });

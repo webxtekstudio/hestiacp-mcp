@@ -1,9 +1,11 @@
+import { validateAuditLogPath } from '../security/audit-log.js';
 import type { TargetPolicy } from '../security/types.js';
 import { sanitizeApiUrlForDisplay } from '../transport/api-transport.js';
 import type { TransportKind } from '../transport/types.js';
 import { loadEnvConfig, type TargetConfig } from './env.js';
 import { EMPTY_OVERLAY_CONFIG, loadOverlayDir, type OverlayConfig } from './overlay.js';
 import { loadServersFile } from './servers-file.js';
+import { parseToolsets, TOOLSET_NAMES, type ToolsetName } from './toolsets.js';
 
 export interface RedactedTargetSummary {
   readonly id: string;
@@ -18,11 +20,15 @@ export interface EffectiveSurfaceCapabilities {
   readonly allowDestructive: boolean;
   readonly allowSystem: boolean;
   readonly allowNonInteractiveConfirm: boolean;
+  readonly enabledToolsets?: readonly ToolsetName[];
 }
 
 export interface TargetRegistryOptions {
   readonly defaultTargetId?: string;
   readonly overlay?: OverlayConfig;
+  readonly enabledToolsets?: ReadonlySet<ToolsetName>;
+  readonly auditLogPath?: string;
+  readonly env?: NodeJS.ProcessEnv;
 }
 
 export class TargetRegistry {
@@ -30,6 +36,8 @@ export class TargetRegistry {
   private readonly defaultPolicy: TargetPolicy;
   private readonly defaultTargetId: string;
   private readonly overlay: OverlayConfig;
+  private readonly enabledToolsets: ReadonlySet<ToolsetName>;
+  private readonly auditLogPath?: string;
 
   constructor(
     defaultPolicy: TargetPolicy,
@@ -38,12 +46,30 @@ export class TargetRegistry {
   ) {
     this.defaultPolicy = defaultPolicy;
     this.overlay = options.overlay ?? EMPTY_OVERLAY_CONFIG;
+    this.enabledToolsets = options.enabledToolsets
+      ? new Set<ToolsetName>(options.enabledToolsets)
+      : options.env?.HESTIACP_TOOLSETS !== undefined
+        ? parseToolsets(options.env.HESTIACP_TOOLSETS)
+        : parseToolsets();
+    const rawAuditLog = options.auditLogPath ?? options.env?.HESTIACP_AUDIT_LOG;
+    this.auditLogPath =
+      rawAuditLog !== undefined && rawAuditLog.trim().length > 0
+        ? validateAuditLogPath(rawAuditLog)
+        : undefined;
     for (const target of initialTargets) {
       this.targets.set(target.id, target);
     }
     this.defaultTargetId =
       options.defaultTargetId ??
       (this.targets.has('default') ? 'default' : initialTargets[0]?.id ?? 'default');
+  }
+
+  static fromTargets(
+    defaultPolicy: TargetPolicy,
+    initialTargets: readonly TargetConfig[] = [],
+    options: TargetRegistryOptions = {},
+  ): TargetRegistry {
+    return new TargetRegistry(defaultPolicy, initialTargets, options);
   }
 
   static fromEnv(env: NodeJS.ProcessEnv = process.env): TargetRegistry {
@@ -61,6 +87,8 @@ export class TargetRegistry {
       return new TargetRegistry(loaded.defaultPolicy, serversFile.targets, {
         defaultTargetId: serversFile.defaultTargetId,
         overlay,
+        enabledToolsets: loaded.enabledToolsets,
+        auditLogPath: loaded.auditLogPath,
       });
     }
 
@@ -68,6 +96,8 @@ export class TargetRegistry {
     return new TargetRegistry(loaded.defaultPolicy, initialTargets, {
       defaultTargetId: loaded.defaultTarget?.id ?? 'default',
       overlay,
+      enabledToolsets: loaded.enabledToolsets,
+      auditLogPath: loaded.auditLogPath,
     });
   }
 
@@ -121,6 +151,18 @@ export class TargetRegistry {
     return this.defaultPolicy;
   }
 
+  getEnabledToolsets(): ReadonlySet<ToolsetName> {
+    return new Set<ToolsetName>(this.enabledToolsets);
+  }
+
+  isToolsetEnabled(name: ToolsetName): boolean {
+    return this.enabledToolsets.has(name);
+  }
+
+  getAuditLogPath(): string | undefined {
+    return this.auditLogPath;
+  }
+
   getEffectiveSurfaceCapabilities(): EffectiveSurfaceCapabilities {
     const policies = [this.defaultPolicy, ...[...this.targets.values()].map((t) => t.policy)];
     return {
@@ -128,6 +170,7 @@ export class TargetRegistry {
       allowDestructive: policies.some((policy) => policy.allowDestructive),
       allowSystem: policies.some((policy) => policy.allowSystem),
       allowNonInteractiveConfirm: policies.some((policy) => policy.allowNonInteractiveConfirm),
+      enabledToolsets: TOOLSET_NAMES.filter((name) => this.enabledToolsets.has(name)),
     };
   }
 

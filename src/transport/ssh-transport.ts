@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { isIPv4 } from 'node:net';
 import { getHestiaExitCode } from '../catalog/exit-codes.js';
 import type { SshTargetConfig } from '../config/env.js';
 import { assertSafeOverlayCommandDefinition } from '../config/overlay.js';
@@ -20,10 +21,12 @@ import type {
   Fail2banJailRequest,
   HealthCheckResult,
   HestiaTransport,
+  MailDnsDeliverabilityRequest,
   OverlayExecutionRequest,
   OverlayStatusReadRequest,
   StaticHealthCheckRequest,
   ToolkitExecutionRequest,
+  VhostHttpProbeRequest,
   WordPressAuditRequest,
 } from './types.js';
 
@@ -31,6 +34,11 @@ const OVERLAY_ABS_PATH_REGEX = /^\/[a-zA-Z0-9._/-]+$/;
 const PHP_FPM_VERSION_REGEX = /^(?:7\.4|8\.[0-6])$/;
 const FAIL2BAN_JAIL_REGEX = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const MAX_DIAGNOSTIC_LOG_BYTES = 131_072;
+const HARDCODED_DNSBL_ZONES = [
+  'zen.spamhaus.org',
+  'bl.spamcop.net',
+  'b.barracudacentral.org',
+] as const;
 const FIXED_DIAGNOSTIC_LOG_PATHS: Readonly<Partial<Record<DiagnosticLogId, string>>> = {
   'nginx-error': '/var/log/nginx/error.log',
   'apache-error': '/var/log/apache2/error.log',
@@ -202,6 +210,77 @@ const STATIC_HEALTH_CHECKS: Readonly<Record<StaticHealthCheckId, StaticHealthChe
       `(c=0; for f in /var/log/nginx/domains/*.log /var/log/apache2/domains/*.log; do case "$f" in *.error.log) continue;; esac; [ -f "$f" ] || continue; c=$((c+1)); [ "$c" -gt 50 ] && break; ${sudoPrefix}tail -n 2000 -- "$f" 2>/dev/null || true; done) | tail -n 2000 | awk '{ total++; if ($0 ~ /" 5[0-9][0-9] /) s5xx++; if ($0 ~ /wp-login\\.php/) wplogin++; if ($0 ~ /xmlrpc\\.php/) xmlrpc++; if ($1 ~ /^[0-9a-fA-F.:]+$/) ips[$1]++; } END { printf "total_lines=%d\\nstatus_5xx=%d\\nwp_login_hits=%d\\nxmlrpc_hits=%d\\n---TOP_IPS---\\n", total+0, s5xx+0, wplogin+0, xmlrpc+0; for (i=1; i<=10; i++) { max=0; best=""; for (ip in ips) { if (ips[ip] > max) { max=ips[ip]; best=ip; } } if (best == "") break; printf "%d %s\\n", max, best; delete ips[best]; } }'`,
     needsSudo: true,
     label: 'Domain web access log attack digest check',
+  },
+  deep_host_diagnostics: {
+    command: [
+      "echo '---INODES---'",
+      'df -iP / /home 2>/dev/null || true',
+      "echo '---MOUNTS---'",
+      "awk '$2==\"/\" || $2==\"/home\" {print $2,$4}' /proc/mounts 2>/dev/null || true",
+      "echo '---PSI---'",
+      'head -c 2048 /proc/pressure/cpu /proc/pressure/memory /proc/pressure/io 2>/dev/null || true',
+      "echo '---TIME---'",
+      'timedatectl show -p NTPSynchronized -p Timezone 2>/dev/null || true',
+      "echo '---REBOOT---'",
+      '[ -f /var/run/reboot-required ] && echo "REBOOT_REQUIRED=yes" || echo "REBOOT_REQUIRED=no"; head -c 1024 /var/run/reboot-required.pkgs 2>/dev/null || true',
+      "echo '---OOM---'",
+      "(journalctl -k --since \"24 hours ago\" --no-pager 2>/dev/null | grep -iE 'out of memory|killed process' | tail -n 20 || true)",
+      "echo '---VARLOG---'",
+      'du -sm /var/log 2>/dev/null || true',
+    ].join('; '),
+    needsSudo: false,
+    label: 'Deep host diagnostics (inodes, mounts, PSI, NTP, reboot, OOM, var/log size)',
+  },
+  threat_hunt_snapshot: {
+    command: (sudoPrefix) =>
+      [
+        "echo '---SOCKETS---'",
+        `${sudoPrefix}ss -tulnp 2>/dev/null || true`,
+        "echo '---FILELESS---'",
+        `(${sudoPrefix}readlink /proc/[0-9]*/exe 2>/dev/null | grep -E 'memfd:|/(tmp|var/tmp|dev/shm|run)/.*\\(deleted\\)' | head -n 30 || true)`,
+        "echo '---KTHREAD_MASQ---'",
+        `${sudoPrefix}awk 'FNR==1 { if (name ~ /^\\[(kworker|kthreadd|rcu_|migration\\/)/ && ppid != 2 && pid != 2) { print pid, ppid, name; c++; if (c >= 20) { done=1; exit } } name=""; pid=""; ppid="" } /^Name:/ { v=$0; sub(/^Name:[ \\t]*/, "", v); name=v } /^Pid:/ { pid=$2 } /^PPid:/ { ppid=$2 } END { if (!done && c < 20 && name ~ /^\\[(kworker|kthreadd|rcu_|migration\\/)/ && ppid != 2 && pid != 2) { print pid, ppid, name } }' /proc/[0-9]*/status 2>/dev/null || true`,
+        "echo '---LD_PRELOAD---'",
+        `(${sudoPrefix}test -e /etc/ld.so.preload && ${sudoPrefix}stat -c '%s %a %U:%G' /etc/ld.so.preload || echo 'NONE')`,
+        "echo '---TMP_EXEC---'",
+        `(${sudoPrefix}find /tmp /var/tmp /dev/shm -maxdepth 3 -type f -executable 2>/dev/null | head -n 30 || true)`,
+        "echo '---UPLOADS_PHP---'",
+        `(${sudoPrefix}find /home/*/web/*/public_html/wp-content/uploads -maxdepth 4 -type f -name '*.php' 2>/dev/null | head -n 50 || true)`,
+        "echo '---PERSISTENCE_48H---'",
+        `(${sudoPrefix}find /etc/cron.d /etc/systemd/system -maxdepth 2 -mtime -2 -type f 2>/dev/null | head -n 30 || true)`,
+      ].join('; '),
+    needsSudo: true,
+    label: 'Metadata-only threat hunt snapshot',
+  },
+  mail_deliverability_host: {
+    command: (sudoPrefix) =>
+      [
+        "echo '---PANICLOG_BYTES---'",
+        `(${sudoPrefix}stat -c '%s' /var/log/exim4/paniclog 2>/dev/null || echo 0)`,
+        "echo '---EXIM_FROZEN---'",
+        `((${sudoPrefix}exim -bpr 2>/dev/null || ${sudoPrefix}exim4 -bpr 2>/dev/null || true) | grep -c '\\*\\*\\* frozen \\*\\*\\*' || true)`,
+        "echo '---EXIM_QUEUE---'",
+        `(${sudoPrefix}exim -bpc 2>/dev/null || ${sudoPrefix}exim4 -bpc 2>/dev/null || echo 0)`,
+        "echo '---CLAMAV_MTIME---'",
+        `clam=$(${sudoPrefix}stat -c '%Y' /var/lib/clamav/daily.cld /var/lib/clamav/daily.cvd 2>/dev/null | head -n 1); echo "\${clam:-0}"`,
+        "echo '---HOST_IPS---'",
+        'hostname -I 2>/dev/null || true',
+      ].join('; '),
+    needsSudo: true,
+    label: 'Mail deliverability host queue, paniclog, ClamAV, and IP check',
+  },
+  mariadb_health: {
+    command: (sudoPrefix) =>
+      [
+        "echo '---PING---'",
+        `(${sudoPrefix}mariadb-admin ping 2>/dev/null || ${sudoPrefix}mysqladmin ping 2>/dev/null || true)`,
+        "echo '---STATUS---'",
+        `(${sudoPrefix}mariadb -NBe "SHOW GLOBAL STATUS WHERE Variable_name IN ('Threads_connected','Max_used_connections','Slow_queries','Uptime','Questions','Aborted_connects'); SHOW VARIABLES WHERE Variable_name='max_connections';" 2>/dev/null || ${sudoPrefix}mysql -NBe "SHOW GLOBAL STATUS WHERE Variable_name IN ('Threads_connected','Max_used_connections','Slow_queries','Uptime','Questions','Aborted_connects'); SHOW VARIABLES WHERE Variable_name='max_connections';" 2>/dev/null || true)`,
+        "echo '---CRASHES_24H---'",
+        `(${sudoPrefix}journalctl -u mariadb -u mysql --since "24 hours ago" --no-pager 2>/dev/null | grep -iE 'marked as crashed|corrupt|InnoDB: Error|Too many connections' | tail -n 20 || true)`,
+      ].join('; '),
+    needsSudo: true,
+    label: 'MariaDB/MySQL daemon health, connections, and crash log check',
   },
 };
 
@@ -824,6 +903,180 @@ export class SshHestiaTransport implements HestiaTransport {
       maxOutputBytes: boundedBytes,
       extraSecrets: collectTargetSecrets(this.target),
     });
+  }
+
+  public async probeVhostHttp(
+    request: VhostHttpProbeRequest,
+  ): Promise<ExecutionResult> {
+    const domainCheck = validateArgValue('domain', request.domain ?? '');
+    if (!domainCheck.ok || domainCheck.value.startsWith('*.')) {
+      throw new Error(
+        domainCheck.ok
+          ? 'Wildcard domains are not allowed for vhost HTTP probe.'
+          : `Invalid domain for vhost HTTP probe: ${domainCheck.error}`,
+      );
+    }
+
+    const domain = domainCheck.value;
+    const remoteCommand = `curl -sk --max-time 5 --max-filesize 65536 --resolve ${posixQuote(`${domain}:443:127.0.0.1`)} -w '\\n__VHOST_META__%{http_code}|%{time_total}' ${posixQuote(`https://${domain}/`)}`;
+    const boundedBytes = Math.min(
+      Math.max(normalizeMaxOutputBytes(request.maxOutputBytes), 70_000),
+      MAX_DIAGNOSTIC_LOG_BYTES,
+    );
+
+    const raw = await this.runRemoteAndFormat({
+      commandLabel: `vhost-probe:${domain}`,
+      remoteCommand,
+      timeoutMs: request.timeoutMs,
+      maxOutputBytes: boundedBytes,
+      extraSecrets: collectTargetSecrets(this.target),
+    });
+
+    const markerIdx = raw.stdout.lastIndexOf('__VHOST_META__');
+    const body = markerIdx >= 0 ? raw.stdout.slice(0, markerIdx) : raw.stdout;
+    const metaRaw = markerIdx >= 0 ? raw.stdout.slice(markerIdx + '__VHOST_META__'.length).trim() : '';
+    const metaMatch = metaRaw.match(/^(\d{3})\|([0-9.]+)/);
+    const httpCode = metaMatch?.[1] ? Number.parseInt(metaMatch[1], 10) : 0;
+    const timeTotalSec = metaMatch?.[2] ? Number.parseFloat(metaMatch[2]) : null;
+    const latencyMs =
+      timeTotalSec !== null && Number.isFinite(timeTotalSec)
+        ? Math.round(timeTotalSec * 1000)
+        : null;
+
+    const hasFatalError = /Fatal error/i.test(body);
+    const hasDbConnectionError = /Error establishing a database connection/i.test(body);
+    const cmsErrorMarkers: string[] = [];
+    if (hasFatalError) cmsErrorMarkers.push('Fatal error');
+    if (hasDbConnectionError) cmsErrorMarkers.push('Error establishing a database connection');
+
+    const summary = {
+      domain,
+      httpCode,
+      timeTotalSec,
+      latencyMs,
+      hasFatalError,
+      hasDbConnectionError,
+      cmsErrorMarkers,
+    };
+
+    return {
+      ...raw,
+      stdout: JSON.stringify(summary),
+      parsedJson: summary,
+    };
+  }
+
+  public async checkMailDnsDeliverability(
+    request: MailDnsDeliverabilityRequest,
+  ): Promise<ExecutionResult> {
+    let validatedDomain: string | undefined;
+    if (request.domain !== undefined) {
+      const domainCheck = validateArgValue('domain', request.domain);
+      if (!domainCheck.ok || domainCheck.value.startsWith('*.')) {
+        throw new Error(
+          domainCheck.ok
+            ? 'Wildcard domains are not allowed for mail DNS deliverability check.'
+            : `Invalid domain for mail DNS deliverability check: ${domainCheck.error}`,
+        );
+      }
+      validatedDomain = domainCheck.value;
+    }
+
+    let validatedIpv4: string | undefined;
+    if (request.ipv4 !== undefined) {
+      if (!isIPv4(request.ipv4)) {
+        throw new Error('Invalid IPv4 address for mail DNS deliverability check.');
+      }
+      validatedIpv4 = request.ipv4;
+    }
+
+    if (!validatedDomain && !validatedIpv4) {
+      throw new Error('At least one of domain or ipv4 is required for mail DNS deliverability check.');
+    }
+
+    const parts: string[] = [];
+    if (validatedDomain) {
+      parts.push(
+        "echo '---SPF---'",
+        `dig +short +time=3 +tries=1 TXT ${posixQuote(validatedDomain)} 2>/dev/null || true`,
+        "echo '---DMARC---'",
+        `dig +short +time=3 +tries=1 TXT ${posixQuote(`_dmarc.${validatedDomain}`)} 2>/dev/null || true`,
+        "echo '---DKIM---'",
+        `dig +short +time=3 +tries=1 TXT ${posixQuote(`mail._domainkey.${validatedDomain}`)} 2>/dev/null || true`,
+        "echo '---MX---'",
+        `dig +short +time=3 +tries=1 MX ${posixQuote(validatedDomain)} 2>/dev/null || true`,
+      );
+    }
+
+    if (validatedIpv4) {
+      const reversedIp = validatedIpv4.split('.').reverse().join('.');
+      for (const zone of HARDCODED_DNSBL_ZONES) {
+        parts.push(
+          `echo '---RBL:${zone}---'`,
+          `dig +short +time=3 +tries=1 A ${posixQuote(`${reversedIp}.${zone}`)} 2>/dev/null || true`,
+        );
+      }
+    }
+
+    const boundedBytes = Math.min(
+      normalizeMaxOutputBytes(request.maxOutputBytes),
+      MAX_DIAGNOSTIC_LOG_BYTES,
+    );
+
+    const raw = await this.runRemoteAndFormat({
+      commandLabel: `mail-dns:${validatedDomain ?? validatedIpv4 ?? 'host'}`,
+      remoteCommand: parts.join('; '),
+      timeoutMs: request.timeoutMs,
+      maxOutputBytes: boundedBytes,
+      extraSecrets: collectTargetSecrets(this.target),
+    });
+
+    const sections: Record<string, string[]> = {};
+    let currentHeader: string | undefined;
+    for (const rawLine of raw.stdout.split(/\r?\n/)) {
+      const trimmed = rawLine.trim();
+      const match = trimmed.match(/^---([A-Za-z0-9_.:-]+)---$/);
+      if (match?.[1]) {
+        currentHeader = match[1];
+        sections[currentHeader] = [];
+        continue;
+      }
+      if (currentHeader && trimmed.length > 0) {
+        sections[currentHeader]!.push(trimmed);
+      }
+    }
+
+    const rbl = validatedIpv4
+      ? HARDCODED_DNSBL_ZONES.map((zone) => {
+          const answers = sections[`RBL:${zone}`] ?? [];
+          let status: 'clean' | 'listed' | 'rate_limited_skipped' | 'unknown' = 'clean';
+          if (answers.some((ans) => /^127\.255\.255\.\d+$/.test(ans))) {
+            status = 'rate_limited_skipped';
+          } else if (answers.some((ans) => /^127\.\d+\.\d+\.\d+$/.test(ans))) {
+            status = 'listed';
+          } else if (answers.length > 0) {
+            status = 'unknown';
+          }
+          return { zone, status, answers };
+        })
+      : [];
+
+    const parsedJson = {
+      ...(validatedDomain ? { domain: validatedDomain } : {}),
+      ...(validatedIpv4 ? { ipv4: validatedIpv4 } : {}),
+      dns: {
+        spf: sections['SPF'] ?? [],
+        dmarc: sections['DMARC'] ?? [],
+        dkim: sections['DKIM'] ?? [],
+        mx: sections['MX'] ?? [],
+      },
+      rbl,
+    };
+
+    return {
+      ...raw,
+      parsedJson,
+    };
   }
 
   public async detectVersion(timeoutMs = 10_000): Promise<string | null> {

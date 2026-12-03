@@ -10,6 +10,7 @@ import { registerForensicsTools } from './tools/forensics.js';
 import { registerGuideTool } from './tools/guide-tool.js';
 import { registerMetaTools } from './tools/meta-tools.js';
 import { registerOverlayTools } from './tools/overlay-tools.js';
+import { registerServerOpsTools } from './tools/serverops.js';
 import {
   registerUpgradeAssistantTools,
   registerUsefulMutationTools,
@@ -37,7 +38,7 @@ export function createHestiaMcpServer(options: CreateHestiaMcpServerOptions): Mc
   const server = new McpServer(
     {
       name: 'hestiacp-mcp',
-      version: options.serverVersion ?? '0.6.0',
+      version: options.serverVersion ?? '0.7.0',
     },
     {
       maxToolInputElements: options.maxToolInputElements ?? 256,
@@ -55,17 +56,56 @@ export function createHestiaMcpServer(options: CreateHestiaMcpServerOptions): Mc
     },
   );
 
-  registerCuratedTools(server, executor);
-  registerCuratedMutationTools(server, options.registry, executor);
-  registerDiagnosticTools(server, executor);
-  registerForensicsTools(server, executor);
-  registerMetaTools(server, options.registry, executor);
-  registerUsefulTools(server, executor);
-  registerUsefulMutationTools(server, options.registry, executor);
-  registerUpgradeAssistantTools(server, executor);
-  registerGuideTool(server, knowledge, executor);
-  registerOverlayTools(server, options.registry, executor);
-  registerResources(server, options.registry, knowledge);
+  const mutationsToolsetEnabled = options.registry.isToolsetEnabled('mutations');
+  const metaRegistry = mutationsToolsetEnabled
+    ? options.registry
+    : new Proxy(options.registry, {
+        get(target, prop) {
+          if (prop === 'getEffectiveSurfaceCapabilities') {
+            return () => ({
+              ...target.getEffectiveSurfaceCapabilities(),
+              allowWrite: false,
+              allowDestructive: false,
+              allowSystem: false,
+            });
+          }
+          const value = Reflect.get(target, prop, target);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+
+  if (options.registry.isToolsetEnabled('core')) {
+    registerCuratedTools(server, executor);
+  }
+  if (mutationsToolsetEnabled) {
+    registerCuratedMutationTools(server, options.registry, executor);
+  }
+  if (options.registry.isToolsetEnabled('diagnostics')) {
+    registerDiagnosticTools(server, executor);
+  }
+  if (options.registry.isToolsetEnabled('forensics')) {
+    registerForensicsTools(server, executor);
+  }
+  if (options.registry.isToolsetEnabled('serverops')) {
+    registerServerOpsTools(server, options.registry, executor);
+  }
+  registerMetaTools(server, metaRegistry, executor);
+  if (options.registry.isToolsetEnabled('toolkit')) {
+    registerUsefulTools(server, executor);
+  }
+  if (mutationsToolsetEnabled) {
+    registerUsefulMutationTools(server, options.registry, executor);
+  }
+  if (options.registry.isToolsetEnabled('upgrade')) {
+    registerUpgradeAssistantTools(server, executor);
+  }
+  if (options.registry.isToolsetEnabled('knowledge')) {
+    registerGuideTool(server, knowledge, executor);
+  }
+  if (options.registry.isToolsetEnabled('overlay')) {
+    registerOverlayTools(server, options.registry, executor);
+  }
+  registerResources(server, options.registry, knowledge, executor);
   registerPrompts(server);
 
   const previousOnClose = server.server.onclose;

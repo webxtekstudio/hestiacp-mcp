@@ -1,7 +1,9 @@
 import { z } from 'zod';
+import { validateAuditLogPath } from '../security/audit-log.js';
 import type { TargetPolicy } from '../security/types.js';
 import { validateHestiaApiUrl } from '../transport/api-transport.js';
 import type { TransportKind } from '../transport/types.js';
+import { parseToolsets, type ToolsetName } from './toolsets.js';
 
 export type SshExecMode = 'direct' | 'sudo';
 export type StrictHostKeyCheckingMode = 'yes' | 'accept-new';
@@ -36,6 +38,8 @@ export type TargetConfig = ApiTargetConfig | SshTargetConfig;
 export interface LoadedEnvConfig {
   readonly defaultPolicy: TargetPolicy;
   readonly expectedVersion: string;
+  readonly enabledToolsets: ReadonlySet<ToolsetName>;
+  readonly auditLogPath?: string;
   readonly defaultTarget?: TargetConfig;
   readonly serversFilePath?: string;
   readonly overlayDirPath?: string;
@@ -126,6 +130,8 @@ const RawEnvSchema = z.object({
   HESTIACP_BIN_DIR: optionalNonEmptyString(),
   HESTIACP_SERVERS_FILE: optionalNonEmptyString(),
   HESTIACP_OVERLAY_DIR: optionalNonEmptyString(),
+  HESTIACP_TOOLSETS: optionalNonEmptyString(),
+  HESTIACP_AUDIT_LOG: optionalNonEmptyString(),
 });
 
 const ApiCredentialsSchema = z.object({
@@ -180,6 +186,10 @@ export function loadEnvConfig(env: NodeJS.ProcessEnv = process.env): LoadedEnvCo
 
   const expectedVersion = raw.HESTIACP_EXPECTED_VERSION ?? '1.10.10';
   const targetId = raw.HESTIACP_TARGET_ID ?? 'default';
+  const enabledToolsets = parseToolsets(raw.HESTIACP_TOOLSETS);
+  const auditLogPath = raw.HESTIACP_AUDIT_LOG
+    ? validateAuditLogPath(raw.HESTIACP_AUDIT_LOG)
+    : undefined;
 
   const hasAnyApiVar = Boolean(
     raw.HESTIACP_API_URL || raw.HESTIACP_ACCESS_KEY || raw.HESTIACP_SECRET_KEY,
@@ -197,6 +207,8 @@ export function loadEnvConfig(env: NodeJS.ProcessEnv = process.env): LoadedEnvCo
     return {
       defaultPolicy: policy,
       expectedVersion,
+      enabledToolsets,
+      ...(auditLogPath ? { auditLogPath } : {}),
       ...(raw.HESTIACP_SERVERS_FILE ? { serversFilePath: raw.HESTIACP_SERVERS_FILE } : {}),
       ...(raw.HESTIACP_OVERLAY_DIR ? { overlayDirPath: raw.HESTIACP_OVERLAY_DIR } : {}),
     };
@@ -213,6 +225,8 @@ export function loadEnvConfig(env: NodeJS.ProcessEnv = process.env): LoadedEnvCo
     return {
       defaultPolicy: policy,
       expectedVersion,
+      enabledToolsets,
+      ...(auditLogPath ? { auditLogPath } : {}),
       ...(raw.HESTIACP_SERVERS_FILE ? { serversFilePath: raw.HESTIACP_SERVERS_FILE } : {}),
       ...(raw.HESTIACP_OVERLAY_DIR ? { overlayDirPath: raw.HESTIACP_OVERLAY_DIR } : {}),
       defaultTarget: {
@@ -241,6 +255,8 @@ export function loadEnvConfig(env: NodeJS.ProcessEnv = process.env): LoadedEnvCo
   return {
     defaultPolicy: policy,
     expectedVersion,
+    enabledToolsets,
+    ...(auditLogPath ? { auditLogPath } : {}),
     ...(raw.HESTIACP_SERVERS_FILE ? { serversFilePath: raw.HESTIACP_SERVERS_FILE } : {}),
     ...(raw.HESTIACP_OVERLAY_DIR ? { overlayDirPath: raw.HESTIACP_OVERLAY_DIR } : {}),
     defaultTarget: {

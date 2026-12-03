@@ -19,6 +19,10 @@ export const STATIC_HEALTH_CHECK_IDS = [
   'fail2ban_status',
   'php_fpm_status',
   'web_attack_digest',
+  'deep_host_diagnostics',
+  'threat_hunt_snapshot',
+  'mail_deliverability_host',
+  'mariadb_health',
 ] as const;
 
 export type StaticHealthCheckId = (typeof STATIC_HEALTH_CHECK_IDS)[number];

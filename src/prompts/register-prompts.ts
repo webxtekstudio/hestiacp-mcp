@@ -309,4 +309,84 @@ export function registerPrompts(server: McpServer): void {
       };
     },
   );
+
+  server.registerPrompt(
+    'hestia_full_sre_audit',
+    {
+      title: 'Full Host SRE Health & Security Audit',
+      description:
+        'Run a comprehensive read-only host audit across system health, deep host diagnostics, security posture, threat hunting, mail deliverability, MariaDB, vhost HTTP probes, SSL expiry, and backups.',
+      argsSchema: {
+        targetId: PromptTargetIdSchema,
+      },
+    },
+    async ({ targetId }) => {
+      const targetNote = targetId ? ` on target "${targetId}"` : '';
+      return {
+        messages: [
+          {
+            role: 'user',
+            content: {
+              type: 'text',
+              text: [
+                `Run a comprehensive read-only SRE host audit${targetNote}:`,
+                '1. Collect baseline health and deep host telemetry with hestia_health_snapshot and hestia_deep_host_diagnostics (inodes, mount flags, PSI pressure, NTP sync, reboot state, OOM kills, /var/log size).',
+                '2. Audit host hardening and post-compromise indicators using hestia_security_posture and hestia_threat_hunt_snapshot.',
+                '3. Check mail queue, ClamAV freshness, and DNSBL/SPF/DMARC/DKIM posture via hestia_mail_deliverability_audit.',
+                '4. Inspect database health with hestia_mariadb_health and probe hosted web vhosts locally via hestia_vhost_http_probe.',
+                '5. Audit TLS certificates and backup verification status with hestia_ssl_expiry_audit and hestia_backup_verify_status.',
+                '6. Summarize findings by severity with non-destructive remediation steps and wait for operator approval before making any changes.',
+              ].join('\n'),
+            },
+          },
+        ],
+      };
+    },
+  );
+
+  server.registerPrompt(
+    'hestia_compromise_triage',
+    {
+      title: 'Post-Compromise Forensic Triage',
+      description:
+        'Run a read-only post-compromise investigation across threat hunt indicators, cross-log correlation, web attack spikes, WordPress metadata, CrowdSec, and Fail2Ban.',
+      argsSchema: {
+        ip: ARG_VALIDATORS.ip.optional().describe('Optional suspicious IPv4/IPv6.'),
+        domain: PromptDomainSchema,
+        targetId: PromptTargetIdSchema,
+      },
+    },
+    async ({ ip, domain, targetId }) => {
+      const targetNote = targetId ? ` on target "${targetId}"` : '';
+      const scopeParts: string[] = [];
+      if (ip) {
+        scopeParts.push(`IP "${ip}"`);
+      }
+      if (domain) {
+        scopeParts.push(`domain "${domain}"`);
+      }
+      const scopeNote = scopeParts.length > 0 ? ` focusing on ${scopeParts.join(' and ')}` : '';
+      return {
+        messages: [
+          {
+            role: 'user',
+            content: {
+              type: 'text',
+              text: [
+                `Run a read-only post-compromise triage${targetNote}${scopeNote}:`,
+                '1. Run hestia_threat_hunt_snapshot to inspect listening internal sockets, fileless/deleted executables, kernel-thread masquerades, /etc/ld.so.preload, /tmp executables, uploads PHP files, and recent persistence changes.',
+                ip
+                  ? `2. Correlate "${ip}" across web, mail, SSH/auth, Fail2Ban, and Hestia logs with hestia_cross_log_correlate${domain ? ` (domain="${domain}")` : ''}.`
+                  : `2. Inspect recent cross-log patterns with hestia_cross_log_correlate${domain ? ` (domain="${domain}")` : ''}.`,
+                '3. Aggregate 5xx spikes, login/xmlrpc probes, and top client IPs via hestia_web_attack_digest.',
+                '4. Inspect WordPress filesystem metadata and permissions without reading secret files via hestia_wordpress_audit.',
+                '5. Review active CrowdSec decisions/alerts (hestia_crowdsec_status) and Fail2Ban jail bans (hestia_fail2ban_jails).',
+                '6. Present a concise timeline, confirmed indicators, and containment options before requesting operator approval for any mutation.',
+              ].join('\n'),
+            },
+          },
+        ],
+      };
+    },
+  );
 }

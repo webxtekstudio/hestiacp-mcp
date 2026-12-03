@@ -1,0 +1,54 @@
+# Hardened systemd unit template for running hestiacp-mcp (stdio wrapper or socket-activated setup).
+# Adjust ExecStart, User/Group, and EnvironmentFile paths to match your deployment.
+# Install to /etc/systemd/system/hestiacp-mcp.service and run:
+#   systemctl daemon-reload
+#   systemctl enable --now hestiacp-mcp.service
+
+[Unit]
+Description=HestiaCP MCP Server (Read-Only Default)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=hestia-mcp
+Group=hestia-mcp
+WorkingDirectory=/opt/hestiacp-mcp
+ExecStart=/usr/bin/node /opt/hestiacp-mcp/dist/index.js
+Restart=on-failure
+RestartSec=5
+
+# Environment and policy defaults (fail-closed)
+Environment=NODE_ENV=production
+Environment=HESTIACP_TOOLSETS=ops
+Environment=HESTIACP_AUDIT_LOG=/var/log/hestiacp-mcp/audit.jsonl
+EnvironmentFile=-/etc/hestiacp-mcp/env
+
+# Filesystem & privilege hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=false
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+
+# Explicit read/write paths only
+ReadOnlyPaths=/etc/hestiacp-mcp
+ReadWritePaths=/var/log/hestiacp-mcp
+LogsDirectory=hestiacp-mcp
+LogsDirectoryMode=0750
+
+# Standard error logging (stdout is reserved for MCP JSON-RPC frames)
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

@@ -2,6 +2,24 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.7.0] - 2026-12-03
+
+### Added
+
+- Read-only ServerOps deep SRE & fleet tools (`src/tools/serverops.ts`, `7` tools, expanding surface to `63` default read-only tools and `105` full opt-in tools): `hestia_deep_host_diagnostics` (inodes, read-only mount check, Linux PSI pressure, NTP sync, reboot-required state, 24h OOM kills, `/var/log` size), `hestia_threat_hunt_snapshot` (metadata-only listening sockets, exposed internal ports, fileless/deleted executables, kernel-thread masquerade detection, `/etc/ld.so.preload` stat, `/tmp` executables, PHP in `wp-content/uploads`, 48h persistence changes), `hestia_mail_deliverability_audit` (Exim paniclog, frozen/queued counts, ClamAV signature freshness, SPF/DMARC/DKIM/MX, and IPv4 DNSBL checks), `hestia_vhost_http_probe` (loopback-pinned `curl --resolve` HTTPS probe across up to 40 domains without redirect following), `hestia_mariadb_health` (liveness, connection utilization, slow queries, uptime, 24h crash markers), `hestia_fleet_health_matrix` (bounded-concurrency API/SSH multi-target health and version drift matrix), and `hestia_recent_audit_events`.
+- Structured JSONL audit ledger (`src/security/audit-log.ts`, `HESTIACP_AUDIT_LOG`) wired into `HestiaExecutor` with a bounded 200-entry redacted ring buffer, SHA-256 `argsHash`, and symlink-safe (`O_NOFOLLOW`, `0600`) disk persistence.
+- Context-budget toolset filtering (`src/config/toolsets.ts`, `HESTIACP_TOOLSETS`) supporting `all` (default), `minimal` (`33` tools), `ops`, and explicit comma-separated subsets (`core`, `diagnostics`, `forensics`, `serverops`, `toolkit`, `upgrade`, `knowledge`, `overlay`, `mutations`).
+- CLI pre-flight diagnostics (`src/cli/doctor.ts`, `hestiacp-mcp doctor [--json] [--probe]`, `--version`, `--help`) validating Node `>=22`, the 526-command catalog, 16 knowledge guides, `HESTIACP_TOOLSETS`, `HESTIACP_AUDIT_LOG` safety, and optional read-only target probes before starting MCP `stdio`.
+- 2 new static MCP Resources (`17` -> `19` static resources + `1` template): `hestia://audit/recent` and `hestia://targets`.
+- 2 new operational MCP Prompts (`8` -> `10` total): `hestia_full_sre_audit` and `hestia_compromise_triage`.
+- Hardened systemd unit template (`examples/systemd/hestiacp-mcp.service.example`) plus updated `examples/README.md`, `examples/mcp-clients.example.json`, and `examples/sudoers.hestiacp-mcp.example`.
+
+### Security
+
+- Expanded `STATIC_HEALTH_CHECK_IDS` (`18` -> `22`) with strictly zero-argument read-only probes (`deep_host_diagnostics`, `threat_hunt_snapshot`, `mail_deliverability_host`, `mariadb_health`).
+- Added strict loopback-only `--resolve <domain>:443:127.0.0.1` pinning (zero redirect follow) for `probeVhostHttp` and strict `isIPv4` validation plus hardcoded DNSBL zone allowlisting for `checkMailDnsDeliverability`.
+- Enforced `mutations` toolset gating across both curated/toolkit mutation tools and meta mutation runners (`hestia_run_write`, `hestia_run_destructive`, `hestia_run_system`).
+
 ## [0.6.0] - 2026-12-03
 
 ### Added

@@ -1,15 +1,20 @@
 import { ResourceNotFoundError, ResourceTemplate, type McpServer } from '@modelcontextprotocol/server';
 import { getCatalogStats } from '../catalog/query.js';
 import type { TargetRegistry } from '../config/target-registry.js';
+import { TOOLSET_NAMES } from '../config/toolsets.js';
 import type { KnowledgeRepository } from '../knowledge/loader.js';
+import type { HestiaExecutor } from '../tools/executor.js';
+
+export const STATIC_RESOURCE_COUNT = 19;
 
 /**
- * Registers MCP Resources for server capabilities and 3-layer HestiaCP knowledge guides.
+ * Registers MCP Resources for server capabilities, audit events, targets, and 3-layer HestiaCP knowledge guides.
  */
 export function registerResources(
   server: McpServer,
   registry: TargetRegistry,
   knowledge: KnowledgeRepository,
+  executor?: HestiaExecutor,
 ): void {
   server.registerResource(
     'hestia-capabilities',
@@ -35,6 +40,67 @@ export function registerResources(
           guides: overlay.guides.map((g) => g.topic),
         },
         knowledgeGuides: knowledge.listSummaries(),
+      };
+
+      return {
+        contents: [
+          {
+            uri: uri.href,
+            mimeType: 'application/json',
+            text: JSON.stringify(payload, null, 2),
+          },
+        ],
+      };
+    },
+  );
+
+  server.registerResource(
+    'hestia-audit-recent',
+    'hestia://audit/recent',
+    {
+      title: 'Recent HestiaCP Audit Events',
+      description:
+        'Recent redacted HestiaCP MCP execution and policy decision audit events from the in-memory ring buffer.',
+      mimeType: 'application/json',
+    },
+    async (uri) => {
+      const events = executor?.getRecentAuditEvents(50) ?? [];
+      const payload = {
+        ok: true,
+        count: events.length,
+        events,
+      };
+
+      return {
+        contents: [
+          {
+            uri: uri.href,
+            mimeType: 'application/json',
+            text: JSON.stringify(payload, null, 2),
+          },
+        ],
+      };
+    },
+  );
+
+  server.registerResource(
+    'hestia-targets',
+    'hestia://targets',
+    {
+      title: 'Configured HestiaCP Targets & Toolsets',
+      description:
+        'Redacted HestiaCP target server summaries, enabled toolsets, and audit log persistence status.',
+      mimeType: 'application/json',
+    },
+    async (uri) => {
+      const enabledSet = registry.getEnabledToolsets();
+      const enabledToolsets = TOOLSET_NAMES.filter((name) => enabledSet.has(name));
+      const payload = {
+        ok: true,
+        defaultTargetId: registry.getDefaultTargetId(),
+        enabledToolsets,
+        auditLogEnabled: Boolean(registry.getAuditLogPath()),
+        targets: registry.listRedactedSummaries(),
       };
 
       return {

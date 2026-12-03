@@ -34,11 +34,20 @@ hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-user-backups *
 hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-user-backups-restic *
 hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-user-backup-exclusions *
 
-# Read-only Exim queue inspection (used by hestia_exim_queue_status)
+# Read-only Exim queue inspection (used by hestia_exim_queue_status and hestia_mail_deliverability_audit)
 hestia-mcp ALL=(root) NOPASSWD: /usr/sbin/exim -bpc
 hestia-mcp ALL=(root) NOPASSWD: /usr/sbin/exim -bp
+hestia-mcp ALL=(root) NOPASSWD: /usr/sbin/exim -bpr
 hestia-mcp ALL=(root) NOPASSWD: /usr/sbin/exim4 -bpc
 hestia-mcp ALL=(root) NOPASSWD: /usr/sbin/exim4 -bp
+hestia-mcp ALL=(root) NOPASSWD: /usr/sbin/exim4 -bpr
+
+# Read-only socket, MariaDB ping, and bounded journald inspection (used by serverops tools)
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/ss -tulnp
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/mariadb-admin ping
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/mysqladmin ping
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl -u mariadb -u mysql --since 24\ hours\ ago --no-pager
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl -k --since 24\ hours\ ago --no-pager
 
 # Read-only service configuration syntax checks (used by hestia_upgrade_verify_post)
 hestia-mcp ALL=(root) NOPASSWD: /usr/sbin/nginx -t
@@ -54,13 +63,15 @@ hestia-mcp ALL=(root) NOPASSWD: /usr/bin/cscli alerts list -l 20 -o json
 hestia-mcp ALL=(root) NOPASSWD: /usr/bin/fail2ban-client status
 hestia-mcp ALL=(root) NOPASSWD: /usr/bin/fail2ban-client status *
 
-# Note on privileged forensics probes:
+# Note on privileged forensics and ServerOps probes:
 # - hestia_security_posture, hestia_web_attack_digest, hestia_search_logs,
-#   hestia_cross_log_correlate, and hestia_wordpress_audit read root-owned
-#   configs, nftables state, or /var/log and /home/*/web/*/public_html metadata.
+#   hestia_cross_log_correlate, hestia_wordpress_audit, hestia_threat_hunt_snapshot,
+#   hestia_mail_deliverability_audit, and hestia_mariadb_health inspect root-owned
+#   configs, socket/process metadata, MariaDB status, or /var/log and web metadata.
 # - In HESTIACP_SSH_EXEC_MODE=direct (root), those probes work out of the box.
-# - In least-privilege sudo mode, never grant NOPASSWD: ALL; grant only explicit
-#   read-only log paths or use root/direct mode on dedicated admin hosts.
+# - In least-privilege sudo mode, never grant NOPASSWD: ALL, wildcard /bin/sh, or
+#   wildcard /usr/bin/mariadb; grant only explicit read-only paths or use direct mode
+#   on dedicated admin hosts.
 
 # Optional: uncomment only if using hestia_tail_log in SSH sudo mode
 # hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n * -- /var/log/nginx/error.log

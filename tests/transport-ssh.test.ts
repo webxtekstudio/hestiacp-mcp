@@ -207,7 +207,7 @@ describe('transport/ssh-transport', () => {
     ).rejects.toThrow(/Unsafe JSON|__proto__/i);
   });
 
-  it('executes all 18 static 0-arg health checks and detects version', async () => {
+  it('executes all 22 static 0-arg health checks and detects version', async () => {
     const executedCommands: string[] = [];
     const runner: SshCommandRunner = async (_file, args) => {
       const cmd = args[args.length - 1] ?? '';
@@ -231,7 +231,7 @@ describe('transport/ssh-transport', () => {
       expect(result.checkId).toBe(checkId);
     }
 
-    expect(executedCommands).toHaveLength(18);
+    expect(executedCommands).toHaveLength(22);
     expect(executedCommands[0]).toBe('sudo -n nginx -t');
     expect(executedCommands[5]).toBe("grep -E '^VERSION=' /usr/local/hestia/conf/hestia.conf");
     expect(executedCommands[6]).toBe('ls -1 /usr/local/hestia/bin');
@@ -250,6 +250,16 @@ describe('transport/ssh-transport', () => {
     expect(executedCommands[15]).toContain('fail2ban-client status');
     expect(executedCommands[16]).toContain('---SERVICES---');
     expect(executedCommands[17]).toContain('---TOP_IPS---');
+    expect(executedCommands[18]).toContain('---INODES---');
+    expect(executedCommands[18]).toContain('---VARLOG---');
+    expect(executedCommands[19]).toContain('---SOCKETS---');
+    expect(executedCommands[19]).toContain('---PERSISTENCE_48H---');
+    expect(executedCommands[19]).not.toContain('/environ');
+    expect(executedCommands[19]).not.toContain('cat ');
+    expect(executedCommands[20]).toContain('---PANICLOG_BYTES---');
+    expect(executedCommands[20]).toContain('---HOST_IPS---');
+    expect(executedCommands[21]).toContain('---PING---');
+    expect(executedCommands[21]).toContain('---CRASHES_24H---');
 
     expect(await transport.detectVersion()).toBe('1.10.10');
 
@@ -530,6 +540,126 @@ describe('transport/ssh-transport', () => {
     const redactedKv = redactText('MD5: $1$Salt$OtherHash\nSTATUS: active');
     expect(redactedKv).not.toContain('$1$Salt$OtherHash');
     expect(redactedKv).toContain(`MD5: ${REDACTED_MARKER}`);
+  });
+
+  it('supports probeVhostHttp (loopback-only, no redirects, no raw HTML leak) and checkMailDnsDeliverability (strict IPv4 + RBL classification)', async () => {
+    const executedCommands: string[] = [];
+    const runner: SshCommandRunner = async (_file, args) => {
+      const cmd = args[args.length - 1] ?? '';
+      executedCommands.push(cmd);
+      if (cmd.includes('__VHOST_META__')) {
+        return {
+          exitCode: 0,
+          stdout:
+            '<html><body><b>Fatal error</b>: Uncaught exception in secret.php</body></html>\n__VHOST_META__500|0.125',
+          stderr: '',
+        };
+      }
+      return {
+        exitCode: 0,
+        stdout: [
+          '---SPF---',
+          '"v=spf1 mx -all"',
+          '---DMARC---',
+          '"v=DMARC1; p=quarantine"',
+          '---DKIM---',
+          '"v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8A"',
+          '---MX---',
+          '10 mail.example.com.',
+          '---RBL:zen.spamhaus.org---',
+          '127.255.255.254',
+          '---RBL:bl.spamcop.net---',
+          '127.0.0.2',
+          '---RBL:b.barracudacentral.org---',
+        ].join('\n'),
+        stderr: '',
+      };
+    };
+
+    const transport = new SshHestiaTransport(makeSshTarget(), runner);
+
+    const vhostRes = await transport.probeVhostHttp({
+      targetId: 'prod-ssh',
+      domain: 'example.com',
+      timeoutMs: 5_000,
+      maxOutputBytes: 4096,
+    });
+    expect(vhostRes.ok).toBe(true);
+    expect(executedCommands[0]).toContain("--resolve 'example.com:443:127.0.0.1'");
+    expect(executedCommands[0]).toContain('--max-time 5 --max-filesize 65536');
+    expect(executedCommands[0]).not.toMatch(/\s-L\b/);
+    expect(vhostRes.stdout).not.toContain('<html>');
+    expect(vhostRes.stdout).not.toContain('secret.php');
+    expect(vhostRes.parsedJson).toEqual({
+      domain: 'example.com',
+      httpCode: 500,
+      timeTotalSec: 0.125,
+      latencyMs: 125,
+      hasFatalError: true,
+      hasDbConnectionError: false,
+      cmsErrorMarkers: ['Fatal error'],
+    });
+
+    await expect(
+      transport.probeVhostHttp({
+        targetId: 'prod-ssh',
+        domain: '*.example.com',
+        timeoutMs: 5_000,
+        maxOutputBytes: 4096,
+      }),
+    ).rejects.toThrow(/Wildcard/);
+
+    await expect(
+      transport.probeVhostHttp({
+        targetId: 'prod-ssh',
+        domain: 'example.com;id',
+        timeoutMs: 5_000,
+        maxOutputBytes: 4096,
+      }),
+    ).rejects.toThrow(/Invalid domain/);
+
+    const dnsRes = await transport.checkMailDnsDeliverability({
+      targetId: 'prod-ssh',
+      domain: 'example.com',
+      ipv4: '192.0.2.45',
+      timeoutMs: 5_000,
+      maxOutputBytes: 8192,
+    });
+    expect(dnsRes.ok).toBe(true);
+    expect(executedCommands[1]).toContain("dig +short +time=3 +tries=1 TXT 'example.com'");
+    expect(executedCommands[1]).toContain("dig +short +time=3 +tries=1 A '45.2.0.192.zen.spamhaus.org'");
+    expect(executedCommands[1]).toContain("dig +short +time=3 +tries=1 A '45.2.0.192.bl.spamcop.net'");
+    expect(executedCommands[1]).toContain(
+      "dig +short +time=3 +tries=1 A '45.2.0.192.b.barracudacentral.org'",
+    );
+    expect(dnsRes.parsedJson).toMatchObject({
+      domain: 'example.com',
+      ipv4: '192.0.2.45',
+      rbl: [
+        { zone: 'zen.spamhaus.org', status: 'rate_limited_skipped', answers: ['127.255.255.254'] },
+        { zone: 'bl.spamcop.net', status: 'listed', answers: ['127.0.0.2'] },
+        { zone: 'b.barracudacentral.org', status: 'clean', answers: [] },
+      ],
+    });
+
+    for (const badIp of ['2001:db8::1', 'not-an-ip', '999.0.0.1', '192.0.2.1;id', '*.example.com']) {
+      await expect(
+        transport.checkMailDnsDeliverability({
+          targetId: 'prod-ssh',
+          ipv4: badIp,
+          timeoutMs: 5_000,
+          maxOutputBytes: 4096,
+        }),
+      ).rejects.toThrow(/Invalid IPv4/);
+    }
+
+    await expect(
+      transport.checkMailDnsDeliverability({
+        targetId: 'prod-ssh',
+        timeoutMs: 5_000,
+        maxOutputBytes: 4096,
+      }),
+    ).rejects.toThrow(/At least one/);
   });
 
   it('caps output bytes and sets truncated via defaultSshCommandRunner with shell: false', async () => {

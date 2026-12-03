@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { SshTargetConfig } from '../src/config/env.js';
 import { loadOverlayDir } from '../src/config/overlay.js';
 import { TargetRegistry } from '../src/config/target-registry.js';
+import { STATIC_RESOURCE_COUNT } from '../src/resources/register-resources.js';
 import { createHestiaMcpServer } from '../src/server.js';
 import type { SshCommandRunner } from '../src/transport/ssh-transport.js';
 import { SshHestiaTransport } from '../src/transport/ssh-transport.js';
@@ -50,7 +51,7 @@ describe('MCP Resources, Prompts, and 3-layer hestia_get_guide', () => {
     }
   });
 
-  it('exposes capabilities resource, knowledge resource template, hestia_get_guide, and 8 operational prompts', async () => {
+  it('exposes 19 static resources, 1 resource template, hestia_get_guide, and 10 operational prompts', async () => {
     const dir = mkdtempSync(path.join(tmpdir(), 'hestia-res-overlay-'));
     dirs.push(dir);
     mkdirSync(path.join(dir, 'knowledge'));
@@ -69,6 +70,9 @@ describe('MCP Resources, Prompts, and 3-layer hestia_get_guide', () => {
       if (cmd === 'ls -1 /usr/local/hestia/bin') {
         return { exitCode: 0, stdout: 'v-list-users\n', stderr: '' };
       }
+      if (cmd.includes('v-list-users')) {
+        return { exitCode: 0, stdout: JSON.stringify({ alice: { SUSPENDED: 'no' } }), stderr: '' };
+      }
       return { exitCode: 0, stdout: '', stderr: '' };
     };
 
@@ -79,7 +83,7 @@ describe('MCP Resources, Prompts, and 3-layer hestia_get_guide', () => {
       transportFactory: (cfg) => new SshHestiaTransport(cfg as SshTargetConfig, runner),
     });
 
-    const client = new Client({ name: 'res-prompts-test', version: '0.3.0' });
+    const client = new Client({ name: 'res-prompts-test', version: '0.7.0' });
     const [cTx, sTx] = InMemoryTransport.createLinkedPair();
     await server.connect(sTx);
     await client.connect(cTx);
@@ -88,8 +92,13 @@ describe('MCP Resources, Prompts, and 3-layer hestia_get_guide', () => {
       await server.close();
     });
 
+    expect(STATIC_RESOURCE_COUNT).toBe(19);
     const resources = await client.listResources();
+    // 3 static resources + 16 bundled knowledge guides + 1 overlay guide = 20 listed entries
+    expect(resources.resources).toHaveLength(STATIC_RESOURCE_COUNT + 1);
     expect(resources.resources.some((r) => r.uri === 'hestia://capabilities')).toBe(true);
+    expect(resources.resources.some((r) => r.uri === 'hestia://audit/recent')).toBe(true);
+    expect(resources.resources.some((r) => r.uri === 'hestia://targets')).toBe(true);
     expect(resources.resources.some((r) => r.uri === 'hestia://knowledge/01-hestia-system-paths')).toBe(
       true,
     );
@@ -97,12 +106,43 @@ describe('MCP Resources, Prompts, and 3-layer hestia_get_guide', () => {
       true,
     );
 
+    const templates = await client.listResourceTemplates();
+    expect(templates.resourceTemplates).toHaveLength(1);
+    expect(templates.resourceTemplates[0]?.uriTemplate).toBe('hestia://knowledge/{topic}');
+
     const capRead = await client.readResource({ uri: 'hestia://capabilities' });
     const capParsed = JSON.parse((capRead.contents[0] as { text: string }).text) as {
       overlay: { enabled: boolean; guides: string[] };
     };
     expect(capParsed.overlay.enabled).toBe(true);
     expect(capParsed.overlay.guides).toContain('overlay-vps-notes');
+
+    const targetsRead = await client.readResource({ uri: 'hestia://targets' });
+    const targetsParsed = JSON.parse((targetsRead.contents[0] as { text: string }).text) as {
+      ok: boolean;
+      defaultTargetId: string;
+      enabledToolsets: string[];
+      auditLogEnabled: boolean;
+      targets: Array<{ id: string; transport: string; endpoint: string }>;
+    };
+    expect(targetsParsed.ok).toBe(true);
+    expect(targetsParsed.defaultTargetId).toBe('default');
+    expect(targetsParsed.enabledToolsets).toContain('serverops');
+    expect(targetsParsed.auditLogEnabled).toBe(false);
+    expect(targetsParsed.targets).toHaveLength(1);
+
+    await client.callTool({ name: 'hestia_list_users', arguments: {} });
+    const auditRead = await client.readResource({ uri: 'hestia://audit/recent' });
+    const auditParsed = JSON.parse((auditRead.contents[0] as { text: string }).text) as {
+      ok: boolean;
+      count: number;
+      events: Array<{ command: string; decision: string }>;
+    };
+    expect(auditParsed.ok).toBe(true);
+    expect(auditParsed.count).toBeGreaterThanOrEqual(1);
+    expect(auditParsed.events.some((e) => e.command === 'v-list-users' && e.decision === 'allow')).toBe(
+      true,
+    );
 
     const guideRead = await client.readResource({
       uri: 'hestia://knowledge/12-hestia-cli-reference',
@@ -135,7 +175,7 @@ describe('MCP Resources, Prompts, and 3-layer hestia_get_guide', () => {
     );
 
     const prompts = await client.listPrompts();
-    expect(prompts.prompts).toHaveLength(8);
+    expect(prompts.prompts).toHaveLength(10);
     expect(prompts.prompts.map((p) => p.name)).toEqual(
       expect.arrayContaining([
         'hestia_diagnose_exim',
@@ -146,6 +186,8 @@ describe('MCP Resources, Prompts, and 3-layer hestia_get_guide', () => {
         'hestia_routine_maintenance',
         'hestia_wordpress_security_checklist',
         'hestia_incident_triage',
+        'hestia_full_sre_audit',
+        'hestia_compromise_triage',
       ]),
     );
 
@@ -172,5 +214,17 @@ describe('MCP Resources, Prompts, and 3-layer hestia_get_guide', () => {
       arguments: { ip: '192.0.2.10', domain: 'example.com', targetId: 'default' },
     });
     expect(triagePrompt.messages[0]?.content.type).toBe('text');
+
+    const srePrompt = await client.getPrompt({
+      name: 'hestia_full_sre_audit',
+      arguments: { targetId: 'default' },
+    });
+    expect(srePrompt.messages[0]?.content.type).toBe('text');
+
+    const compPrompt = await client.getPrompt({
+      name: 'hestia_compromise_triage',
+      arguments: { ip: '192.0.2.20', domain: 'example.com', targetId: 'default' },
+    });
+    expect(compPrompt.messages[0]?.content.type).toBe('text');
   });
 });

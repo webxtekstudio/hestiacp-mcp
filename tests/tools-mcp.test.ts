@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { getHestiaExitCode } from '../src/catalog/exit-codes.js';
 import type { TargetConfig } from '../src/config/env.js';
 import { TargetRegistry } from '../src/config/target-registry.js';
+import { parseToolsets } from '../src/config/toolsets.js';
 import { REDACTED_MARKER } from '../src/security/redact.js';
 import { createHestiaMcpServer } from '../src/server.js';
 import { createHestiaExecutor } from '../src/tools/executor.js';
@@ -160,12 +161,12 @@ describe('HestiaCP MCP server and tools', () => {
     return { client, mock, registry };
   }
 
-  it('lists all 56 default read-only tools with readOnlyHint annotations', async () => {
+  it('lists all 63 default read-only tools with readOnlyHint annotations', async () => {
     const { client } = await setupConnectedClient();
     const result = await client.listTools();
     const names = result.tools.map((tool) => tool.name);
 
-    expect(names).toHaveLength(56);
+    expect(names).toHaveLength(63);
     expect(names).toEqual(
       expect.arrayContaining([
         'hestia_get_system_overview',
@@ -208,6 +209,13 @@ describe('HestiaCP MCP server and tools', () => {
         'hestia_php_fpm_status',
         'hestia_web_attack_digest',
         'hestia_wordpress_audit',
+        'hestia_deep_host_diagnostics',
+        'hestia_threat_hunt_snapshot',
+        'hestia_mail_deliverability_audit',
+        'hestia_vhost_http_probe',
+        'hestia_mariadb_health',
+        'hestia_fleet_health_matrix',
+        'hestia_recent_audit_events',
         'hestia_backup_verify_status',
         'hestia_search_commands',
         'hestia_describe_command',
@@ -508,7 +516,7 @@ describe('HestiaCP MCP server and tools', () => {
     expect(names).not.toContain('hestia_update_firewall');
     expect(names).not.toContain('hestia_clean_garbage');
     expect(names).not.toContain('hestia_harden_heal');
-    expect(listed.tools).toHaveLength(77);
+    expect(listed.tools).toHaveLength(84);
 
     const preview = await client.callTool({
       name: 'hestia_add_mail_account',
@@ -588,7 +596,7 @@ describe('HestiaCP MCP server and tools', () => {
 
     const listed = await client.listTools();
     const fullNames = listed.tools.map((tool) => tool.name);
-    expect(listed.tools).toHaveLength(98);
+    expect(listed.tools).toHaveLength(105);
     expect(fullNames).toEqual(
       expect.arrayContaining([
         'hestia_add_firewall_ban',
@@ -752,5 +760,97 @@ describe('HestiaCP MCP server and tools', () => {
       'INVALID_CONFIRMATION_TOKEN',
     );
     expect(fallbackSetup.mock.requests).toHaveLength(1);
+  });
+
+  it('filters tool registration to 33 tools under HESTIACP_TOOLSETS=minimal even when allowWrite=true', async () => {
+    const base = createApiTarget();
+    const writeTarget = createApiTarget({
+      policy: {
+        ...base.policy,
+        allowWrite: true,
+        allowDestructive: true,
+        allowSystem: true,
+      },
+    });
+    const registry = new TargetRegistry(writeTarget.policy, [writeTarget], {
+      enabledToolsets: parseToolsets('minimal'),
+    });
+    const mock = createMockTransport();
+    const server = createHestiaMcpServer({
+      registry,
+      transportFactory: mock.factory,
+      serverVersion: '0.7.0',
+    });
+
+    const client = new Client({ name: 'toolset-minimal-test', version: '0.7.0' });
+    const [cTx, sTx] = InMemoryTransport.createLinkedPair();
+    await server.connect(sTx);
+    await client.connect(cTx);
+    cleanups.push(async () => {
+      await client.close();
+      await server.close();
+    });
+
+    const listed = await client.listTools();
+    const names = listed.tools.map((tool) => tool.name);
+    expect(names).toHaveLength(33);
+    expect(names).toContain('hestia_list_users');
+    expect(names).toContain('hestia_get_guide');
+    expect(names).toContain('hestia_search_commands');
+    expect(names).toContain('hestia_describe_command');
+    expect(names).toContain('hestia_run_read');
+    expect(names).toContain('hestia_get_capabilities');
+    expect(names).not.toContain('hestia_run_write');
+    expect(names).not.toContain('hestia_add_web_domain');
+    expect(names).not.toContain('hestia_deep_host_diagnostics');
+    expect(names).not.toContain('hestia_tail_log');
+
+    const minimalCaps = await client.callTool({ name: 'hestia_get_capabilities', arguments: {} });
+    const minimalSurface = (
+      minimalCaps.structuredContent as {
+        surface: { totalTools: number; readOnlySurfaceOnly: boolean; diagnosticTools: number; serverOpsTools: number };
+      }
+    ).surface;
+    expect(minimalSurface.totalTools).toBe(33);
+    expect(minimalSurface.readOnlySurfaceOnly).toBe(true);
+    expect(minimalSurface.diagnosticTools).toBe(0);
+    expect(minimalSurface.serverOpsTools).toBe(0);
+  });
+
+  it('matches hestia_get_capabilities surface.totalTools to listed tools for default (63) and full-optin (105)', async () => {
+    const defaultSetup = await setupConnectedClient();
+    const defaultListed = await defaultSetup.client.listTools();
+    const defaultCaps = await defaultSetup.client.callTool({
+      name: 'hestia_get_capabilities',
+      arguments: {},
+    });
+    const defaultSurface = (
+      defaultCaps.structuredContent as { surface: { totalTools: number; readOnlySurfaceOnly: boolean } }
+    ).surface;
+    expect(defaultSurface.totalTools).toBe(defaultListed.tools.length);
+    expect(defaultSurface.totalTools).toBe(63);
+    expect(defaultSurface.readOnlySurfaceOnly).toBe(true);
+
+    const base = createApiTarget();
+    const fullTarget = createApiTarget({
+      policy: {
+        ...base.policy,
+        allowWrite: true,
+        allowDestructive: true,
+        allowSystem: true,
+      },
+    });
+    const fullSetup = await setupConnectedClient({ target: fullTarget });
+    const fullListed = await fullSetup.client.listTools();
+    const fullCaps = await fullSetup.client.callTool({
+      name: 'hestia_get_capabilities',
+      arguments: {},
+    });
+    const fullSurface = (
+      fullCaps.structuredContent as { surface: { totalTools: number; readOnlySurfaceOnly: boolean } }
+    ).surface;
+    expect(fullSurface.totalTools).toBe(fullListed.tools.length);
+    expect(fullSurface.totalTools).toBe(105);
+    expect(fullSurface.readOnlySurfaceOnly).toBe(false);
   });
 });

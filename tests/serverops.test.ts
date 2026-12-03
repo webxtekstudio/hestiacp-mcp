@@ -1,0 +1,627 @@
+import { Client, InMemoryTransport } from '@modelcontextprotocol/client';
+import { McpServer } from '@modelcontextprotocol/server';
+import { afterEach, describe, expect, it } from 'vitest';
+import { getHestiaExitCode } from '../src/catalog/exit-codes.js';
+import type { ApiTargetConfig, SshTargetConfig } from '../src/config/env.js';
+import { TargetRegistry } from '../src/config/target-registry.js';
+import { REDACTED_MARKER } from '../src/security/redact.js';
+import type { TargetPolicy } from '../src/security/types.js';
+import { createHestiaExecutor } from '../src/tools/executor.js';
+import { registerServerOpsTools, SERVEROPS_TOOL_COUNT } from '../src/tools/serverops.js';
+import { SshHestiaTransport, type SshCommandRunner } from '../src/transport/ssh-transport.js';
+import type { ExecutionRequest, ExecutionResult, HestiaTransport } from '../src/transport/types.js';
+
+function makePolicy(): TargetPolicy {
+  return {
+    allowWrite: false,
+    allowDestructive: false,
+    allowSystem: false,
+    allowNonInteractiveConfirm: false,
+    allowUnverifiedVersion: false,
+    allowInsecureHttp: false,
+    timeoutMs: 30_000,
+    longRunningTimeoutMs: 300_000,
+    maxOutputBytes: 1_048_576,
+  };
+}
+
+function makeSshTarget(id = 'default', expectedVersion = '1.10.10'): SshTargetConfig {
+  return {
+    id,
+    transport: 'ssh',
+    host: 'panel.example.test',
+    port: 22,
+    user: 'hestia-mcp',
+    sshExecMode: 'sudo',
+    strictHostKeyChecking: 'yes',
+    binDir: '/usr/local/hestia/bin',
+    expectedVersion,
+    policy: makePolicy(),
+  };
+}
+
+function makeApiTarget(id = 'default', expectedVersion = '1.10.10'): ApiTargetConfig {
+  return {
+    id,
+    transport: 'api',
+    apiUrl: 'https://panel.example.test:8083',
+    accessKey: 'api-access-key-secret',
+    secretKey: 'api-secret-key-secret',
+    expectedVersion,
+    policy: makePolicy(),
+  };
+}
+
+describe('serverops read-only tools', () => {
+  const cleanups: Array<() => Promise<void>> = [];
+
+  afterEach(async () => {
+    while (cleanups.length > 0) {
+      const fn = cleanups.pop();
+      if (fn) await fn();
+    }
+  });
+
+  async function setupSshServerOps(
+    handler: (cmd: string) => { exitCode: number; stdout: string; stderr: string },
+  ) {
+    const executed: string[] = [];
+    const runner: SshCommandRunner = async (_file, argv) => {
+      const cmd = argv[argv.length - 1] ?? '';
+      executed.push(cmd);
+      if (cmd.includes('hestia.conf')) {
+        return { exitCode: 0, stdout: "VERSION='1.10.10'\n", stderr: '' };
+      }
+      return handler(cmd);
+    };
+
+    const target = makeSshTarget();
+    const registry = new TargetRegistry(target.policy, [target]);
+    const executor = createHestiaExecutor({
+      registry,
+      transportFactory: (cfg) => new SshHestiaTransport(cfg as SshTargetConfig, runner),
+    });
+    const server = new McpServer(
+      { name: 'serverops-test', version: '0.7.0' },
+      { capabilities: { tools: { listChanged: false } } },
+    );
+    registerServerOpsTools(server, registry, executor);
+
+    const client = new Client({ name: 'serverops-client', version: '0.7.0' });
+    const [cTx, sTx] = InMemoryTransport.createLinkedPair();
+    await server.connect(sTx);
+    await client.connect(cTx);
+
+    cleanups.push(async () => {
+      await client.close();
+      await server.close();
+      await executor.close();
+    });
+
+    return { client, executed, executor };
+  }
+
+  async function setupApiServerOps() {
+    const target = makeApiTarget();
+    const registry = new TargetRegistry(target.policy, [target]);
+    const executor = createHestiaExecutor({
+      registry,
+      transportFactory: () =>
+        ({
+          kind: 'api',
+          targetId: target.id,
+          async detectVersion() {
+            return '1.10.10';
+          },
+          async execute(req: ExecutionRequest): Promise<ExecutionResult> {
+            return {
+              ok: true,
+              transport: 'api',
+              targetId: target.id,
+              command: req.command.name,
+              exitCode: 0,
+              exitCodeInfo: getHestiaExitCode(0),
+              stdout: '{}',
+              stderr: '',
+              truncated: false,
+              durationMs: 1,
+            };
+          },
+        }) satisfies HestiaTransport,
+    });
+    const server = new McpServer(
+      { name: 'serverops-api-test', version: '0.7.0' },
+      { capabilities: { tools: { listChanged: false } } },
+    );
+    registerServerOpsTools(server, registry, executor);
+
+    const client = new Client({ name: 'serverops-api-client', version: '0.7.0' });
+    const [cTx, sTx] = InMemoryTransport.createLinkedPair();
+    await server.connect(sTx);
+    await client.connect(cTx);
+
+    cleanups.push(async () => {
+      await client.close();
+      await server.close();
+      await executor.close();
+    });
+
+    return { client };
+  }
+
+  it('registers all 7 ServerOps tools with readOnlyHint annotations', async () => {
+    const { client } = await setupSshServerOps(() => ({ exitCode: 0, stdout: '', stderr: '' }));
+    const listed = await client.listTools();
+    expect(listed.tools).toHaveLength(SERVEROPS_TOOL_COUNT);
+    expect(listed.tools.map((t) => t.name).sort()).toEqual([
+      'hestia_deep_host_diagnostics',
+      'hestia_fleet_health_matrix',
+      'hestia_mail_deliverability_audit',
+      'hestia_mariadb_health',
+      'hestia_recent_audit_events',
+      'hestia_threat_hunt_snapshot',
+      'hestia_vhost_http_probe',
+    ]);
+    for (const tool of listed.tools) {
+      expect(tool.annotations?.readOnlyHint).toBe(true);
+      expect(tool.annotations?.destructiveHint).toBe(false);
+    }
+  });
+
+  it('hestia_deep_host_diagnostics parses all markers, flags read-only mounts/OOM/reboot, and requires SSH', async () => {
+    const { client } = await setupSshServerOps((cmd) => {
+      if (cmd.includes('---INODES---')) {
+        return {
+          exitCode: 0,
+          stdout: [
+            '---INODES---',
+            'Filesystem      Inodes  IUsed   IFree IUse% Mounted on',
+            '/dev/sda1      5242880 4600000 642880  88% /',
+            '---MOUNTS---',
+            '/ ro,relatime',
+            '/home rw,relatime',
+            '---PSI---',
+            '==> /proc/pressure/cpu <==',
+            'some avg10=30.50 avg60=12.00 avg300=5.00 total=1000',
+            '==> /proc/pressure/memory <==',
+            'some avg10=1.20 avg60=0.80 avg300=0.40 total=200',
+            'full avg10=0.10 avg60=0.05 avg300=0.01 total=10',
+            '==> /proc/pressure/io <==',
+            'some avg10=2.00 avg60=1.00 avg300=0.50 total=300',
+            'full avg10=0.50 avg60=0.25 avg300=0.10 total=50',
+            '---TIME---',
+            'NTPSynchronized=no',
+            'Timezone=UTC',
+            '---REBOOT---',
+            'REBOOT_REQUIRED=yes',
+            'linux-image-6.8.0-generic',
+            '---OOM---',
+            'kernel: Out of memory: Killed process 1234 (php-fpm8.4)',
+            '---VARLOG---',
+            '2560\t/var/log',
+          ].join('\n'),
+          stderr: '',
+        };
+      }
+      return { exitCode: 0, stdout: '', stderr: '' };
+    });
+
+    const res = await client.callTool({ name: 'hestia_deep_host_diagnostics', arguments: {} });
+    expect(res.isError).not.toBe(true);
+    const data = res.structuredContent as {
+      inodes: Array<{ mount: string; iusePct: number }>;
+      readOnlyMountsCount: number;
+      psi: { cpu: { someAvg10: number } };
+      ntpSynchronized: boolean;
+      timezone: string;
+      rebootRequired: boolean;
+      rebootPackages: string[];
+      oomKills24hCount: number;
+      varLogSizeMb: number;
+      warnings: string[];
+    };
+    expect(data.inodes).toHaveLength(1);
+    expect(data.inodes[0]?.iusePct).toBe(88);
+    expect(data.readOnlyMountsCount).toBe(1);
+    expect(data.psi.cpu.someAvg10).toBe(30.5);
+    expect(data.ntpSynchronized).toBe(false);
+    expect(data.timezone).toBe('UTC');
+    expect(data.rebootRequired).toBe(true);
+    expect(data.rebootPackages).toEqual(['linux-image-6.8.0-generic']);
+    expect(data.oomKills24hCount).toBe(1);
+    expect(data.varLogSizeMb).toBe(2560);
+    expect(data.warnings.length).toBeGreaterThanOrEqual(5);
+    expect((res.content[0] as { text: string }).text).toContain('[UNTRUSTED DATA]');
+
+    const { client: apiClient } = await setupApiServerOps();
+    const apiRes = await apiClient.callTool({ name: 'hestia_deep_host_diagnostics', arguments: {} });
+    expect(apiRes.isError).toBe(true);
+    expect((apiRes.structuredContent as { reasonCode: string }).reasonCode).toBe(
+      'SSH_TRANSPORT_REQUIRED',
+    );
+  });
+
+  it('hestia_threat_hunt_snapshot flags exposed internal ports and compromise indicators without reading file contents', async () => {
+    const { client } = await setupSshServerOps((cmd) => {
+      if (cmd.includes('---SOCKETS---')) {
+        return {
+          exitCode: 0,
+          stdout: [
+            '---SOCKETS---',
+            'Netid State  Recv-Q Send-Q Local Address:Port Peer Address:Port Process',
+            'tcp   LISTEN 0      80     127.0.0.1:3306     0.0.0.0:*        users:(("mariadbd",pid=100,fd=20))',
+            'tcp   LISTEN 0      80     0.0.0.0:3306       0.0.0.0:*        users:(("mariadbd",pid=100,fd=21))',
+            'tcp   LISTEN 0      511    [::]:6379          [::]:*           users:(("redis-server",pid=200,fd=6))',
+            'tcp   LISTEN 0      128    0.0.0.0:443        0.0.0.0:*        users:(("nginx",pid=300,fd=8))',
+            '---FILELESS---',
+            '/memfd:evil (deleted)',
+            '---KTHREAD_MASQ---',
+            '9999 1 [kworker/0:9]',
+            '---LD_PRELOAD---',
+            '128 0644 root:root',
+            '---TMP_EXEC---',
+            '/tmp/.hidden_bin',
+            '---UPLOADS_PHP---',
+            '/home/admin/web/example.com/public_html/wp-content/uploads/shell.php',
+            '---PERSISTENCE_48H---',
+            '/etc/cron.d/backdoor',
+          ].join('\n'),
+          stderr: '',
+        };
+      }
+      return { exitCode: 0, stdout: '', stderr: '' };
+    });
+
+    const res = await client.callTool({ name: 'hestia_threat_hunt_snapshot', arguments: {} });
+    expect(res.isError).not.toBe(true);
+    const data = res.structuredContent as {
+      listeningSocketsCount: number;
+      publicInternalPortBindings: Array<{ port: number; localAddress: string }>;
+      filelessExecutables: string[];
+      kernelThreadMasquerades: string[];
+      ldSoPreloadPresent: boolean;
+      tmpExecutables: string[];
+      uploadsPhpFiles: string[];
+      recentPersistenceChanges: string[];
+      findingsCount: number;
+    };
+    expect(data.listeningSocketsCount).toBe(4);
+    expect(data.publicInternalPortBindings.map((p) => p.port)).toEqual([3306, 6379]);
+    expect(data.filelessExecutables).toEqual(['/memfd:evil (deleted)']);
+    expect(data.kernelThreadMasquerades).toEqual(['9999 1 [kworker/0:9]']);
+    expect(data.ldSoPreloadPresent).toBe(true);
+    expect(data.tmpExecutables).toEqual(['/tmp/.hidden_bin']);
+    expect(data.uploadsPhpFiles).toHaveLength(1);
+    expect(data.recentPersistenceChanges).toEqual(['/etc/cron.d/backdoor']);
+    expect(data.findingsCount).toBe(8);
+  });
+
+  it('hestia_mail_deliverability_audit evaluates Exim, ClamAV age, DNS records, RBL classifications, and rejects non-IPv4', async () => {
+    const staleEpoch = Math.floor(Date.now() / 1000) - 10 * 86_400;
+    const { client } = await setupSshServerOps((cmd) => {
+      if (cmd.includes('---PANICLOG_BYTES---')) {
+        return {
+          exitCode: 0,
+          stdout: [
+            '---PANICLOG_BYTES---',
+            '0',
+            '---EXIM_FROZEN---',
+            '2',
+            '---EXIM_QUEUE---',
+            '5',
+            '---CLAMAV_MTIME---',
+            String(staleEpoch),
+            '---HOST_IPS---',
+            '127.0.0.1 203.0.113.10',
+          ].join('\n'),
+          stderr: '',
+        };
+      }
+      if (cmd.includes('dig +short')) {
+        return {
+          exitCode: 0,
+          stdout: [
+            '---SPF---',
+            '"v=spf1 mx -all"',
+            '---DMARC---',
+            '---DKIM---',
+            '"v=DKIM1; k=rsa; p=ABC"',
+            '---MX---',
+            '10 mail.example.com.',
+            '---RBL:zen.spamhaus.org---',
+            '127.255.255.254',
+            '---RBL:bl.spamcop.net---',
+            '---RBL:b.barracudacentral.org---',
+          ].join('\n'),
+          stderr: '',
+        };
+      }
+      return { exitCode: 0, stdout: '', stderr: '' };
+    });
+
+    const res = await client.callTool({
+      name: 'hestia_mail_deliverability_audit',
+      arguments: { domain: 'example.com', checkRbl: true },
+    });
+    expect(res.isError).not.toBe(true);
+    const data = res.structuredContent as {
+      status: string;
+      paniclogBytes: number;
+      eximFrozenCount: number;
+      eximQueueCount: number;
+      clamavDbAgeDays: number;
+      checkedIpv4: string;
+      dns: { spfPresent: boolean; dmarcPresent: boolean; dkimPresent: boolean; mxPresent: boolean };
+      rblRateLimitedZones: string[];
+      rblListedZones: string[];
+      rblCleanZones: string[];
+    };
+    expect(data.status).toBe('warning');
+    expect(data.paniclogBytes).toBe(0);
+    expect(data.eximFrozenCount).toBe(2);
+    expect(data.eximQueueCount).toBe(5);
+    expect(data.clamavDbAgeDays).toBeGreaterThanOrEqual(9.9);
+    expect(data.checkedIpv4).toBe('203.0.113.10');
+    expect(data.dns.spfPresent).toBe(true);
+    expect(data.dns.dmarcPresent).toBe(false);
+    expect(data.dns.dkimPresent).toBe(true);
+    expect(data.dns.mxPresent).toBe(true);
+    expect(data.rblRateLimitedZones).toEqual(['zen.spamhaus.org']);
+    expect(data.rblListedZones).toEqual([]);
+    expect(data.rblCleanZones).toEqual(['bl.spamcop.net', 'b.barracudacentral.org']);
+
+    const badIpRes = await client.callTool({
+      name: 'hestia_mail_deliverability_audit',
+      arguments: { ip: '2001:db8::1' },
+    });
+    expect(badIpRes.isError).toBe(true);
+    expect((badIpRes.structuredContent as { reasonCode: string }).reasonCode).toBe(
+      'INVALID_ARGUMENTS',
+    );
+  });
+
+  it('hestia_vhost_http_probe enumerates domains with cap, detects CMS error markers without raw HTML, and validates inputs', async () => {
+    const { client } = await setupSshServerOps((cmd) => {
+      if (cmd.includes('v-list-users')) {
+        return { exitCode: 0, stdout: JSON.stringify({ admin: {} }), stderr: '' };
+      }
+      if (cmd.includes('v-list-web-domains')) {
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify({
+            'ok.example.com': {},
+            'broken.example.com': {},
+            'extra.example.com': {},
+          }),
+          stderr: '',
+        };
+      }
+      if (cmd.includes('broken.example.com')) {
+        return {
+          exitCode: 0,
+          stdout:
+            '<html><body>Error establishing a database connection SECRET_HTML</body></html>\n__VHOST_META__500|0.250',
+          stderr: '',
+        };
+      }
+      return {
+        exitCode: 0,
+        stdout: '<html><body>Welcome SECRET_HTML</body></html>\n__VHOST_META__200|0.030',
+        stderr: '',
+      };
+    });
+
+    const res = await client.callTool({
+      name: 'hestia_vhost_http_probe',
+      arguments: { maxDomains: 2 },
+    });
+    expect(res.isError).not.toBe(true);
+    expect(JSON.stringify(res)).not.toContain('SECRET_HTML');
+    const data = res.structuredContent as {
+      probedCount: number;
+      healthyCount: number;
+      failingCount: number;
+      truncatedByLimit: boolean;
+      results: Array<{ domain: string; healthy: boolean; httpCode: number; hasDbConnectionError: boolean }>;
+    };
+    expect(data.probedCount).toBe(2);
+    expect(data.healthyCount).toBe(1);
+    expect(data.failingCount).toBe(1);
+    expect(data.truncatedByLimit).toBe(true);
+    expect(data.results.find((r) => r.domain === 'broken.example.com')?.hasDbConnectionError).toBe(
+      true,
+    );
+
+    const badDomain = await client.callTool({
+      name: 'hestia_vhost_http_probe',
+      arguments: { domain: '*.example.com' },
+    });
+    expect(badDomain.isError).toBe(true);
+    expect((badDomain.structuredContent as { reasonCode: string }).reasonCode).toBe(
+      'INVALID_ARGUMENTS',
+    );
+  });
+
+  it('hestia_mariadb_health parses ping, status metrics, connection utilization, and crash markers', async () => {
+    const { client } = await setupSshServerOps((cmd) => {
+      if (cmd.includes('---PING---')) {
+        return {
+          exitCode: 0,
+          stdout: [
+            '---PING---',
+            'mysqld is alive',
+            '---STATUS---',
+            'Aborted_connects\t4',
+            'Max_used_connections\t95',
+            'Questions\t120000',
+            'Slow_queries\t12',
+            'Threads_connected\t85',
+            'Uptime\t86400',
+            'max_connections\t100',
+            '---CRASHES_24H---',
+            'InnoDB: Error in tablespace',
+          ].join('\n'),
+          stderr: '',
+        };
+      }
+      return { exitCode: 0, stdout: '', stderr: '' };
+    });
+
+    const res = await client.callTool({ name: 'hestia_mariadb_health', arguments: {} });
+    expect(res.isError).not.toBe(true);
+    const data = res.structuredContent as {
+      alive: boolean;
+      threadsConnected: number;
+      maxUsedConnections: number;
+      maxConnections: number;
+      connectionUtilizationPct: number;
+      slowQueries: number;
+      uptimeSeconds: number;
+      crashMarkers24h: string[];
+      warnings: string[];
+    };
+    expect(data.alive).toBe(true);
+    expect(data.threadsConnected).toBe(85);
+    expect(data.maxUsedConnections).toBe(95);
+    expect(data.maxConnections).toBe(100);
+    expect(data.connectionUtilizationPct).toBe(85);
+    expect(data.slowQueries).toBe(12);
+    expect(data.uptimeSeconds).toBe(86400);
+    expect(data.crashMarkers24h).toEqual(['InnoDB: Error in tablespace']);
+    expect(data.warnings).toHaveLength(2);
+  });
+
+  it('hestia_fleet_health_matrix probes API and SSH targets concurrently, detects drift, and redacts errors', async () => {
+    const t1 = makeApiTarget('node-api-ok', '1.10.10');
+    const t2 = makeSshTarget('node-ssh-drift', '1.10.10');
+    const t3 = makeApiTarget('node-api-down', '1.10.10');
+    const registry = new TargetRegistry(t1.policy, [t1, t2, t3]);
+
+    const executor = createHestiaExecutor({
+      registry,
+      transportFactory: (cfg) => ({
+        kind: cfg.transport,
+        targetId: cfg.id,
+        async detectVersion() {
+          if (cfg.id === 'node-ssh-drift') return '1.9.4';
+          if (cfg.id === 'node-api-down') return null;
+          return '1.10.10';
+        },
+        async execute(req: ExecutionRequest): Promise<ExecutionResult> {
+          if (cfg.id === 'node-api-down') {
+            throw new Error('connect failed with api-secret-key-secret');
+          }
+          if (req.command.name === 'v-list-sys-services') {
+            return {
+              ok: true,
+              transport: cfg.transport,
+              targetId: cfg.id,
+              command: req.command.name,
+              exitCode: 0,
+              exitCodeInfo: getHestiaExitCode(0),
+              stdout: JSON.stringify({ nginx: { STATE: 'running' }, exim4: { STATE: 'stopped' } }),
+              stderr: '',
+              truncated: false,
+              durationMs: 1,
+            };
+          }
+          return {
+            ok: true,
+            transport: cfg.transport,
+            targetId: cfg.id,
+            command: req.command.name,
+            exitCode: 0,
+            exitCodeInfo: getHestiaExitCode(0),
+            stdout: JSON.stringify({ '192.0.2.50': { CHAIN: 'SSH' } }),
+            stderr: '',
+            truncated: false,
+            durationMs: 1,
+          };
+        },
+      }),
+    });
+
+    const server = new McpServer(
+      { name: 'fleet-test', version: '0.7.0' },
+      { capabilities: { tools: { listChanged: false } } },
+    );
+    registerServerOpsTools(server, registry, executor);
+    const client = new Client({ name: 'fleet-client', version: '0.7.0' });
+    const [cTx, sTx] = InMemoryTransport.createLinkedPair();
+    await server.connect(sTx);
+    await client.connect(cTx);
+
+    cleanups.push(async () => {
+      await client.close();
+      await server.close();
+      await executor.close();
+    });
+
+    const res = await client.callTool({ name: 'hestia_fleet_health_matrix', arguments: {} });
+    expect(res.isError).not.toBe(true);
+    expect(JSON.stringify(res)).not.toContain('api-secret-key-secret');
+
+    const data = res.structuredContent as {
+      totalTargets: number;
+      reachableCount: number;
+      unreachableCount: number;
+      versionDriftCount: number;
+      targets: Array<{
+        targetId: string;
+        reachable: boolean;
+        versionDrift: boolean;
+        servicesRunning: number | null;
+        activeBansCount: number | null;
+        error?: string;
+      }>;
+    };
+    expect(data.totalTargets).toBe(3);
+    expect(data.reachableCount).toBe(2);
+    expect(data.unreachableCount).toBe(1);
+    expect(data.versionDriftCount).toBe(1);
+    const downNode = data.targets.find((t) => t.targetId === 'node-api-down');
+    expect(downNode?.reachable).toBe(false);
+    expect(downNode?.error).toContain(REDACTED_MARKER);
+  });
+
+  it('hestia_recent_audit_events returns redacted audit events filtered by targetId and decision', async () => {
+    const { client, executor } = await setupSshServerOps(() => ({
+      exitCode: 0,
+      stdout: JSON.stringify({ admin: {} }),
+      stderr: '',
+    }));
+
+    await executor.execute({
+      targetId: 'default',
+      commandName: 'v-list-users',
+      rawArgs: ['json'],
+    });
+    await executor.execute({
+      targetId: 'default',
+      commandName: 'v-list-access-key',
+      rawArgs: ['json'],
+    });
+
+    const allEvents = await client.callTool({
+      name: 'hestia_recent_audit_events',
+      arguments: { limit: 10 },
+    });
+    expect(allEvents.isError).not.toBe(true);
+    const allData = allEvents.structuredContent as {
+      count: number;
+      events: Array<{ decision: string; command: string }>;
+    };
+    expect(allData.count).toBe(2);
+
+    const deniedOnly = await client.callTool({
+      name: 'hestia_recent_audit_events',
+      arguments: { limit: 10, targetId: 'default', decision: 'deny' },
+    });
+    const deniedData = deniedOnly.structuredContent as {
+      count: number;
+      events: Array<{ decision: string; command: string }>;
+    };
+    expect(deniedData.count).toBe(1);
+    expect(deniedData.events[0]?.command).toBe('v-list-access-key');
+  });
+});

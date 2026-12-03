@@ -11,7 +11,9 @@
         "HESTIACP_SSH_EXEC_MODE": "sudo",
         "HESTIACP_SSH_STRICT_HOST_KEY_CHECKING": "yes",
         "HESTIACP_SSH_PRIVATE_KEY_PATH": "/etc/hestiacp-mcp/keys/id_ed25519",
-        "HESTIACP_SSH_KNOWN_HOSTS_PATH": "/etc/hestiacp-mcp/known_hosts"
+        "HESTIACP_SSH_KNOWN_HOSTS_PATH": "/etc/hestiacp-mcp/known_hosts",
+        "HESTIACP_TOOLSETS": "ops",
+        "HESTIACP_AUDIT_LOG": "/var/log/hestiacp-mcp/audit.jsonl"
       }
     },
     "hestiacp-api-readonly": {
@@ -21,7 +23,8 @@
         "HESTIACP_TRANSPORT": "api",
         "HESTIACP_API_URL": "https://panel.example.com:8083",
         "HESTIACP_ACCESS_KEY": "REPLACE_WITH_ACCESS_KEY",
-        "HESTIACP_SECRET_KEY": "REPLACE_WITH_SECRET_KEY"
+        "HESTIACP_SECRET_KEY": "REPLACE_WITH_SECRET_KEY",
+        "HESTIACP_TOOLSETS": "minimal"
       }
     },
     "hestiacp-multi-server": {
@@ -30,6 +33,8 @@
       "env": {
         "HESTIACP_SERVERS_FILE": "/etc/hestiacp-mcp/servers.json",
         "HESTIACP_OVERLAY_DIR": "/etc/hestiacp-mcp/overlay",
+        "HESTIACP_TOOLSETS": "all",
+        "HESTIACP_AUDIT_LOG": "/var/log/hestiacp-mcp/audit.jsonl",
         "STAGING_HESTIA_ACCESS_KEY": "REPLACE_WITH_STAGING_ACCESS_KEY",
         "STAGING_HESTIA_SECRET_KEY": "REPLACE_WITH_STAGING_SECRET_KEY"
       }

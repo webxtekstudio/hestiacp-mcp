@@ -11,10 +11,17 @@ import type { RiskClass } from '../catalog/types.js';
 import { COMMAND_DOMAINS, RISK_CLASSES } from '../catalog/types.js';
 import type { TargetRegistry } from '../config/target-registry.js';
 import { countCuratedMutationTools, CURATED_TOOL_COUNT } from './curated/index.js';
+import { DIAGNOSTIC_TOOL_COUNT } from './diagnostics.js';
 import type { HestiaExecutor } from './executor.js';
+import { FORENSICS_TOOL_COUNT } from './forensics.js';
 import { GUIDE_TOOL_COUNT } from './guide-tool.js';
 import { buildExecutorMcpContext, clientSupportsFormElicitation } from './mcp-context.js';
-import { UPGRADE_ASSISTANT_TOOL_COUNT, USEFUL_TOOLS_COUNT } from './useful-tools/index.js';
+import { SERVEROPS_TOOL_COUNT } from './serverops.js';
+import {
+  countToolkitMutationTools,
+  UPGRADE_ASSISTANT_TOOL_COUNT,
+  USEFUL_TOOLS_COUNT,
+} from './useful-tools/index.js';
 
 const META_READ_ANNOTATIONS: ToolAnnotations = {
   readOnlyHint: true,
@@ -369,27 +376,49 @@ export function registerMetaTools(
       const targets = registry.listRedactedSummaries();
       const effectiveCaps = registry.getEffectiveSurfaceCapabilities();
       const overlay = registry.getOverlay();
-      const overlayTools =
-        (overlay.commands.length > 0 ? 2 : 0) + (overlay.statusFiles.length > 0 ? 1 : 0);
-      const toolkitAndGuideTools =
-        USEFUL_TOOLS_COUNT + UPGRADE_ASSISTANT_TOOL_COUNT + GUIDE_TOOL_COUNT;
-      const curatedMutationTools = countCuratedMutationTools(effectiveCaps);
+      const coreEnabled = registry.isToolsetEnabled('core');
+      const diagnosticsEnabled = registry.isToolsetEnabled('diagnostics');
+      const forensicsEnabled = registry.isToolsetEnabled('forensics');
+      const serverOpsEnabled = registry.isToolsetEnabled('serverops');
+      const toolkitEnabled = registry.isToolsetEnabled('toolkit');
+      const upgradeEnabled = registry.isToolsetEnabled('upgrade');
+      const knowledgeEnabled = registry.isToolsetEnabled('knowledge');
+      const overlayEnabled = registry.isToolsetEnabled('overlay');
+      const mutationsEnabled = registry.isToolsetEnabled('mutations');
+
+      const curatedReadTools = coreEnabled ? CURATED_TOOL_COUNT : 0;
+      const curatedMutationTools = mutationsEnabled ? countCuratedMutationTools(effectiveCaps) : 0;
+      const diagnosticTools = diagnosticsEnabled ? DIAGNOSTIC_TOOL_COUNT : 0;
+      const forensicsTools = forensicsEnabled ? FORENSICS_TOOL_COUNT : 0;
+      const serverOpsTools = serverOpsEnabled ? SERVEROPS_TOOL_COUNT : 0;
+      const toolkitReadTools = toolkitEnabled ? USEFUL_TOOLS_COUNT : 0;
+      const toolkitMutationTools = mutationsEnabled ? countToolkitMutationTools(effectiveCaps) : 0;
+      const upgradeTools = upgradeEnabled ? UPGRADE_ASSISTANT_TOOL_COUNT : 0;
+      const guideTools = knowledgeEnabled ? GUIDE_TOOL_COUNT : 0;
+      const overlayTools = overlayEnabled
+        ? (overlay.commands.length > 0 ? 2 : 0) + (overlay.statusFiles.length > 0 ? 1 : 0)
+        : 0;
       const metaTools =
         4 +
-        (effectiveCaps.allowWrite ? 1 : 0) +
-        (effectiveCaps.allowDestructive ? 1 : 0) +
-        (effectiveCaps.allowSystem ? 1 : 0);
+        (mutationsEnabled && effectiveCaps.allowWrite ? 1 : 0) +
+        (mutationsEnabled && effectiveCaps.allowDestructive ? 1 : 0) +
+        (mutationsEnabled && effectiveCaps.allowSystem ? 1 : 0);
       const readOnlySurfaceOnly =
-        !effectiveCaps.allowWrite &&
-        !effectiveCaps.allowDestructive &&
-        !effectiveCaps.allowSystem &&
-        !overlay.commands.some((cmd) => cmd.risk !== 'read');
+        !(mutationsEnabled && (effectiveCaps.allowWrite || effectiveCaps.allowDestructive || effectiveCaps.allowSystem)) &&
+        !(overlayEnabled && overlay.commands.some((cmd) => cmd.risk !== 'read'));
       const totalTools =
-        CURATED_TOOL_COUNT +
+        curatedReadTools +
         curatedMutationTools +
+        diagnosticTools +
+        forensicsTools +
+        serverOpsTools +
         metaTools +
-        toolkitAndGuideTools +
+        toolkitReadTools +
+        toolkitMutationTools +
+        upgradeTools +
+        guideTools +
         overlayTools;
+      const enabledToolsets = effectiveCaps.enabledToolsets ?? [...registry.getEnabledToolsets()];
       const elicitationSupportedByClient = clientSupportsFormElicitation(server, ctx);
 
       const payload = {
@@ -405,12 +434,19 @@ export function registerMetaTools(
           guideCount: overlay.guides.length,
         },
         surface: {
-          curatedTools: CURATED_TOOL_COUNT + curatedMutationTools,
-          curatedReadTools: CURATED_TOOL_COUNT,
+          enabledToolsets,
+          curatedTools: curatedReadTools + curatedMutationTools,
+          curatedReadTools,
           curatedMutationTools,
+          diagnosticTools,
+          forensicsTools,
+          serverOpsTools,
           metaTools,
-          toolkitAndUpgradeTools: USEFUL_TOOLS_COUNT + UPGRADE_ASSISTANT_TOOL_COUNT,
-          guideTools: GUIDE_TOOL_COUNT,
+          toolkitReadTools,
+          toolkitMutationTools,
+          upgradeTools,
+          toolkitAndUpgradeTools: toolkitReadTools + toolkitMutationTools + upgradeTools,
+          guideTools,
           overlayTools,
           totalTools,
           readOnlySurfaceOnly,
@@ -427,7 +463,8 @@ export function registerMetaTools(
 
       const text = [
         `HestiaCP Catalog: ${catalog.total} commands (verified ${catalog.verifiedHestiaVersion})`,
-        `Surface: ${totalTools} total tools (${CURATED_TOOL_COUNT} curated read, ${curatedMutationTools} curated mutation, ${metaTools} meta, ${toolkitAndGuideTools} toolkit/upgrade/guide, ${overlayTools} overlay)`,
+        `Surface: ${totalTools} total tools (${curatedReadTools} curated read, ${curatedMutationTools} curated mutation, ${diagnosticTools} diagnostics, ${forensicsTools} forensics, ${serverOpsTools} serverops, ${metaTools} meta, ${toolkitReadTools + toolkitMutationTools} toolkit, ${upgradeTools} upgrade, ${guideTools} guide, ${overlayTools} overlay)`,
+        `Enabled Toolsets: ${enabledToolsets.join(', ')}`,
         `Default Target: ${registry.getDefaultTargetId()} | Default Policy: write=${defaultPolicy.allowWrite}, destructive=${defaultPolicy.allowDestructive}, system=${defaultPolicy.allowSystem}, nonInteractiveConfirm=${defaultPolicy.allowNonInteractiveConfirm}, unverifiedVersion=${defaultPolicy.allowUnverifiedVersion}`,
         `Client Elicitation: ${elicitationSupportedByClient}`,
         `Targets: ${targetSummary}`,
