@@ -1,8 +1,8 @@
-import { lstatSync, readFileSync } from 'node:fs';
 import { z } from 'zod';
-import { safeJsonParse } from '../transport/api-transport.js';
+import { safeJsonParse, validateHestiaApiUrl } from '../transport/api-transport.js';
 import type { TargetPolicy } from '../security/types.js';
 import type { TargetConfig } from './env.js';
+import { readSafeLocalFile } from './safe-fs.js';
 
 const MAX_SERVERS_FILE_BYTES = 262_144;
 const MAX_TARGETS = 64;
@@ -118,22 +118,12 @@ export function loadServersFile(
     readonly skipPosixPermissionCheck?: boolean;
   },
 ): LoadedServersFile {
-  const stat = lstatSync(filePath);
-  if (stat.isSymbolicLink() || !stat.isFile()) {
-    throw new Error(`HESTIACP_SERVERS_FILE must be a regular non-symlink file: ${filePath}`);
-  }
-  if (stat.size > MAX_SERVERS_FILE_BYTES) {
-    throw new Error(`HESTIACP_SERVERS_FILE exceeds maximum size (${MAX_SERVERS_FILE_BYTES} bytes).`);
-  }
-  if (!options.skipPosixPermissionCheck && process.platform !== 'win32') {
-    if ((stat.mode & 0o077) !== 0) {
-      throw new Error(
-        `HESTIACP_SERVERS_FILE permissions are too open (${(stat.mode & 0o777).toString(8)}). Restrict to 0600 or 0400.`,
-      );
-    }
-  }
-
-  const rawText = readFileSync(filePath, 'utf8');
+  const rawText = readSafeLocalFile(filePath, {
+    maxBytes: MAX_SERVERS_FILE_BYTES,
+    maxOpenMask: 0o077,
+    skipPosixPermissionCheck: options.skipPosixPermissionCheck,
+    label: 'HESTIACP_SERVERS_FILE',
+  });
   const parsedJson = safeJsonParse(rawText);
   const parsed = ServersFileSchema.parse(parsedJson);
 
@@ -154,15 +144,7 @@ export function loadServersFile(
     const expectedVersion = profile.expectedVersion ?? fallbackVersion;
 
     if (profile.transport === 'api') {
-      const url = new URL(profile.apiUrl);
-      if (url.protocol !== 'https:' && url.protocol !== 'http:') {
-        throw new Error(`Target "${id}" has unsupported API protocol: ${url.protocol}`);
-      }
-      if (url.protocol === 'http:' && !policy.allowInsecureHttp) {
-        throw new Error(
-          `Target "${id}" uses insecure http:// without policy.allowInsecureHttp=true.`,
-        );
-      }
+      const sanitizedApiUrl = validateHestiaApiUrl(profile.apiUrl, policy.allowInsecureHttp);
       const accessKey = resolveEnvSecret(
         profile.accessKey,
         profile.accessKeyEnv,
@@ -180,7 +162,7 @@ export function loadServersFile(
       targets.push({
         id,
         transport: 'api',
-        apiUrl: profile.apiUrl,
+        apiUrl: sanitizedApiUrl,
         accessKey,
         secretKey,
         expectedVersion,

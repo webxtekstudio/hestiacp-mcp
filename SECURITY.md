@@ -2,36 +2,43 @@
 
 ## Threat Model & Design Principles
 
-`hestiacp-mcp` is designed to mediate administrative access to HestiaCP servers from MCP clients without exposing unrestricted shell execution or secret material.
+`hestiacp-mcp` (`v0.4.0`) is designed to mediate administrative access to HestiaCP servers from MCP clients over `stdio` without exposing unrestricted shell execution or secret material.
 
 ### 1. Fail-Closed Execution Policy
 
 - **Read-only by default:** All mutating risk classes (`write`, `destructive`, `system`) are denied unless explicitly enabled on the target policy (`HESTIACP_ALLOW_WRITE`, `HESTIACP_ALLOW_DESTRUCTIVE`, `HESTIACP_ALLOW_SYSTEM`).
-- **Risk-isolated surfaces:** Default registration exposes only the 17 curated read tools and 4 read/catalog meta-tools. Opt-in mutation tools (`hestia_run_write`, `hestia_run_destructive`, `hestia_run_system`, and 14 curated mutation tools) are registered only when their corresponding risk flag is enabled, and the executor re-checks `expectedRisk` on every call.
-- **Human-in-the-loop confirmation (`destructive` / `system`):** High-risk operations require MCP form elicitation approval with single-use HMAC-sealed `requestState` bound to the exact target, command, risk, and validated arguments. Clients without elicitation support are denied (`ELICITATION_REQUIRED`) unless `HESTIACP_ALLOW_NON_INTERACTIVE_CONFIRM=true`, which enforces a 2-step single-use HMAC `confirmationToken` (5-minute TTL, bounded pending capacity).
-- **Unconditional blocklist:** Commands that execute arbitrary binaries (`v-run-cli-cmd`), verify or probe credentials/hashes (`v-check-api-key`, `v-check-access-key`, `v-check-user-password`, `v-check-mail-account-hash`, `v-check-user-2fa`, `v-get-user-salt`, `v-check-user-hash`, `v-generate-password-hash`), manipulate internal temp files (`v-make-tmp-file`), or install unverified panel code (`v-update-sys-hestia-git`, `v-add-sys-dependencies`) are permanently blocked (`BLOCKED_COMMAND`).
+- **Risk-isolated surfaces:** Default registration exposes 32 read-only tools (17 curated read tools, 4 read/catalog meta-tools, 8 companion toolkit status/audit tools, 2 upgrade diagnostic tools, and `hestia_get_guide`). Opt-in mutation tools (`hestia_run_write`, `hestia_run_destructive`, `hestia_run_system`, and 14 curated mutation tools) are registered only when their corresponding risk flag is enabled, and the executor re-checks `expectedRisk` on every call.
+- **Human-in-the-loop confirmation (`destructive` / `system`):** High-risk operations require MCP form elicitation approval (`inputRequired` / `elicitation/create`) with single-use HMAC-sealed `requestState` bound to the exact target, command, risk, and validated arguments. Request-level 2026-era `clientCapabilities` envelopes are evaluated strictly without falling back to session-level elicitation capabilities, and `elicitation.form` must be a non-null plain object. Clients without elicitation support are denied (`ELICITATION_REQUIRED`) unless `HESTIACP_ALLOW_NON_INTERACTIVE_CONFIRM=true`, which enforces a 2-step single-use HMAC `confirmationToken` (5-minute TTL, bounded pending capacity).
+- **Unconditional blocklist:** 15 internal, credential-probing, arbitrary-execution, or raw filesystem/secret-exposing commands (`v-run-cli-cmd`, `v-check-api-key`, `v-check-access-key`, `v-check-user-password`, `v-check-mail-account-hash`, `v-check-user-2fa`, `v-get-user-salt`, `v-check-user-hash`, `v-generate-password-hash`, `v-make-tmp-file`, `v-update-sys-hestia-git`, `v-add-sys-dependencies`, `v-list-access-key`, `v-open-fs-config`, and `v-open-fs-file`) are permanently blocked (`BLOCKED_COMMAND`).
+- **Sensitive key lookup filtering:** Single-value lookup commands (`v-get-user-value`, `v-get-mail-account-value`, `v-get-mail-domain-value`, `v-get-dns-domain-value`) reject secret-bearing keys (`RKEY`, `TWOFA`, `QRCODE`, `MD5`, `PASSWORD`, `PASSWD`, `HASH`, `SALT`, `SECRET*`, `TOKEN*`, `*_KEY`, etc.).
 
-### 2. Command & Argument Hardening
+### 2. Command, Argument, Overlay & Toolkit Hardening
 
-- **Catalog-bound dispatch:** Every executed command must exist in the 526-command catalog verified against HestiaCP `1.10.10`.
+- **Catalog-bound dispatch:** Every core command must exist in the 526-command catalog verified against HestiaCP `1.10.10`.
 - **No shell interpolation:**
   - API transport issues direct `POST <apiUrl>/api/` requests via `fetch` with `redirect: 'error'` and an `AbortController` timeout.
-  - SSH transport spawns `ssh` via `execFile` with `shell: false`, `--` option termination, `BatchMode=yes`, `StrictHostKeyChecking=yes` (default), optional `known_hosts` pinning, and POSIX single-quoted arguments.
-  - Remote binary paths must match `^/usr/local/hestia/bin/v-[a-z0-9-]+$`.
-- **Argument type validation:** All arguments pass strict Zod schemas rejecting NUL bytes, control characters (`\x00-\x1f`, `\x7f`), newlines, leading `-` flag injection, path traversal (`..`), and non-canonical IPv4 formats (octal/hex/shortened/integer forms).
-- **Prototype-pollution safe JSON parsing:** Parsed JSON responses reject `__proto__`, `constructor`, and `prototype` keys.
+  - SSH transport spawns `ssh` via `execFile` with `shell: false`, `--` option termination, `BatchMode=yes`, `StrictHostKeyChecking=yes` (default), optional `known_hosts` pinning (rejecting whitespace, quotes, and `%` tokens), and POSIX single-quoted arguments.
+  - Core remote binary paths must match `^/usr/local/hestia/bin/v-[a-z0-9-]+$` (even if `HESTIACP_BIN_DIR` is set).
+- **Argument & prompt validation:** All command arguments pass strict Zod schemas rejecting NUL bytes, control characters (`\x00-\x1f`, `\x7f`), newlines, leading `-` flag injection, path traversal (`..`), non-canonical IPv4 literals, and zone-scoped IPv6 `%` identifiers. MCP prompt arguments (`user`, `domain`, `targetId`) enforce matching strict character and length constraints.
+- **Multi-server profiles (`HESTIACP_SERVERS_FILE`) & overlays (`HESTIACP_OVERLAY_DIR`):**
+  - Config files, overlay files, and bundled knowledge files are opened via `O_RDONLY | O_NOFOLLOW` with `fstatSync` regular-file/size/permission verification and realpath containment checks, rejecting symlinks and prototype-pollution JSON keys (`__proto__`, `constructor`, `prototype`).
+  - `HESTIACP_SERVERS_FILE` rejects group/other permissions (`0600`/`0400` required on POSIX).
+  - `HESTIACP_OVERLAY_DIR` rejects group/world-writable directories and files (`(mode & 0o022) === 0` on POSIX), and overlay commands are forbidden at load time and execution time from shadowing `v-*` commands, blocked/catalog/toolkit commands, `/usr/local/hestia/bin/`, or OS shells/interpreters.
+- **Companion toolkit wrapper boundaries:** Wrappers for `webxtekstudio/hestiacp-useful-tools` execute only an explicit allowlist of 7 read-only `v-*` scripts (`v-verify-backups`, `v-security-audit` excluding `--pentest`, `v-system-report`, `v-mail-forward-policy`, `v-optimize-fail2ban`, `v-restic-manager`, `v-harden-server`) over SSH with fixed flag sets and validated arguments.
+- **Prototype-pollution safe JSON parsing:** Parsed JSON responses and manifests reject `__proto__`, `constructor`, and `prototype` keys at any depth.
 
-### 3. Transport & Credential Hygiene
+### 3. Transport, Output & Credential Hygiene
 
-- **TLS by default for API:** `HESTIACP_API_URL` requires `https://`. Plain `http://` is permitted only if `HESTIACP_ALLOW_INSECURE_HTTP=true` and the target host is loopback (`127.0.0.1`, `localhost`, `::1`).
-- **Output bounding:** Transport responses are capped at `HESTIACP_MAX_OUTPUT_BYTES` (default 1 MiB) and marked `truncated: true` if exceeded.
-- **Secret redaction:** `accessKey`, `secretKey`, secret-typed arguments, PEM private key blocks, `Bearer` tokens, `Authorization` headers, and `access_key=`/`secret_key=` pairs are redacted from stdout, stderr, and thrown errors.
+- **Stdio-only transport:** `stdio` is the only supported MCP transport (`stdout` carries JSON-RPC exclusively; diagnostics go to `stderr`). Any future local HTTP transport must bind strictly to loopback (`127.0.0.1` / `::1`) and enforce `Host` and `Origin` header validation, returning HTTP `403` on mismatch.
+- **TLS by default for API:** `HESTIACP_API_URL` requires `https://`, rejects embedded URL credentials (`user:pass@`), and strips query/fragment parameters. Plain `http://` is permitted only if `HESTIACP_ALLOW_INSECURE_HTTP=true` and the target host is loopback (`127.0.0.1`, `localhost`, `::1`).
+- **Output bounding & untrusted-data framing:** Transport responses are capped at `HESTIACP_MAX_OUTPUT_BYTES` (default 1 MiB, max 16 MiB) and marked `truncated: true` if exceeded; stderr buffer overflows on SSH report a non-zero exit status; remote stdout/stderr text is framed inside explicit `[UNTRUSTED DATA]` boundary markers.
+- **Secret redaction:** `accessKey`, `secretKey`, secret-typed arguments (plus URL/form-encoded and JSON-escaped variants), PEM private key blocks, `otpauth://` URIs, `Bearer`/`Basic`/`Token` `Authorization` headers (including JSON-serialized headers), and quoted or colon/equals-delimited secret fields (`access_key`, `secret_key`, `secret_access_key`, `server_smtp_passwd`, `phpmyadmin_key`, `password`, `passwd`, `api_key`, `token`, `hash`, `rkey`, `twofa`, `qrcode`) are scrubbed from stdout, stderr, and thrown errors.
 - **Least-privilege SSH:** Prefer `HESTIACP_SSH_EXEC_MODE=sudo` with a dedicated non-root SSH account and an explicit `/etc/sudoers.d/` allowlist scoped to read-only `/usr/local/hestia/bin/v-list-*` commands rather than direct `root` SSH login.
 
 ### 4. Version Drift Guard
 
 - Every execution pipeline tracks the expected HestiaCP version (`1.10.10` by default).
-- When a detected panel version differs from the expected version, read operations attach a version drift warning banner, and non-read operations are blocked (`UNVERIFIED_VERSION`) unless `HESTIACP_ALLOW_UNVERIFIED_VERSION=true`.
+- When a detected panel version differs from the expected version, read operations attach a version drift warning banner, and non-read operations are blocked (`UNVERIFIED_VERSION`) unless `HESTIACP_ALLOW_UNVERIFIED_VERSION=true`. When version probing is unavailable (`null`), drift cannot be determined and operations fall back to configured policy flags.
 
 ## Reporting a Vulnerability
 

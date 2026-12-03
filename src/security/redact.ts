@@ -6,15 +6,24 @@ const PEM_BLOCK_PATTERN =
   /-----BEGIN [A-Z0-9 ]+-----[\s\S]*?-----END [A-Z0-9 ]+-----/g;
 
 const AUTH_HEADER_PATTERN =
-  /(\bAuthorization\s*:\s*)(?:Bearer|Basic|Token)\s+[^\r\n]+/gi;
+  /(\bAuthorization"?[ \t]*:[ \t]*"?)(?:Bearer|Basic|Token)[ \t]+[^"\r\n]+("?)/gi;
 
 const BEARER_TOKEN_PATTERN = /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{6,}/gi;
 
-const KV_SECRET_PATTERN =
-  /(\b(?:access_key|secret_key|secretKey|accessKey|password|passwd|api_key|apiKey|token|hash)\s*=\s*)([^&\s"']+)/gi;
+const OTPAUTH_PATTERN = /\botpauth:\/\/[^\s"']+/gi;
 
-const JSON_SECRET_PATTERN =
-  /("(?:access_key|secret_key|secretKey|accessKey|password|passwd|api_key|apiKey|token|hash)"\s*:\s*")((?:\\.|[^"\\])*)(")/gi;
+const SECRET_KEY_NAMES =
+  'access_key|secret_key|secretKey|accessKey|secret_access_key|secretAccessKey|server_smtp_passwd|phpmyadmin_key|password|passwd|api_key|apiKey|token|hash|rkey|twofa|qrcode';
+
+const KV_SECRET_PATTERN = new RegExp(
+  `(\\b(?:${SECRET_KEY_NAMES})[ \\t]*[:=][ \\t]*)(?:"(?:\\\\.|[^"\\\\])*"|'(?:\\\\.|[^'\\\\])*'|[^&\\s"']+)`,
+  'gi',
+);
+
+const JSON_SECRET_PATTERN = new RegExp(
+  `("(?:${SECRET_KEY_NAMES}|authorization)"\\s*:\\s*")((?:\\\\.|[^"\\\\])*)(")`,
+  'gi',
+);
 
 function collectSecretVariants(extraSecrets: readonly string[] | undefined): string[] {
   if (!extraSecrets || extraSecrets.length === 0) {
@@ -22,14 +31,28 @@ function collectSecretVariants(extraSecrets: readonly string[] | undefined): str
   }
 
   const variants = new Set<string>();
+  const addVariant = (candidate: string) => {
+    if (candidate.length >= 3) {
+      variants.add(candidate);
+    }
+  };
+
   for (const raw of extraSecrets) {
     if (typeof raw !== 'string') continue;
     if (raw.length < 3) continue;
-    variants.add(raw);
+    addVariant(raw);
     try {
       const encoded = encodeURIComponent(raw);
-      if (encoded.length >= 3 && encoded !== raw) {
-        variants.add(encoded);
+      if (encoded !== raw) {
+        addVariant(encoded);
+      }
+      const formEncoded = new URLSearchParams({ v: raw }).toString().slice(2);
+      if (formEncoded !== raw) {
+        addVariant(formEncoded);
+      }
+      const jsonEscaped = JSON.stringify(raw).slice(1, -1);
+      if (jsonEscaped !== raw) {
+        addVariant(jsonEscaped);
       }
     } catch {
       // Ignore malformed surrogate sequences.
@@ -57,7 +80,8 @@ export function redactText(
   }
 
   output = output.replace(PEM_BLOCK_PATTERN, REDACTED_MARKER);
-  output = output.replace(AUTH_HEADER_PATTERN, `$1${REDACTED_MARKER}`);
+  output = output.replace(OTPAUTH_PATTERN, REDACTED_MARKER);
+  output = output.replace(AUTH_HEADER_PATTERN, `$1${REDACTED_MARKER}$2`);
   output = output.replace(BEARER_TOKEN_PATTERN, `$1${REDACTED_MARKER}`);
   output = output.replace(KV_SECRET_PATTERN, `$1${REDACTED_MARKER}`);
   output = output.replace(JSON_SECRET_PATTERN, `$1${REDACTED_MARKER}$3`);
@@ -73,16 +97,22 @@ export function redactError(
   extraSecrets: readonly string[] = [],
 ): string {
   if (err instanceof Error) {
-    const base = redactText(err.message || err.name, extraSecrets);
-    if (err.cause !== undefined) {
-      const causeText =
-        err.cause instanceof Error ? err.cause.message : String(err.cause);
+    const parts = [redactText(err.message || err.name, extraSecrets)];
+    let current: unknown = err.cause;
+    let depth = 0;
+    while (current !== undefined && depth < 5) {
+      const causeText = current instanceof Error ? current.message || current.name : String(current);
       const redactedCause = redactText(causeText, extraSecrets);
-      if (redactedCause.length > 0 && redactedCause !== base) {
-        return `${base} (${redactedCause})`;
+      if (redactedCause.length > 0 && !parts.includes(redactedCause)) {
+        parts.push(redactedCause);
       }
+      current = current instanceof Error ? current.cause : undefined;
+      depth += 1;
     }
-    return base;
+    if (parts.length === 1) {
+      return parts[0]!;
+    }
+    return `${parts[0]!} (${parts.slice(1).join('; ')})`;
   }
 
   return redactText(String(err), extraSecrets);

@@ -10,9 +10,10 @@ import { z } from 'zod';
 import { getCommand } from '../catalog/query.js';
 import type { RiskClass } from '../catalog/types.js';
 import type { TargetConfig } from '../config/env.js';
-import type {
-  OverlayCommandDefinition,
-  OverlayStatusFileDefinition,
+import {
+  assertSafeOverlayCommandDefinition,
+  type OverlayCommandDefinition,
+  type OverlayStatusFileDefinition,
 } from '../config/overlay.js';
 import type { TargetRegistry } from '../config/target-registry.js';
 import { ConfirmationManager, type OperationBinding } from '../security/confirmation.js';
@@ -240,15 +241,26 @@ function formatExecutionResult(
   if (result.truncated) {
     lines.push(`[TRUNCATED] Output exceeded ${maxOutputBytes} bytes.`);
   }
-  if (data !== undefined) {
-    lines.push(JSON.stringify(data, null, 2));
-  } else if (redactedStdout.trim().length > 0) {
-    lines.push(redactedStdout.trim());
+  const remoteOutput =
+    data !== undefined ? JSON.stringify(data, null, 2) : redactedStdout.trim();
+  if (remoteOutput.length > 0) {
+    const safeOutput = remoteOutput.replaceAll(
+      '--- END REMOTE OUTPUT ---',
+      '--- END REMOTE OUTPUT (ESCAPED) ---',
+    );
+    lines.push(
+      `--- BEGIN REMOTE OUTPUT (${result.command}) [UNTRUSTED DATA] ---\n${safeOutput}\n--- END REMOTE OUTPUT ---`,
+    );
   } else if (result.ok) {
     lines.push(`${result.command} completed with no output.`);
   }
   if (redactedStderr.trim().length > 0) {
-    lines.push(`stderr: ${redactedStderr.trim()}`);
+    const safeStderr = redactedStderr
+      .trim()
+      .replaceAll('--- END REMOTE STDERR ---', '--- END REMOTE STDERR (ESCAPED) ---');
+    lines.push(
+      `--- BEGIN REMOTE STDERR (${result.command}) [UNTRUSTED DATA] ---\n${safeStderr}\n--- END REMOTE STDERR ---`,
+    );
   }
 
   return {
@@ -783,6 +795,28 @@ export function createHestiaExecutor(options: CreateHestiaExecutorOptions): Hest
             command: input.definition.name,
             reasonCode: 'SSH_TRANSPORT_REQUIRED',
             reason,
+          },
+          isError: true,
+        };
+      }
+
+      try {
+        assertSafeOverlayCommandDefinition(
+          input.definition,
+          target.transport === 'ssh' ? [target.binDir] : [],
+        );
+      } catch (err) {
+        const reason = redactError(err, secrets);
+        return {
+          content: [{ type: 'text', text: reason }],
+          structuredContent: {
+            ok: false,
+            targetId: target.id,
+            command: input.definition.name,
+            reasonCode: 'BLOCKED_COMMAND',
+            reason,
+            detectedVersion,
+            ...(versionDriftWarning ? { versionDriftWarning } : {}),
           },
           isError: true,
         };

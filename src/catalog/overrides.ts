@@ -26,6 +26,9 @@ export const BLOCKED_COMMANDS: Readonly<Record<string, string>> = {
   'v-add-sys-dependencies': 'Internal panel Composer dependency bootstrapper.',
   'v-update-sys-hestia-git': 'Installs unverified panel code directly from arbitrary Git branches.',
   'v-run-cli-cmd': 'Executes arbitrary CLI binaries with unquoted arguments; bypasses catalog policy.',
+  'v-list-access-key': 'Exposes plaintext SECRET_ACCESS_KEY values in JSON, shell, and plain output.',
+  'v-open-fs-config': 'Reads arbitrary service configuration files under /etc and /var/lib, including credential files.',
+  'v-open-fs-file': 'Reads arbitrary user home or /tmp files on the host filesystem, including private keys and .env files.',
 };
 
 export const COMMAND_OVERRIDES: Readonly<Record<string, CommandOverride>> = {
@@ -197,11 +200,13 @@ export const COMMAND_OVERRIDES: Readonly<Record<string, CommandOverride>> = {
   },
   'v-open-fs-config': {
     domain: 'file-ops',
-    risk: 'read',
+    risk: 'blocked',
+    blockedReason: BLOCKED_COMMANDS['v-open-fs-config'],
   },
   'v-open-fs-file': {
     domain: 'file-ops',
-    risk: 'read',
+    risk: 'blocked',
+    blockedReason: BLOCKED_COMMANDS['v-open-fs-file'],
   },
   'v-check-fs-permission': {
     domain: 'file-ops',
@@ -361,8 +366,12 @@ export function inferArgType(tokenName: string): ArgType {
   return 'textSafe';
 }
 
+function getCommandOverride(name: string): CommandOverride | undefined {
+  return Object.hasOwn(COMMAND_OVERRIDES, name) ? COMMAND_OVERRIDES[name] : undefined;
+}
+
 export function classifyDomain(name: string): CommandDomain {
-  const override = COMMAND_OVERRIDES[name]?.domain;
+  const override = getCommandOverride(name)?.domain;
   if (override) return override;
 
   if (name.includes('-restic')) return 'restic';
@@ -435,8 +444,8 @@ export function classifyDomain(name: string): CommandDomain {
 }
 
 export function classifyRisk(name: string): RiskClass {
-  if (name in BLOCKED_COMMANDS) return 'blocked';
-  const override = COMMAND_OVERRIDES[name]?.risk;
+  if (Object.hasOwn(BLOCKED_COMMANDS, name)) return 'blocked';
+  const override = getCommandOverride(name)?.risk;
   if (override) return override;
 
   if (
@@ -504,7 +513,7 @@ export function classifyRisk(name: string): RiskClass {
 }
 
 export function isLongRunningCommand(name: string): boolean {
-  const override = COMMAND_OVERRIDES[name]?.longRunning;
+  const override = getCommandOverride(name)?.longRunning;
   if (override !== undefined) return override;
 
   return (

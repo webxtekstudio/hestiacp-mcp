@@ -1,5 +1,15 @@
+import { redactText } from '../../security/redact.js';
 import type { HestiaTransport } from '../../transport/types.js';
 import { KNOWN_TOOLKIT_SCRIPTS, type ToolkitScriptName } from './catalog.js';
+
+const DETECTION_CACHE_TTL_MS = 30_000;
+
+interface CachedDetectionEntry {
+  readonly expiresAt: number;
+  readonly promise: Promise<ToolkitDetectionResult>;
+}
+
+const detectionCache = new WeakMap<HestiaTransport, Map<string, CachedDetectionEntry>>();
 
 export interface ToolkitHoldState {
   readonly held: boolean;
@@ -44,8 +54,9 @@ export async function detectToolkitCapabilities(options: {
   readonly transport: HestiaTransport;
   readonly detectedVersion: string | null;
   readonly timeoutMs: number;
+  readonly secrets?: readonly string[];
 }): Promise<ToolkitDetectionResult> {
-  const { targetId, transport, detectedVersion, timeoutMs } = options;
+  const { targetId, transport, detectedVersion, timeoutMs, secrets = [] } = options;
 
   if (transport.kind !== 'ssh' || !transport.runStaticHealthCheck) {
     return {
@@ -61,65 +72,90 @@ export async function detectToolkitCapabilities(options: {
     };
   }
 
-  const [binResult, aptHoldResult, versionHoldResult] = await Promise.all([
-    transport.runStaticHealthCheck({
+  let targetCache = detectionCache.get(transport);
+  if (!targetCache) {
+    targetCache = new Map();
+    detectionCache.set(transport, targetCache);
+  }
+  const cacheKey = `${targetId}:${detectedVersion ?? ''}`;
+  const now = Date.now();
+  const cached = targetCache.get(cacheKey);
+  if (cached && cached.expiresAt > now) {
+    return cached.promise;
+  }
+
+  const runDetection = async (): Promise<ToolkitDetectionResult> => {
+    // Run the first probe before the remaining two to avoid bursting SSH MaxStartups.
+    const binResult = await transport.runStaticHealthCheck!({
       targetId,
       checkId: 'hestia_bin_list',
       timeoutMs,
       maxOutputBytes: 131_072,
-    }),
-    transport.runStaticHealthCheck({
+    });
+    const [aptHoldResult, versionHoldResult] = await Promise.all([
+      transport.runStaticHealthCheck!({
+        targetId,
+        checkId: 'toolkit_hold_state',
+        timeoutMs,
+        maxOutputBytes: 16_384,
+      }),
+      transport.runStaticHealthCheck!({
+        targetId,
+        checkId: 'toolkit_version_hold',
+        timeoutMs,
+        maxOutputBytes: 4_096,
+      }),
+    ]);
+
+    const allRemoteBinaries = binResult.ok
+      ? binResult.stdout
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter((line) => line.startsWith('v-'))
+      : [];
+    const binSet = new Set(allRemoteBinaries);
+
+    const installedScripts = KNOWN_TOOLKIT_SCRIPTS.filter((name) => binSet.has(name));
+    const missingScripts = KNOWN_TOOLKIT_SCRIPTS.filter((name) => !binSet.has(name));
+
+    const aptHeldPackages = aptHoldResult.ok
+      ? aptHoldResult.stdout
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter((line) => line.length > 0)
+      : [];
+
+    const holdKv = versionHoldResult.ok ? parseKeyValueLines(versionHoldResult.stdout) : {};
+    const held = Boolean(holdKv['held_version']);
+    const toolkitHoldState: ToolkitHoldState = held
+      ? {
+          held: true,
+          heldVersion: holdKv['held_version'],
+          ...(holdKv['supported_version'] ? { supportedVersion: holdKv['supported_version'] } : {}),
+          ...(holdKv['held_at'] ? { heldAt: holdKv['held_at'] } : {}),
+          raw: redactText(versionHoldResult.stdout.trim(), secrets),
+        }
+      : { held: false };
+
+    return {
       targetId,
-      checkId: 'toolkit_hold_state',
-      timeoutMs,
-      maxOutputBytes: 16_384,
-    }),
-    transport.runStaticHealthCheck({
-      targetId,
-      checkId: 'toolkit_version_hold',
-      timeoutMs,
-      maxOutputBytes: 4_096,
-    }),
-  ]);
-
-  const allRemoteBinaries = binResult.ok
-    ? binResult.stdout
-        .split(/\r?\n/)
-        .map((line) => line.trim())
-        .filter((line) => line.startsWith('v-'))
-    : [];
-  const binSet = new Set(allRemoteBinaries);
-
-  const installedScripts = KNOWN_TOOLKIT_SCRIPTS.filter((name) => binSet.has(name));
-  const missingScripts = KNOWN_TOOLKIT_SCRIPTS.filter((name) => !binSet.has(name));
-
-  const aptHeldPackages = aptHoldResult.ok
-    ? aptHoldResult.stdout
-        .split(/\r?\n/)
-        .map((line) => line.trim())
-        .filter((line) => line.length > 0)
-    : [];
-
-  const holdKv = versionHoldResult.ok ? parseKeyValueLines(versionHoldResult.stdout) : {};
-  const held = Boolean(holdKv['held_version']);
-  const toolkitHoldState: ToolkitHoldState = held
-    ? {
-        held: true,
-        heldVersion: holdKv['held_version'],
-        ...(holdKv['supported_version'] ? { supportedVersion: holdKv['supported_version'] } : {}),
-        ...(holdKv['held_at'] ? { heldAt: holdKv['held_at'] } : {}),
-        raw: versionHoldResult.stdout.trim(),
-      }
-    : { held: false };
-
-  return {
-    targetId,
-    detectionMode: 'ssh-full',
-    hestiaVersion: detectedVersion,
-    installedScripts,
-    missingScripts,
-    allRemoteBinaries,
-    aptHeldPackages,
-    toolkitHoldState,
+      detectionMode: 'ssh-full',
+      hestiaVersion: detectedVersion,
+      installedScripts,
+      missingScripts,
+      allRemoteBinaries,
+      aptHeldPackages,
+      toolkitHoldState,
+    };
   };
+
+  const promise = runDetection().catch((error) => {
+    targetCache?.delete(cacheKey);
+    throw error;
+  });
+  targetCache.set(cacheKey, {
+    expiresAt: now + DETECTION_CACHE_TTL_MS,
+    promise,
+  });
+  return promise;
 }

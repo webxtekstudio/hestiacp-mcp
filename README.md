@@ -1,6 +1,6 @@
 # @webxtekstudio/hestiacp-mcp
 
-Clean-room TypeScript MCP (Model Context Protocol) server for HestiaCP server administration over `stdio`.
+Clean-room TypeScript MCP (Model Context Protocol) server (`v0.4.0`, pre-1.0 hardened release) for HestiaCP server administration over `stdio`.
 
 Built for HestiaCP `1.10.10` with a fail-closed, read-only security posture by default.
 
@@ -15,16 +15,20 @@ Built for HestiaCP `1.10.10` with a fail-closed, read-only security posture by d
    - `hestia_run_write` (when `HESTIACP_ALLOW_WRITE=true`): Execute `write`-classified commands with optional `dryRun` preview.
    - `hestia_run_destructive` (when `HESTIACP_ALLOW_DESTRUCTIVE=true`): Execute `destructive`-classified commands behind mandatory human elicitation (or gated 2-step HMAC confirmation).
    - `hestia_run_system` (when `HESTIACP_ALLOW_SYSTEM=true`): Execute `system`-classified commands behind mandatory human elicitation (or gated 2-step HMAC confirmation).
+3. **Companion Toolkit, Upgrade Assistant & 3-Layer Knowledge (11 default read tools, 17 MCP Resources, 5 MCP Prompts):**
+   - `hestia_useful_tools_status` and 7 read-only companion wrappers (`hestia_verify_backups`, `hestia_security_audit`, `hestia_system_report`, `hestia_mail_forward_audit`, `hestia_fail2ban_status`, `hestia_restic_status`, `hestia_harden_status`) for [webxtekstudio/hestiacp-useful-tools](https://github.com/webxtekstudio/hestiacp-useful-tools).
+   - `hestia_upgrade_check` and `hestia_upgrade_verify_post` for read-only HestiaCP upgrade readiness, version-hold checks, and post-upgrade service syntax checks.
+   - `hestia_get_guide`, `hestia://capabilities`, `hestia://knowledge/{topic}` (16 bundled guides + optional overlay guides), and 5 diagnostic MCP Prompts (`hestia_diagnose_exim`, `hestia_diagnose_backups`, `hestia_diagnose_web_php`, `hestia_diagnose_ssl_dns`, `hestia_post_upgrade_checklist`).
 
 ## Security Posture (Fail-Closed by Default)
 
-- **Read-only out of the box:** `HESTIACP_ALLOW_WRITE`, `HESTIACP_ALLOW_DESTRUCTIVE`, `HESTIACP_ALLOW_SYSTEM`, and `HESTIACP_ALLOW_NON_INTERACTIVE_CONFIRM` all default to `false`.
-- **Human-in-the-loop confirmation for high risk:** `destructive` and `system` tools require MCP form elicitation approval by default (`inputRequired` / `elicitation/create`) with HMAC-sealed single-use `requestState`. Non-elicitation clients are denied (`ELICITATION_REQUIRED`) unless `HESTIACP_ALLOW_NON_INTERACTIVE_CONFIRM=true`, which enforces a 2-step single-use HMAC `confirmationToken` bound to the exact target, command, and arguments (5-minute TTL).
-- **Blocked internal helpers:** 12 internal/auth/arbitrary-execution commands (such as `v-run-cli-cmd`, `v-check-api-key`, `v-check-user-password`, `v-make-tmp-file`) are unconditionally blocked and cannot be enabled via policy flags.
-- **Strict argument validation:** Every command argument is validated against its catalog type (`user`, `domain`, `ip`, `email`, `dbName`, `path`, `format`, `yesno`, `port`, `protocol`, `snapshotId`, `identifier`, `secret`, `textSafe`), rejecting control characters, newlines, path traversal (`..`), non-canonical IPv4 literals, and flag injection.
-- **Version drift detection:** Compares detected server version against `HESTIACP_EXPECTED_VERSION` (default `1.10.10`), surfacing a clear drift warning on read operations and blocking non-read operations unless `HESTIACP_ALLOW_UNVERIFIED_VERSION=true`.
-- **Automatic secret redaction:** Access keys, secret keys, passwords, PEM private keys, and bearer tokens are scrubbed from tool outputs and error messages.
-- **Stdout isolation:** MCP JSON-RPC frames use `stdout` exclusively; operational diagnostics go strictly to `stderr`.
+- **Read-only out of the box:** `HESTIACP_ALLOW_WRITE`, `HESTIACP_ALLOW_DESTRUCTIVE`, `HESTIACP_ALLOW_SYSTEM`, and `HESTIACP_ALLOW_NON_INTERACTIVE_CONFIRM` all default to `false` (32 read-only tools registered by default; up to 49 when all mutation tiers are enabled).
+- **Human-in-the-loop confirmation for high risk:** `destructive` and `system` tools support dual-era MCP form elicitation approval (`inputRequired` / `elicitation/create` across 2025-era initialize capabilities and 2026-era request envelopes) with HMAC-sealed single-use `requestState`. Non-elicitation clients are denied (`ELICITATION_REQUIRED`) unless `HESTIACP_ALLOW_NON_INTERACTIVE_CONFIRM=true`, which enforces a 2-step single-use HMAC `confirmationToken` bound to the exact target, command, risk, and arguments (5-minute TTL).
+- **Blocked internal and secret-exposing helpers:** 15 internal, auth, arbitrary-execution, or raw filesystem/secret-reading commands (including `v-run-cli-cmd`, `v-check-api-key`, `v-check-user-password`, `v-make-tmp-file`, `v-list-access-key`, `v-open-fs-file`, and `v-open-fs-config`) are unconditionally blocked and cannot be enabled via policy flags. Sensitive single-value lookup keys (`RKEY`, `TWOFA`, `QRCODE`, `MD5`, `PASSWORD`, `HASH`, `SECRET*`, `*_KEY`) are also blocked on `v-get-user-value` and `v-get-mail-account-value`.
+- **Strict argument validation:** Every command argument is validated against its catalog type (`user`, `domain`, `ip`, `email`, `dbName`, `path`, `format`, `yesno`, `port`, `protocol`, `snapshotId`, `identifier`, `secret`, `textSafe`), rejecting control characters, newlines, path traversal (`..`), non-canonical IPv4 literals, zone-scoped IPv6 `%` identifiers, and flag injection.
+- **Version drift guard:** Compares any detected panel version against `HESTIACP_EXPECTED_VERSION` (default `1.10.10`), surfacing a clear drift warning on read operations and blocking non-read operations (`UNVERIFIED_VERSION`) whenever a detected version differs unless `HESTIACP_ALLOW_UNVERIFIED_VERSION=true`.
+- **Automatic secret redaction & untrusted-output framing:** Access keys, secret keys, passwords, PEM private keys, `otpauth://` URIs, `Authorization` headers, and quoted or colon-delimited HestiaCP secrets are scrubbed from stdout, stderr, and thrown errors, while remote output text is wrapped in explicit `[UNTRUSTED DATA]` boundary markers.
+- **Transport isolation (`stdio`-only):** `stdio` is the only supported MCP transport (`stdout` is reserved exclusively for JSON-RPC frames; operational diagnostics go to `stderr`). Any future local HTTP transport must bind strictly to loopback (`127.0.0.1` / `::1`) and enforce `Host` and `Origin` header validation, returning HTTP `403` on mismatch.
 
 See [SECURITY.md](./SECURITY.md) for the full threat model and hardening checklist.
 
@@ -53,7 +57,7 @@ export HESTIACP_ACCESS_KEY=your_access_key
 export HESTIACP_SECRET_KEY=your_secret_key
 ```
 
-HTTPS is enforced by default. `http://` is rejected unless `HESTIACP_ALLOW_INSECURE_HTTP=true` AND the hostname is loopback (`127.0.0.1`, `localhost`, `::1`).
+HTTPS is enforced by default, embedded URL credentials and query/fragment tokens are rejected, and redirects are disallowed (`redirect: 'error'`). `http://` is rejected unless `HESTIACP_ALLOW_INSECURE_HTTP=true` AND the hostname is loopback (`127.0.0.1`, `localhost`, `::1`).
 
 ### Option B: SSH Transport (`direct` or `sudo`)
 
@@ -104,26 +108,26 @@ Validate with `visudo -cf /etc/sudoers.d/hestiacp-mcp` and set permissions to `0
 | :--- | :--- | :--- |
 | `HESTIACP_TARGET_ID` | `default` | Target identifier in registry |
 | `HESTIACP_TRANSPORT` | Auto-inferred | `api` or `ssh` |
-| `HESTIACP_SERVERS_FILE` | Unset | Optional multi-server JSON profile path |
+| `HESTIACP_SERVERS_FILE` | Unset | Optional multi-server JSON profile path (`0600`/`0400` on POSIX) |
 | `HESTIACP_OVERLAY_DIR` | Unset | Optional custom overlay directory (`commands.json`, `status-files.json`, `knowledge/*.md`) |
 | `HESTIACP_EXPECTED_VERSION` | `1.10.10` | Expected HestiaCP version for drift checks |
 | `HESTIACP_ALLOW_WRITE` | `false` | Policy opt-in for `write` risk commands |
 | `HESTIACP_ALLOW_DESTRUCTIVE` | `false` | Policy opt-in for `destructive` risk commands |
 | `HESTIACP_ALLOW_SYSTEM` | `false` | Policy opt-in for `system` risk commands |
 | `HESTIACP_ALLOW_NON_INTERACTIVE_CONFIRM` | `false` | Allow 2-step HMAC token confirmation when client lacks elicitation |
-| `HESTIACP_ALLOW_UNVERIFIED_VERSION` | `false` | Allow non-read commands if version drifts |
+| `HESTIACP_ALLOW_UNVERIFIED_VERSION` | `false` | Allow non-read commands if detected version differs |
 | `HESTIACP_ALLOW_INSECURE_HTTP` | `false` | Allow `http://` only for loopback hosts |
-| `HESTIACP_TIMEOUT_MS` | `30000` | Standard command timeout in milliseconds |
-| `HESTIACP_LONG_RUNNING_TIMEOUT_MS` | `300000` | Timeout for long-running catalog commands |
-| `HESTIACP_MAX_OUTPUT_BYTES` | `1048576` | Max buffered output bytes before truncation |
+| `HESTIACP_TIMEOUT_MS` | `30000` | Standard command timeout in milliseconds (max `3600000`) |
+| `HESTIACP_LONG_RUNNING_TIMEOUT_MS` | `300000` | Timeout for long-running catalog commands (max `3600000`) |
+| `HESTIACP_MAX_OUTPUT_BYTES` | `1048576` | Max buffered output bytes before truncation (max `16777216`) |
 | `HESTIACP_SSH_PORT` | `22` | SSH server port |
 | `HESTIACP_SSH_EXEC_MODE` | `direct` | `direct` or `sudo` (`sudo -n`) |
 | `HESTIACP_SSH_STRICT_HOST_KEY_CHECKING` | `yes` | `yes` or `accept-new` |
-| `HESTIACP_BIN_DIR` | `/usr/local/hestia/bin` | Remote HestiaCP CLI directory |
+| `HESTIACP_BIN_DIR` | `/usr/local/hestia/bin` | Remote HestiaCP CLI directory (execution strictly requires `/usr/local/hestia/bin/v-[a-z0-9-]+`) |
 
 ### Option C: Multi-Server Profiles (`HESTIACP_SERVERS_FILE`)
 
-Manage multiple isolated HestiaCP servers with per-server risk policies and env-referenced API secrets:
+Manage multiple isolated HestiaCP servers with per-server risk policies and env-referenced API secrets (POSIX file permissions must be `0600` or `0400`):
 
 ```json
 {
@@ -148,7 +152,7 @@ Manage multiple isolated HestiaCP servers with per-server risk policies and env-
 
 ### Option D: Custom Admin Overlay (`HESTIACP_OVERLAY_DIR`)
 
-Standard installations need zero configuration beyond API or SSH env vars. Advanced administrators with custom host scripts or local runbooks can point `HESTIACP_OVERLAY_DIR` to a local directory containing optional `commands.json`, `status-files.json`, and `knowledge/*.md`. Package upgrades never overwrite external overlays.
+Standard installations need zero configuration beyond API or SSH env vars. Advanced administrators with custom host scripts or local runbooks can point `HESTIACP_OVERLAY_DIR` to a local directory (not group/world-writable on POSIX) containing optional `commands.json`, `status-files.json`, and `knowledge/*.md`. Package upgrades never overwrite external overlays. Overlay commands cannot shadow `v-*` binaries, catalog/blocked/toolkit commands, or OS shells/interpreters.
 
 ## Curated Tools
 
@@ -174,7 +178,7 @@ For production HestiaCP hardening scripts, PHP/MariaDB tuning guides, backup ver
 
 - **[webxtekstudio/hestiacp-useful-tools](https://github.com/webxtekstudio/hestiacp-useful-tools)**
 
-When installed on an SSH-managed host, `hestiacp-mcp` detects its scripts automatically and enables:
+When installed on an SSH-managed host, `hestiacp-mcp` detects its scripts automatically (with short-TTL probe caching) and enables:
 - Dedicated read-only tools: `hestia_useful_tools_status`, `hestia_verify_backups`, `hestia_security_audit`, `hestia_system_report`, `hestia_mail_forward_audit`, `hestia_fail2ban_status`, `hestia_restic_status`, `hestia_harden_status`
 - Read-only HestiaCP upgrade diagnostics: `hestia_upgrade_check` and `hestia_upgrade_verify_post` (`nginx -t`, `apache2ctl -t`, `fail2ban-client ping`, `crowdsec -t`, `sshd -t`, and toolkit status)
 - Bundled 3-layer knowledge guides (`hestia_get_guide`, `hestia://knowledge/{topic}`, `hestia://capabilities`) and 5 diagnostic MCP Prompts (`hestia_diagnose_*`, `hestia_post_upgrade_checklist`).
@@ -186,6 +190,7 @@ npm run typecheck
 npm run lint
 npm test
 npm run build
+npm run check:knowledge
 ```
 
 To verify catalog parity against an upstream HestiaCP source tree:

@@ -58,14 +58,19 @@ export function registerGuideTool(
         if (resolved.ok) {
           detectedVersion = resolved.detectedVersion;
           versionDriftWarning = resolved.versionDriftWarning;
-          const detection = await detectToolkitCapabilities({
-            targetId: resolved.target.id,
-            transport: resolved.transport,
-            detectedVersion: resolved.detectedVersion,
-            timeoutMs: resolved.target.policy.timeoutMs,
-          });
-          if (detection.detectionMode === 'ssh-full') {
-            installedScripts = detection.installedScripts;
+          try {
+            const detection = await detectToolkitCapabilities({
+              targetId: resolved.target.id,
+              transport: resolved.transport,
+              detectedVersion: resolved.detectedVersion,
+              timeoutMs: resolved.target.policy.timeoutMs,
+              secrets: resolved.secrets,
+            });
+            if (detection.detectionMode === 'ssh-full') {
+              installedScripts = detection.installedScripts;
+            }
+          } catch {
+            // Degrade gracefully when optional target capability probing fails.
           }
         }
       }

@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { getHestiaExitCode } from '../catalog/exit-codes.js';
 import type { SshTargetConfig } from '../config/env.js';
+import { assertSafeOverlayCommandDefinition } from '../config/overlay.js';
 import { buildRemoteHestiaCommand, posixQuote } from '../security/posix-quote.js';
 import { collectTargetSecrets, redactError, redactText } from '../security/redact.js';
 import { STATIC_HEALTH_CHECK_IDS, type StaticHealthCheckId } from '../security/types.js';
@@ -104,12 +105,21 @@ const STATIC_HEALTH_CHECKS: Readonly<Record<StaticHealthCheckId, StaticHealthChe
   },
 };
 
-function isValidSafeOptionPath(value: string): boolean {
-  return (
-    value.length > 0 &&
-    !CONTROL_CHAR_REGEX.test(value) &&
-    !value.startsWith('-')
-  );
+function isValidSafeOptionPath(value: string, rejectWhitespace = false): boolean {
+  if (
+    value.length === 0 ||
+    CONTROL_CHAR_REGEX.test(value) ||
+    value.startsWith('-') ||
+    value.includes('%') ||
+    value.includes('"') ||
+    value.includes("'")
+  ) {
+    return false;
+  }
+  if (rejectWhitespace && /\s/.test(value)) {
+    return false;
+  }
+  return true;
 }
 
 export function validateSshTargetConfig(target: SshTargetConfig): void {
@@ -126,12 +136,16 @@ export function validateSshTargetConfig(target: SshTargetConfig): void {
   if (!Number.isInteger(target.port) || target.port < 1 || target.port > 65535) {
     throw new Error('Invalid SSH port.');
   }
-  if (target.privateKeyPath !== undefined && !isValidSafeOptionPath(target.privateKeyPath)) {
+  if (target.privateKeyPath !== undefined && !isValidSafeOptionPath(target.privateKeyPath, false)) {
     throw new Error('Invalid SSH privateKeyPath.');
   }
-  if (target.knownHostsPath !== undefined && !isValidSafeOptionPath(target.knownHostsPath)) {
+  if (target.knownHostsPath !== undefined && !isValidSafeOptionPath(target.knownHostsPath, true)) {
     throw new Error('Invalid SSH knownHostsPath.');
   }
+}
+
+function normalizeMaxOutputBytes(maxBytes: number): number {
+  return Number.isFinite(maxBytes) && maxBytes >= 1 ? Math.trunc(maxBytes) : 1_048_576;
 }
 
 function capBuffers(
@@ -140,8 +154,9 @@ function capBuffers(
   maxBytes: number,
   forceTruncated = false,
 ): { readonly stdout: string; readonly stderr: string; readonly truncated: boolean } {
+  const safeMaxBytes = normalizeMaxOutputBytes(maxBytes);
   const totalBytes = stdoutBuf.byteLength + stderrBuf.byteLength;
-  if (!forceTruncated && totalBytes <= maxBytes) {
+  if (!forceTruncated && totalBytes <= safeMaxBytes) {
     return {
       stdout: stdoutBuf.toString('utf8'),
       stderr: stderrBuf.toString('utf8'),
@@ -149,8 +164,8 @@ function capBuffers(
     };
   }
 
-  const stdoutSlice = stdoutBuf.subarray(0, maxBytes);
-  const remaining = Math.max(0, maxBytes - stdoutSlice.byteLength);
+  const stdoutSlice = stdoutBuf.subarray(0, safeMaxBytes);
+  const remaining = Math.max(0, safeMaxBytes - stdoutSlice.byteLength);
   const stderrSlice = stderrBuf.subarray(0, remaining);
 
   return {
@@ -165,6 +180,7 @@ export const defaultSshCommandRunner: SshCommandRunner = (
   args,
   options,
 ) => {
+  const safeMaxBytes = normalizeMaxOutputBytes(options.maxOutputBytes);
   return new Promise((resolve, reject) => {
     execFile(
       file,
@@ -173,7 +189,7 @@ export const defaultSshCommandRunner: SshCommandRunner = (
         shell: false,
         timeout: options.timeoutMs,
         killSignal: 'SIGTERM',
-        maxBuffer: Math.max(options.maxOutputBytes + 1024, 1024),
+        maxBuffer: Math.max(safeMaxBytes + 1024, 1024),
         encoding: 'buffer',
       },
       (error, stdoutBuf, stderrBuf) => {
@@ -181,7 +197,7 @@ export const defaultSshCommandRunner: SshCommandRunner = (
         const err = Buffer.isBuffer(stderrBuf) ? stderrBuf : Buffer.from(stderrBuf ?? '');
 
         if (!error) {
-          const capped = capBuffers(out, err, options.maxOutputBytes, false);
+          const capped = capBuffers(out, err, safeMaxBytes, false);
           resolve({
             exitCode: 0,
             stdout: capped.stdout,
@@ -198,9 +214,11 @@ export const defaultSshCommandRunner: SshCommandRunner = (
         };
 
         if (execErr.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
-          const capped = capBuffers(out, err, options.maxOutputBytes, true);
+          const capped = capBuffers(out, err, safeMaxBytes, true);
+          const stderrOverflowed =
+            err.byteLength >= safeMaxBytes || (err.byteLength > 0 && out.byteLength === 0);
           resolve({
-            exitCode: 0,
+            exitCode: stderrOverflowed ? 1 : 0,
             stdout: capped.stdout,
             stderr: capped.stderr,
             truncated: true,
@@ -214,7 +232,7 @@ export const defaultSshCommandRunner: SshCommandRunner = (
         }
 
         if (typeof execErr.code === 'number') {
-          const capped = capBuffers(out, err, options.maxOutputBytes, false);
+          const capped = capBuffers(out, err, safeMaxBytes, false);
           resolve({
             exitCode: execErr.code,
             stdout: capped.stdout,
@@ -394,6 +412,10 @@ export class SshHestiaTransport implements HestiaTransport {
     ) {
       throw new Error(`Disallowed overlay binary path: ${request.binaryPath}`);
     }
+    assertSafeOverlayCommandDefinition(
+      { name: request.name, binaryPath: request.binaryPath },
+      [this.target.binDir],
+    );
     const prefix = this.target.sshExecMode === 'sudo' ? 'sudo -n ' : '';
     const quotedArgs = request.args.map((arg) => posixQuote(arg));
     const remoteCommand =
@@ -420,7 +442,8 @@ export class SshHestiaTransport implements HestiaTransport {
     ) {
       throw new Error(`Disallowed overlay status path: ${request.path}`);
     }
-    const boundedBytes = Math.max(64, Math.min(65_536, Math.trunc(request.maxBytes)));
+    const rawMaxBytes = Number.isFinite(request.maxBytes) ? request.maxBytes : 16_384;
+    const boundedBytes = Math.max(64, Math.min(65_536, Math.trunc(rawMaxBytes)));
     const prefix = this.target.sshExecMode === 'sudo' ? 'sudo -n ' : '';
     const remoteCommand = `${prefix}head -c ${boundedBytes} -- ${posixQuote(request.path)}`;
 

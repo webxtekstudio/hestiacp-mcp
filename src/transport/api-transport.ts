@@ -29,12 +29,10 @@ function isLoopbackHostname(hostname: string): boolean {
 }
 
 /**
- * Validates and normalizes the HestiaCP API endpoint URL (<apiUrl>/api/).
+ * Validates a HestiaCP API URL (HTTPS or loopback-only HTTP when opted in,
+ * no embedded credentials, no query string or fragment).
  */
-export function resolveHestiaApiEndpoint(
-  apiUrl: string,
-  allowInsecureHttp: boolean,
-): string {
+export function validateHestiaApiUrl(apiUrl: string, allowInsecureHttp: boolean): string {
   let parsed: URL;
   try {
     parsed = new URL(apiUrl);
@@ -60,7 +58,34 @@ export function resolveHestiaApiEndpoint(
 
   parsed.search = '';
   parsed.hash = '';
+  return parsed.toString().replace(/\/+$/, '');
+}
 
+/**
+ * Strips credentials, query parameters, and fragments from an API URL for redacted display.
+ */
+export function sanitizeApiUrlForDisplay(apiUrl: string): string {
+  try {
+    const parsed = new URL(apiUrl);
+    parsed.username = '';
+    parsed.password = '';
+    parsed.search = '';
+    parsed.hash = '';
+    return parsed.toString().replace(/\/+$/, '');
+  } catch {
+    return '[REDACTED_URL]';
+  }
+}
+
+/**
+ * Validates and normalizes the HestiaCP API endpoint URL (<apiUrl>/api/).
+ */
+export function resolveHestiaApiEndpoint(
+  apiUrl: string,
+  allowInsecureHttp: boolean,
+): string {
+  const cleanBase = validateHestiaApiUrl(apiUrl, allowInsecureHttp);
+  const parsed = new URL(cleanBase);
   const trimmedPath = parsed.pathname.replace(/\/+$/, '');
   parsed.pathname = trimmedPath.endsWith('/api')
     ? `${trimmedPath}/`
@@ -104,6 +129,9 @@ async function readStreamWithCap(
     return { text: '', truncated: false };
   }
 
+  const safeMaxBytes =
+    Number.isFinite(maxBytes) && maxBytes >= 1 ? Math.trunc(maxBytes) : 1_048_576;
+
   const reader = body.getReader();
   const chunks: Uint8Array[] = [];
   let totalBytes = 0;
@@ -119,8 +147,8 @@ async function readStreamWithCap(
         continue;
       }
 
-      if (totalBytes + value.byteLength > maxBytes) {
-        const remaining = Math.max(0, maxBytes - totalBytes);
+      if (totalBytes + value.byteLength > safeMaxBytes) {
+        const remaining = Math.max(0, safeMaxBytes - totalBytes);
         if (remaining > 0) {
           chunks.push(value.subarray(0, remaining));
           totalBytes += remaining;

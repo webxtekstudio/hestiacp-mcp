@@ -65,7 +65,9 @@ export function parseOptionsString(
 
   const normalized = trimmed.replace(/\[([a-zA-Z0-9_]+)\s+\.\.\.\]/g, '[$1...]');
   const tokens = normalized.split(/\s+/).filter(Boolean);
-  const override = COMMAND_OVERRIDES[commandName];
+  const override = Object.hasOwn(COMMAND_OVERRIDES, commandName)
+    ? COMMAND_OVERRIDES[commandName]
+    : undefined;
 
   const args: ArgSpec[] = tokens.map((token, idx) => {
     const position = idx + 1;
@@ -130,7 +132,7 @@ export function buildCatalogFromRoot(hestiaRoot: string, generatedAt: string): C
       }
     }
 
-    const override = COMMAND_OVERRIDES[name];
+    const override = Object.hasOwn(COMMAND_OVERRIDES, name) ? COMMAND_OVERRIDES[name] : undefined;
     const summary = override?.summary ?? parsedInfo;
     const rawOptions = override?.rawOptions ?? (parsedOptions || 'NONE');
 

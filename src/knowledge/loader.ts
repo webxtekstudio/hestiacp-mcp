@@ -1,7 +1,12 @@
-import { readFileSync } from 'node:fs';
+import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import type { OverlayConfig } from '../config/overlay.js';
+import { readSafeLocalFile } from '../config/safe-fs.js';
+import { safeJsonParse } from '../transport/api-transport.js';
+
+const MAX_MANIFEST_BYTES = 524_288;
+const MAX_GUIDE_BYTES = 262_144;
 
 export type KnowledgeScope = 'core' | 'toolkit' | 'overlay';
 
@@ -46,10 +51,14 @@ export class KnowledgeRepository {
   private readonly overlay: OverlayConfig;
 
   constructor(overlay: OverlayConfig, knowledgeDir: string = resolveKnowledgeDir()) {
-    this.knowledgeDir = knowledgeDir;
+    this.knowledgeDir = realpathSync(knowledgeDir);
     this.overlay = overlay;
-    const rawManifest = readFileSync(path.join(this.knowledgeDir, 'manifest.json'), 'utf8');
-    this.manifest = JSON.parse(rawManifest) as BundledManifest;
+    const rawManifest = readSafeLocalFile(path.join(this.knowledgeDir, 'manifest.json'), {
+      maxBytes: MAX_MANIFEST_BYTES,
+      rootReal: this.knowledgeDir,
+      label: 'knowledge/manifest.json',
+    });
+    this.manifest = safeJsonParse(rawManifest) as BundledManifest;
   }
 
   getVerifiedHestiaVersion(): string {
@@ -104,7 +113,11 @@ export class KnowledgeRepository {
       (entry) => entry.topic.toLowerCase() === normalized,
     );
     if (bundled) {
-      const content = readFileSync(path.join(this.knowledgeDir, bundled.filename), 'utf8');
+      const content = readSafeLocalFile(path.join(this.knowledgeDir, bundled.filename), {
+        maxBytes: MAX_GUIDE_BYTES,
+        rootReal: this.knowledgeDir,
+        label: `knowledge/${bundled.filename}`,
+      });
       return {
         topic: bundled.topic,
         title: bundled.title,

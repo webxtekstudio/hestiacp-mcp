@@ -62,8 +62,20 @@ function getRiskFlagHint(risk: Exclude<RiskClass, 'read' | 'blocked'>): string {
   }
 }
 
+const SENSITIVE_VALUE_COMMAND_KEY_INDEX: Readonly<Record<string, number>> = {
+  'v-get-user-value': 1,
+  'v-get-mail-account-value': 3,
+  'v-get-mail-domain-value': 2,
+  'v-get-dns-domain-value': 2,
+};
+
+const SENSITIVE_VALUE_KEY_REGEX =
+  /^(?:RKEY|TWOFA|QRCODE|MD5|HASH|SALT|PASSWORD|PASSWD|SECRET.*|TOKEN.*|.*_(?:KEY|HASH|SALT|PASS|PASSWD|PASSWORD|SECRET|TOKEN))$/;
+
 /**
  * Evaluates command authorization against the catalog and target policy (fail-closed).
+ * Enforces version parity (UNVERIFIED_VERSION) whenever a non-empty detectedVersion
+ * differs from expectedVersion.
  */
 export function evaluatePolicy(input: EvaluatePolicyInput): PolicyDecision {
   const normalizedName = input.commandName.trim();
@@ -177,6 +189,25 @@ export function evaluateAndValidateInvocation(
         command: decision.command,
       },
     };
+  }
+
+  const sensitiveKeyIndex = Object.hasOwn(SENSITIVE_VALUE_COMMAND_KEY_INDEX, decision.command.name)
+    ? SENSITIVE_VALUE_COMMAND_KEY_INDEX[decision.command.name]
+    : undefined;
+  if (sensitiveKeyIndex !== undefined) {
+    const rawKey = argResult.args[sensitiveKeyIndex] ?? '';
+    const normalizedKey = rawKey.trim().replace(/^\$/, '').toUpperCase();
+    if (SENSITIVE_VALUE_KEY_REGEX.test(normalizedKey)) {
+      return {
+        allowed: false,
+        decision: {
+          allowed: false,
+          reasonCode: 'BLOCKED_COMMAND',
+          reason: `Reading sensitive key "${normalizedKey}" via "${decision.command.name}" is blocked by security policy.`,
+          command: decision.command,
+        },
+      };
+    }
   }
 
   const invocation: ValidatedInvocation = {

@@ -1,8 +1,10 @@
 import { createHash } from 'node:crypto';
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { getAllCommands } from '../src/catalog/query.js';
+import { readSafeLocalFile } from '../src/config/safe-fs.js';
 import { KNOWN_TOOLKIT_SCRIPTS } from '../src/tools/useful-tools/catalog.js';
+import { safeJsonParse } from '../src/transport/api-transport.js';
 
 export interface KnowledgeManifestEntry {
   readonly topic: string;
@@ -150,16 +152,25 @@ function runSync(sourceDir: string, targetDir: string): void {
 
 function runCheck(targetDir: string): void {
   const validCommands = buildValidCommandSet();
-  const manifestPath = path.join(targetDir, 'manifest.json');
-  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as KnowledgeManifest;
+  const rootReal = realpathSync(targetDir);
+  const manifestRaw = readSafeLocalFile(path.join(rootReal, 'manifest.json'), {
+    maxBytes: 524_288,
+    rootReal,
+    label: 'knowledge/manifest.json',
+  });
+  const manifest = safeJsonParse(manifestRaw) as KnowledgeManifest;
 
   if (manifest.schemaVersion !== 1 || !Array.isArray(manifest.entries) || manifest.entries.length === 0) {
     throw new Error('Invalid or empty knowledge/manifest.json.');
   }
 
   for (const entry of manifest.entries) {
-    const filePath = path.join(targetDir, entry.filename);
-    const content = readFileSync(filePath, 'utf8');
+    const filePath = path.join(rootReal, entry.filename);
+    const content = readSafeLocalFile(filePath, {
+      maxBytes: 262_144,
+      rootReal,
+      label: `knowledge/${entry.filename}`,
+    });
     if (sha256(content) !== entry.sha256) {
       throw new Error(`Checksum mismatch in knowledge/${entry.filename}. Re-run sync:knowledge.`);
     }

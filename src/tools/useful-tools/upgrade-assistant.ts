@@ -1,9 +1,34 @@
 import type { McpServer, ToolAnnotations } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { getAllCommands, getCatalogMetadata } from '../../catalog/query.js';
+import { redactError, redactText } from '../../security/redact.js';
 import type { StaticHealthCheckId } from '../../security/types.js';
+import type { HealthCheckResult } from '../../transport/types.js';
 import type { HestiaExecutor } from '../executor.js';
 import { detectToolkitCapabilities } from './detect.js';
+
+const STATIC_CHECK_CONCURRENCY = 2;
+
+async function runWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  worker: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+
+  async function runNext(): Promise<void> {
+    while (nextIndex < items.length) {
+      const current = nextIndex;
+      nextIndex += 1;
+      results[current] = await worker(items[current]!);
+    }
+  }
+
+  const workers = Array.from({ length: Math.min(limit, items.length) }, () => runNext());
+  await Promise.all(workers);
+  return results;
+}
 
 const UPGRADE_READ_ANNOTATIONS: ToolAnnotations = {
   readOnlyHint: true,
@@ -53,15 +78,31 @@ export function registerUpgradeAssistantTools(
         return resolved.errorResult;
       }
 
-      const { target, transport, detectedVersion } = resolved;
+      const { target, transport, detectedVersion, secrets } = resolved;
       const catalogMeta = getCatalogMetadata();
       const catalogCommands = new Set(getAllCommands().map((cmd) => cmd.name));
-      const detection = await detectToolkitCapabilities({
-        targetId: target.id,
-        transport,
-        detectedVersion,
-        timeoutMs: target.policy.timeoutMs,
-      });
+      let detection;
+      try {
+        detection = await detectToolkitCapabilities({
+          targetId: target.id,
+          transport,
+          detectedVersion,
+          timeoutMs: target.policy.timeoutMs,
+          secrets,
+        });
+      } catch (error) {
+        const message = redactError(error, secrets);
+        return {
+          content: [{ type: 'text', text: message }],
+          structuredContent: {
+            ok: false,
+            targetId: target.id,
+            reasonCode: 'TRANSPORT_ERROR',
+            reason: message,
+          },
+          isError: true,
+        };
+      }
 
       const knownToolkitSet = new Set<string>(detection.installedScripts);
       const addedUpstreamCommands = detection.allRemoteBinaries.filter(
@@ -156,7 +197,7 @@ export function registerUpgradeAssistantTools(
         return resolved.errorResult;
       }
 
-      const { target, transport, detectedVersion } = resolved;
+      const { target, transport, detectedVersion, secrets } = resolved;
       if (transport.kind !== 'ssh' || !transport.runStaticHealthCheck) {
         const reason =
           'Post-upgrade syntax checks (nginx -t, apache2ctl -t, fail2ban-client ping, crowdsec -t, sshd -t) require SSH transport. In REST API mode, use hestia_list_services to inspect daemon states.';
@@ -172,94 +213,115 @@ export function registerUpgradeAssistantTools(
         };
       }
 
-      const detection = await detectToolkitCapabilities({
-        targetId: target.id,
-        transport,
-        detectedVersion,
-        timeoutMs: target.policy.timeoutMs,
-      });
-
-      const checkResults = await Promise.all(
-        POST_UPGRADE_STATIC_CHECKS.map((checkId) =>
-          transport.runStaticHealthCheck!({
-            targetId: target.id,
-            checkId,
-            timeoutMs: target.policy.timeoutMs,
-            maxOutputBytes: 32_768,
-          }),
-        ),
-      );
-
-      let hardenStatus: { ok: boolean; exitCode: number; summary: string } | undefined;
-      if (
-        detection.installedScripts.includes('v-harden-server') &&
-        transport.executeToolkitCommand
-      ) {
-        const res = await transport.executeToolkitCommand({
+      try {
+        const detection = await detectToolkitCapabilities({
           targetId: target.id,
-          scriptName: 'v-harden-server',
-          args: ['--status'],
+          transport,
+          detectedVersion,
           timeoutMs: target.policy.timeoutMs,
-          maxOutputBytes: target.policy.maxOutputBytes,
+          secrets,
         });
-        hardenStatus = {
-          ok: res.ok,
-          exitCode: res.exitCode,
-          summary: res.ok ? 'v-harden-server --status passed' : `v-harden-server --status exited ${res.exitCode}`,
-        };
-      }
 
-      let backupVerify: { ok: boolean; exitCode: number; summary: string } | undefined;
-      if (
-        (includeBackups ?? true) &&
-        detection.installedScripts.includes('v-verify-backups') &&
-        transport.executeToolkitCommand
-      ) {
-        const res = await transport.executeToolkitCommand({
+        const checkResults = await runWithConcurrency<StaticHealthCheckId, HealthCheckResult>(
+          POST_UPGRADE_STATIC_CHECKS,
+          STATIC_CHECK_CONCURRENCY,
+          (checkId) =>
+            transport.runStaticHealthCheck!({
+              targetId: target.id,
+              checkId,
+              timeoutMs: target.policy.timeoutMs,
+              maxOutputBytes: 32_768,
+            }),
+        );
+
+        let hardenStatus: { ok: boolean; exitCode: number; summary: string } | undefined;
+        if (
+          detection.installedScripts.includes('v-harden-server') &&
+          transport.executeToolkitCommand
+        ) {
+          const res = await transport.executeToolkitCommand({
+            targetId: target.id,
+            scriptName: 'v-harden-server',
+            args: ['--status'],
+            timeoutMs: target.policy.timeoutMs,
+            maxOutputBytes: target.policy.maxOutputBytes,
+          });
+          hardenStatus = {
+            ok: res.ok,
+            exitCode: res.exitCode,
+            summary: res.ok
+              ? 'v-harden-server --status passed'
+              : `v-harden-server --status exited ${res.exitCode}`,
+          };
+        }
+
+        let backupVerify: { ok: boolean; exitCode: number; summary: string } | undefined;
+        if (
+          (includeBackups ?? true) &&
+          detection.installedScripts.includes('v-verify-backups') &&
+          transport.executeToolkitCommand
+        ) {
+          const res = await transport.executeToolkitCommand({
+            targetId: target.id,
+            scriptName: 'v-verify-backups',
+            args: ['--quiet'],
+            timeoutMs: target.policy.longRunningTimeoutMs,
+            maxOutputBytes: target.policy.maxOutputBytes,
+          });
+          backupVerify = {
+            ok: res.ok,
+            exitCode: res.exitCode,
+            summary: res.ok ? 'v-verify-backups passed' : `v-verify-backups exited ${res.exitCode}`,
+          };
+        }
+
+        // Optional services (like crowdsec if not installed) can return non-zero; report per-check clearly.
+        const requiredChecksOk = checkResults
+          .filter((r) => r.checkId === 'nginx_test' || r.checkId === 'sshd_test')
+          .every((r) => r.ok);
+
+        const payload = {
+          ok: requiredChecksOk,
           targetId: target.id,
-          scriptName: 'v-verify-backups',
-          args: ['--quiet'],
-          timeoutMs: target.policy.longRunningTimeoutMs,
-          maxOutputBytes: target.policy.maxOutputBytes,
-        });
-        backupVerify = {
-          ok: res.ok,
-          exitCode: res.exitCode,
-          summary: res.ok ? 'v-verify-backups passed' : `v-verify-backups exited ${res.exitCode}`,
+          hestiaVersion: detectedVersion,
+          checks: checkResults.map((r) => {
+            const cleanStderr = redactText(r.stderr.trim(), secrets);
+            return {
+              checkId: r.checkId,
+              ok: r.ok,
+              exitCode: r.exitCode,
+              summary: redactText(r.summary, secrets),
+              ...(cleanStderr.length > 0 ? { stderr: cleanStderr } : {}),
+            };
+          }),
+          ...(hardenStatus ? { hardenStatus } : {}),
+          ...(backupVerify ? { backupVerify } : {}),
+        };
+
+        const lines = [
+          `Post-Upgrade Verification (${target.id}, HestiaCP ${detectedVersion ?? 'unknown'}):`,
+          ...checkResults.map((r) => `- ${r.checkId}: ${r.ok ? 'PASS' : `FAIL (exit ${r.exitCode})`}`),
+          ...(hardenStatus ? [`- hardenStatus: ${hardenStatus.summary}`] : []),
+          ...(backupVerify ? [`- backupVerify: ${backupVerify.summary}`] : []),
+        ];
+
+        return {
+          content: [{ type: 'text', text: lines.join('\n') }],
+          structuredContent: payload,
+        };
+      } catch (error) {
+        const message = redactError(error, secrets);
+        return {
+          content: [{ type: 'text', text: message }],
+          structuredContent: {
+            ok: false,
+            targetId: target.id,
+            reasonCode: 'TRANSPORT_ERROR',
+            reason: message,
+          },
+          isError: true,
         };
       }
-
-      // Optional services (like crowdsec if not installed) can return non-zero; report per-check clearly.
-      const requiredChecksOk = checkResults
-        .filter((r) => r.checkId === 'nginx_test' || r.checkId === 'sshd_test')
-        .every((r) => r.ok);
-
-      const payload = {
-        ok: requiredChecksOk,
-        targetId: target.id,
-        hestiaVersion: detectedVersion,
-        checks: checkResults.map((r) => ({
-          checkId: r.checkId,
-          ok: r.ok,
-          exitCode: r.exitCode,
-          summary: r.summary,
-          ...(r.stderr.trim().length > 0 ? { stderr: r.stderr.trim() } : {}),
-        })),
-        ...(hardenStatus ? { hardenStatus } : {}),
-        ...(backupVerify ? { backupVerify } : {}),
-      };
-
-      const lines = [
-        `Post-Upgrade Verification (${target.id}, HestiaCP ${detectedVersion ?? 'unknown'}):`,
-        ...checkResults.map((r) => `- ${r.checkId}: ${r.ok ? 'PASS' : `FAIL (exit ${r.exitCode})`}`),
-        ...(hardenStatus ? [`- hardenStatus: ${hardenStatus.summary}`] : []),
-        ...(backupVerify ? [`- backupVerify: ${backupVerify.summary}`] : []),
-      ];
-
-      return {
-        content: [{ type: 'text', text: lines.join('\n') }],
-        structuredContent: payload,
-      };
     },
   );
 }

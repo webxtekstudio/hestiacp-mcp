@@ -1,4 +1,4 @@
-import { ResourceTemplate, type McpServer } from '@modelcontextprotocol/server';
+import { ResourceNotFoundError, ResourceTemplate, type McpServer } from '@modelcontextprotocol/server';
 import { getCatalogStats } from '../catalog/query.js';
 import type { TargetRegistry } from '../config/target-registry.js';
 import type { KnowledgeRepository } from '../knowledge/loader.js';
@@ -72,11 +72,18 @@ export function registerResources(
     async (uri, variables) => {
       const rawTopic = variables['topic'];
       const topic = Array.isArray(rawTopic) ? rawTopic[0] : rawTopic;
-      const decoded = topic ? decodeURIComponent(topic) : '';
+      let decoded = '';
+      if (topic) {
+        try {
+          decoded = decodeURIComponent(topic);
+        } catch {
+          throw new ResourceNotFoundError(uri.href);
+        }
+      }
       const guide = decoded ? knowledge.getGuide(decoded) : undefined;
 
       if (!guide) {
-        throw new Error(`Unknown HestiaCP knowledge topic: ${decoded || 'empty'}`);
+        throw new ResourceNotFoundError(uri.href);
       }
 
       return {

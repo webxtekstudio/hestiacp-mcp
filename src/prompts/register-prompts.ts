@@ -1,5 +1,14 @@
 import type { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
+import { ARG_VALIDATORS } from '../security/validators.js';
+
+const PromptUserSchema = ARG_VALIDATORS.user.optional().describe('Optional HestiaCP username.');
+const PromptDomainSchema = ARG_VALIDATORS.domain.optional().describe('Optional domain name.');
+const PromptTargetIdSchema = z
+  .string()
+  .regex(/^[a-z0-9][a-z0-9_-]{0,63}$/, 'Invalid targetId format.')
+  .optional()
+  .describe('Optional target server ID.');
 
 /**
  * Registers curated MCP Prompts for structured, read-first HestiaCP diagnostics.
@@ -12,8 +21,8 @@ export function registerPrompts(server: McpServer): void {
       description:
         'Step-by-step diagnostic workflow for Exim mail queues, spoofing blocks, DKIM, and Dovecot auth issues.',
       argsSchema: {
-        domain: z.string().optional().describe('Optional affected mail domain.'),
-        targetId: z.string().optional().describe('Optional target server ID.'),
+        domain: PromptDomainSchema,
+        targetId: PromptTargetIdSchema,
       },
     },
     async ({ domain, targetId }) => {
@@ -47,8 +56,8 @@ export function registerPrompts(server: McpServer): void {
       description:
         'Verify classic .tar archives, Restic incremental snapshots, and backup retention status.',
       argsSchema: {
-        user: z.string().optional().describe('Optional HestiaCP username to inspect.'),
-        targetId: z.string().optional().describe('Optional target server ID.'),
+        user: PromptUserSchema,
+        targetId: PromptTargetIdSchema,
       },
     },
     async ({ user, targetId }) => {
@@ -83,9 +92,9 @@ export function registerPrompts(server: McpServer): void {
       description:
         'Investigate 502/504 timeouts, PHP-FPM saturation, Nginx/Apache templates, and web permissions.',
       argsSchema: {
-        user: z.string().optional().describe('Optional HestiaCP account owner.'),
-        domain: z.string().optional().describe('Optional affected web domain.'),
-        targetId: z.string().optional().describe('Optional target server ID.'),
+        user: PromptUserSchema,
+        domain: PromptDomainSchema,
+        targetId: PromptTargetIdSchema,
       },
     },
     async ({ user, domain, targetId }) => {
@@ -119,9 +128,9 @@ export function registerPrompts(server: McpServer): void {
       description:
         'Audit Let\'s Encrypt certificates, mail SSL domains, and hosted DNS records.',
       argsSchema: {
-        user: z.string().optional().describe('Optional HestiaCP username.'),
-        domain: z.string().optional().describe('Optional domain name.'),
-        targetId: z.string().optional().describe('Optional target server ID.'),
+        user: PromptUserSchema,
+        domain: PromptDomainSchema,
+        targetId: PromptTargetIdSchema,
       },
     },
     async ({ user, domain, targetId }) => {
@@ -154,7 +163,7 @@ export function registerPrompts(server: McpServer): void {
       description:
         'Run read-only upgrade readiness, version-hold checks, service syntax checks, and hardening verification.',
       argsSchema: {
-        targetId: z.string().optional().describe('Optional target server ID.'),
+        targetId: PromptTargetIdSchema,
       },
     },
     async ({ targetId }) => {

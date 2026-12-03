@@ -6,7 +6,7 @@ import type { CommandCatalog } from './types.js';
 export const GENERATED_CATALOG: CommandCatalog = {
   "metadata": {
     "verifiedHestiaVersion": "1.10.10",
-    "generatedAt": "2026-12-03T00:09:44.352Z",
+    "generatedAt": "2026-12-03T00:54:40.649Z",
     "commandCount": 526
   },
   "commands": [
@@ -8302,7 +8302,7 @@ export const GENERATED_CATALOG: CommandCatalog = {
     {
       "name": "v-list-access-key",
       "domain": "users",
-      "risk": "read",
+      "risk": "blocked",
       "summary": "list all API access keys",
       "rawOptions": "ACCESS_KEY_ID [FORMAT]",
       "args": [
@@ -8322,7 +8322,8 @@ export const GENERATED_CATALOG: CommandCatalog = {
       "minArgs": 1,
       "maxArgs": 2,
       "supportsJson": true,
-      "longRunning": false
+      "longRunning": false,
+      "blockedReason": "Exposes plaintext SECRET_ACCESS_KEY values in JSON, shell, and plain output."
     },
     {
       "name": "v-list-access-keys",
@@ -10720,7 +10721,7 @@ export const GENERATED_CATALOG: CommandCatalog = {
     {
       "name": "v-open-fs-config",
       "domain": "file-ops",
-      "risk": "read",
+      "risk": "blocked",
       "summary": "open config",
       "rawOptions": "CONFIG",
       "args": [
@@ -10734,12 +10735,13 @@ export const GENERATED_CATALOG: CommandCatalog = {
       "minArgs": 1,
       "maxArgs": 1,
       "supportsJson": false,
-      "longRunning": false
+      "longRunning": false,
+      "blockedReason": "Reads arbitrary service configuration files under /etc and /var/lib, including credential files."
     },
     {
       "name": "v-open-fs-file",
       "domain": "file-ops",
-      "risk": "read",
+      "risk": "blocked",
       "summary": "open file",
       "rawOptions": "USER FILE",
       "args": [
@@ -10759,7 +10761,8 @@ export const GENERATED_CATALOG: CommandCatalog = {
       "minArgs": 2,
       "maxArgs": 2,
       "supportsJson": false,
-      "longRunning": false
+      "longRunning": false,
+      "blockedReason": "Reads arbitrary user home or /tmp files on the host filesystem, including private keys and .env files."
     },
     {
       "name": "v-purge-nginx-cache",

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { TargetPolicy } from '../security/types.js';
+import { validateHestiaApiUrl } from '../transport/api-transport.js';
 import type { TransportKind } from '../transport/types.js';
 
 export type SshExecMode = 'direct' | 'sudo';
@@ -82,9 +83,9 @@ export const TargetPolicySchema = z.object({
   allowNonInteractiveConfirm: envBoolean(false),
   allowUnverifiedVersion: envBoolean(false),
   allowInsecureHttp: envBoolean(false),
-  timeoutMs: envPositiveInt(30_000),
-  longRunningTimeoutMs: envPositiveInt(300_000),
-  maxOutputBytes: envPositiveInt(1_048_576),
+  timeoutMs: envPositiveInt(30_000, 3_600_000),
+  longRunningTimeoutMs: envPositiveInt(300_000, 3_600_000),
+  maxOutputBytes: envPositiveInt(1_048_576, 16_777_216),
 });
 
 const RawEnvSchema = z.object({
@@ -207,15 +208,7 @@ export function loadEnvConfig(env: NodeJS.ProcessEnv = process.env): LoadedEnvCo
       accessKey: raw.HESTIACP_ACCESS_KEY,
       secretKey: raw.HESTIACP_SECRET_KEY,
     });
-    const url = new URL(parsedApi.apiUrl);
-    if (url.protocol !== 'https:' && url.protocol !== 'http:') {
-      throw new Error(`Unsupported HESTIACP_API_URL protocol: ${url.protocol}`);
-    }
-    if (url.protocol === 'http:' && !policy.allowInsecureHttp) {
-      throw new Error(
-        'Insecure HTTP HESTIACP_API_URL is blocked by default. Use https:// or set HESTIACP_ALLOW_INSECURE_HTTP=true.',
-      );
-    }
+    const sanitizedApiUrl = validateHestiaApiUrl(parsedApi.apiUrl, policy.allowInsecureHttp);
 
     return {
       defaultPolicy: policy,
@@ -225,7 +218,7 @@ export function loadEnvConfig(env: NodeJS.ProcessEnv = process.env): LoadedEnvCo
       defaultTarget: {
         id: targetId,
         transport: 'api',
-        apiUrl: parsedApi.apiUrl,
+        apiUrl: sanitizedApiUrl,
         accessKey: parsedApi.accessKey,
         secretKey: parsedApi.secretKey,
         expectedVersion,

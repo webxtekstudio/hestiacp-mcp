@@ -1,5 +1,6 @@
 import type { CallToolResult, McpServer, ToolAnnotations } from '@modelcontextprotocol/server';
 import { z } from 'zod';
+import { redactError } from '../../security/redact.js';
 import { validateArgValue } from '../../security/validators.js';
 import type { HestiaExecutor } from '../executor.js';
 import type { ToolkitScriptName } from './catalog.js';
@@ -49,32 +50,33 @@ async function executeCheckedToolkitScript(options: {
     };
   }
 
-  const detection = await detectToolkitCapabilities({
-    targetId: target.id,
-    transport,
-    detectedVersion,
-    timeoutMs: target.policy.timeoutMs,
-  });
-
-  if (!detection.installedScripts.includes(scriptName)) {
-    const binDir = target.transport === 'ssh' ? target.binDir : '/usr/local/hestia/bin';
-    const reason = `Companion script "${scriptName}" is not installed in ${binDir} on target "${target.id}". Install webxtekstudio/hestiacp-useful-tools on the host to enable this tool.`;
-    return {
-      content: [{ type: 'text', text: reason }],
-      structuredContent: {
-        ok: false,
-        targetId: target.id,
-        script: scriptName,
-        reasonCode: 'TOOLKIT_NOT_INSTALLED',
-        reason,
-        installedScripts: detection.installedScripts,
-      },
-      isError: true,
-    };
-  }
-
-  const timeoutMs = longRunning ? target.policy.longRunningTimeoutMs : target.policy.timeoutMs;
   try {
+    const detection = await detectToolkitCapabilities({
+      targetId: target.id,
+      transport,
+      detectedVersion,
+      timeoutMs: target.policy.timeoutMs,
+      secrets,
+    });
+
+    if (!detection.installedScripts.includes(scriptName)) {
+      const binDir = target.transport === 'ssh' ? target.binDir : '/usr/local/hestia/bin';
+      const reason = `Companion script "${scriptName}" is not installed in ${binDir} on target "${target.id}". Install webxtekstudio/hestiacp-useful-tools on the host to enable this tool.`;
+      return {
+        content: [{ type: 'text', text: reason }],
+        structuredContent: {
+          ok: false,
+          targetId: target.id,
+          script: scriptName,
+          reasonCode: 'TOOLKIT_NOT_INSTALLED',
+          reason,
+          installedScripts: detection.installedScripts,
+        },
+        isError: true,
+      };
+    }
+
+    const timeoutMs = longRunning ? target.policy.longRunningTimeoutMs : target.policy.timeoutMs;
     const result = await transport.executeToolkitCommand({
       targetId: target.id,
       scriptName,
@@ -91,7 +93,7 @@ async function executeCheckedToolkitScript(options: {
       supportsJson,
     });
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
+    const message = redactError(error, secrets);
     return {
       content: [{ type: 'text', text: message }],
       structuredContent: {
@@ -135,28 +137,43 @@ export function registerUsefulTools(
         return resolved.errorResult;
       }
 
-      const detection = await detectToolkitCapabilities({
-        targetId: resolved.target.id,
-        transport: resolved.transport,
-        detectedVersion: resolved.detectedVersion,
-        timeoutMs: resolved.target.policy.timeoutMs,
-      });
+      try {
+        const detection = await detectToolkitCapabilities({
+          targetId: resolved.target.id,
+          transport: resolved.transport,
+          detectedVersion: resolved.detectedVersion,
+          timeoutMs: resolved.target.policy.timeoutMs,
+          secrets: resolved.secrets,
+        });
 
-      const lines = [
-        `Target: ${detection.targetId} (${detection.detectionMode})`,
-        `HestiaCP Version: ${detection.hestiaVersion ?? 'unknown'}`,
-        `Installed Toolkit Scripts (${detection.installedScripts.length}): ${detection.installedScripts.join(', ') || 'none'}`,
-        `Toolkit Version Hold: ${detection.toolkitHoldState.held ? `HELD (${detection.toolkitHoldState.heldVersion} vs ${detection.toolkitHoldState.supportedVersion ?? 'unknown'})` : 'none'}`,
-        ...(detection.note ? [`Note: ${detection.note}`] : []),
-      ];
+        const lines = [
+          `Target: ${detection.targetId} (${detection.detectionMode})`,
+          `HestiaCP Version: ${detection.hestiaVersion ?? 'unknown'}`,
+          `Installed Toolkit Scripts (${detection.installedScripts.length}): ${detection.installedScripts.join(', ') || 'none'}`,
+          `Toolkit Version Hold: ${detection.toolkitHoldState.held ? `HELD (${detection.toolkitHoldState.heldVersion} vs ${detection.toolkitHoldState.supportedVersion ?? 'unknown'})` : 'none'}`,
+          ...(detection.note ? [`Note: ${detection.note}`] : []),
+        ];
 
-      return {
-        content: [{ type: 'text', text: lines.join('\n') }],
-        structuredContent: {
-          ok: true,
-          ...detection,
-        },
-      };
+        return {
+          content: [{ type: 'text', text: lines.join('\n') }],
+          structuredContent: {
+            ok: true,
+            ...detection,
+          },
+        };
+      } catch (error) {
+        const message = redactError(error, resolved.secrets);
+        return {
+          content: [{ type: 'text', text: message }],
+          structuredContent: {
+            ok: false,
+            targetId: resolved.target.id,
+            reasonCode: 'TRANSPORT_ERROR',
+            reason: message,
+          },
+          isError: true,
+        };
+      }
     },
   );
 

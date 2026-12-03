@@ -2,6 +2,18 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.4.0] - 2026-12-03
+
+### Security & Hardening
+
+- Blocked `v-list-access-key`, `v-open-fs-config`, and `v-open-fs-file` in `BLOCKED_COMMANDS` (`15` blocked commands total) and blocked sensitive secret keys (`RKEY`, `TWOFA`, `QRCODE`, `MD5`, `PASSWORD`, `HASH`, `SECRET*`, `*_KEY`) on `v-get-user-value`, `v-get-mail-account-value`, `v-get-mail-domain-value`, and `v-get-dns-domain-value`.
+- Hardened `HESTIACP_OVERLAY_DIR` loading and execution to reject `v-*` names, catalog/blocked/toolkit shadowing, `/usr/local/hestia/bin/` targets, and OS shells/interpreters, and added POSIX `0o022` write-permission checks plus `O_NOFOLLOW` + `fstatSync` file descriptor reading across overlay, servers-file, and knowledge loaders.
+- Hardened secret redaction across `redactText`, `redactError`, toolkit transport errors, and version-hold output (`otpauth://`, quoted and colon-delimited HestiaCP fields, JSON-serialized `Authorization`, form-encoded `+` and JSON-escaped variants, and multi-level `Error.cause` chains).
+- Fixed 2026-era MCP request-envelope `clientCapabilities` scoping and `elicitation.form` plain-object validation, added `[UNTRUSTED DATA]` remote output framing, enforced strict prompt argument schemas, and returned standard MCP `ResourceNotFoundError` (`-32602`) on malformed or missing knowledge URIs.
+- Validated and sanitized API URLs during config load and `TargetRegistry.listRedactedSummaries()`, bounded env timeouts (`3,600,000` ms max), rejected IPv6 zone IDs (`%`), hardened SSH `knownHostsPath` and `maxOutputBytes` guards, and preserved non-zero exit codes on SSH `stderr` `maxBuffer` overflows.
+- Added short-TTL caching for companion toolkit capability probes, bounded post-upgrade static check concurrency (`<= 2`), and added comprehensive security regression tests in `tests/security-hardening.test.ts`.
+- Added `npm run check:knowledge` and `npm pack --dry-run` to `.github/workflows/ci.yml` and updated release documentation for `v0.4.0` (`stdio`-only transport, companion `webxtekstudio/hestiacp-useful-tools`, and future HTTP loopback/`Host`/`Origin` requirements).
+
 ## [0.3.0] - 2026-12-03
 
 ### Added

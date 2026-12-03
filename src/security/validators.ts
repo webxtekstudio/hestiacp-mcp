@@ -53,7 +53,7 @@ export function isValidCanonicalIpv4(value: string): boolean {
 }
 
 function isValidIpOrCidr(value: string): boolean {
-  if (!isSafeBaseString(value)) {
+  if (!isSafeBaseString(value) || value.includes('%')) {
     return false;
   }
   const slashIndex = value.indexOf('/');

@@ -19,13 +19,18 @@ export function clientSupportsFormElicitation(
     | ClientCapabilities
     | undefined;
   const sessionCaps = server.server.getClientCapabilities();
-  const elicitCap = envelopeCaps?.elicitation ?? sessionCaps?.elicitation;
+  const elicitCap =
+    envelopeCaps !== undefined ? envelopeCaps.elicitation : sessionCaps?.elicitation;
 
-  if (!elicitCap || typeof elicitCap !== 'object') {
+  if (!elicitCap || typeof elicitCap !== 'object' || Array.isArray(elicitCap)) {
     return false;
   }
-  if ('form' in elicitCap && elicitCap.form !== undefined) {
-    return true;
+  if ('form' in elicitCap) {
+    return (
+      typeof elicitCap.form === 'object' &&
+      elicitCap.form !== null &&
+      !Array.isArray(elicitCap.form)
+    );
   }
   // A bare `elicitation: {}` declaration indicates form-mode support.
   return !('url' in elicitCap) && Object.keys(elicitCap).length === 0;

@@ -1,4 +1,5 @@
 import type { TargetPolicy } from '../security/types.js';
+import { sanitizeApiUrlForDisplay } from '../transport/api-transport.js';
 import type { TransportKind } from '../transport/types.js';
 import { loadEnvConfig, type TargetConfig } from './env.js';
 import { EMPTY_OVERLAY_CONFIG, loadOverlayDir, type OverlayConfig } from './overlay.js';
@@ -135,7 +136,7 @@ export class TargetRegistry {
       const target = this.get(id);
       const endpoint =
         target.transport === 'api'
-          ? target.apiUrl
+          ? sanitizeApiUrlForDisplay(target.apiUrl)
           : `ssh://${target.user}@${target.host}:${target.port}`;
       return {
         id: target.id,
