@@ -1,6 +1,6 @@
 {
   "name": "@webxtekstudio/hestiacp-mcp",
-  "version": "0.8.0",
+  "version": "1.0.0",
   "description": "Clean-room TypeScript MCP server for HestiaCP and Linux host administration",
   "license": "MIT",
   "author": "Josué Trindade <jt@webxtek.com>",

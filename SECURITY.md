@@ -2,7 +2,7 @@
 
 ## Threat Model & Design Principles
 
-`hestiacp-mcp` (`v0.8.0`) is designed to mediate administrative access to HestiaCP servers from MCP clients over `stdio` without exposing unrestricted shell execution or secret material.
+`hestiacp-mcp` (`v1.0.0`) is designed to mediate administrative access to HestiaCP servers from MCP clients over `stdio` without exposing unrestricted shell execution or secret material.
 
 ### 1. Fail-Closed Execution Policy
 

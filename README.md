@@ -1,6 +1,6 @@
 # @webxtekstudio/hestiacp-mcp
 
-Clean-room TypeScript MCP (Model Context Protocol) server (`v0.8.0`) for **HestiaCP** (`1.10.10`) and **Linux host administration** over `stdio`.
+Clean-room TypeScript MCP (Model Context Protocol) server (`v1.0.0`) for **HestiaCP** (`1.10.10`) and **Linux host administration** over `stdio`.
 
 Fail-closed and read-only by default: zero shell interpolation, strict Zod validation, automatic secret redaction, human-in-the-loop confirmation for destructive/system actions, and multi-distro host intelligence across Debian and Ubuntu.
 

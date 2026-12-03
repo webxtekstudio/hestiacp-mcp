@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-03
+
 ### Added
 
 - **Platform Compatibility & Multi-Distro Foundation (`src/platform/profile.ts`, `src/transport/ssh/probe-registry.ts`, `src/cli/sudoers.ts`, `docs/platform-compatibility.md`):**
