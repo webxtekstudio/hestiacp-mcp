@@ -832,7 +832,7 @@ export class SshHestiaTransport implements HestiaTransport {
     }
 
     const prefix = this.target.sshExecMode === 'sudo' ? 'sudo -n ' : '';
-    const remoteCommand = `${prefix}fail2ban-client status -- ${posixQuote(request.jail)}`;
+    const remoteCommand = `${prefix}fail2ban-client status ${posixQuote(request.jail)}`;
     const boundedBytes = Math.min(
       normalizeMaxOutputBytes(request.maxOutputBytes),
       MAX_DIAGNOSTIC_LOG_BYTES,

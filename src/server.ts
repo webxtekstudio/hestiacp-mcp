@@ -38,7 +38,7 @@ export function createHestiaMcpServer(options: CreateHestiaMcpServerOptions): Mc
   const server = new McpServer(
     {
       name: 'hestiacp-mcp',
-      version: options.serverVersion ?? '0.7.0',
+      version: options.serverVersion ?? '0.7.1',
     },
     {
       maxToolInputElements: options.maxToolInputElements ?? 256,

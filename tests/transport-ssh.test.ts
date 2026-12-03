@@ -500,7 +500,16 @@ describe('transport/ssh-transport', () => {
       timeoutMs: 5_000,
       maxOutputBytes: 4096,
     });
-    expect(executedCommands[3]).toBe("sudo -n fail2ban-client status -- 'wordpress-xmlrpc'");
+    expect(executedCommands[3]).toBe("sudo -n fail2ban-client status 'wordpress-xmlrpc'");
+
+    await expect(
+      transport.inspectFail2banJail({
+        targetId: 'prod-ssh',
+        jail: '-h',
+        timeoutMs: 5_000,
+        maxOutputBytes: 4096,
+      }),
+    ).rejects.toThrow(/Invalid Fail2Ban jail/);
 
     await expect(
       transport.inspectFail2banJail({

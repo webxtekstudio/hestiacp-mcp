@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.7.1] - 2026-12-03
+
+### Fixed
+
+- Removed `--` before the validated jail name in `inspectFail2banJail` (`src/transport/ssh-transport.ts`) so `hestia_fail2ban_jails({ jail })` works with real `fail2ban-client status <jail>` while continuing to enforce strict `[a-z0-9][a-z0-9_-]{0,63}` validation against leading-hyphen flags.
+- Added semantic non-zero exit code support (`allowedExitCodes` and `policyOutcome`) in `hestia_mail_forward_audit` (`src/tools/useful-tools/tools.ts`) so `v-mail-forward-policy --audit --json` (exit `2` when external forwards exist) and `--check` (exit `1` when blocked) return structured `ok: true` findings instead of misclassifying them as `E_INVALID` errors.
+- Aligned `ALLOWED_CMS_PRESETS` in `hestia_fix_web_permissions` (`src/tools/useful-tools/tools.ts`) with `v-fix-web-permissions` flags (adding `laravel` and `static`, removing `generic`).
+
 ## [0.7.0] - 2026-12-03
 
 ### Added

@@ -967,7 +967,7 @@ describe('security hardening regressions', () => {
             return { exitCode: 0, stdout: "VERSION='1.10.10'\n", stderr: '' };
           }
           commands.push(cmd);
-          if (cmd.includes('fail2ban-client status --')) {
+          if (cmd.includes('fail2ban-client status')) {
             return {
               exitCode: 0,
               stdout: 'Status for the jail: sshd\n|- Filter\n|  `- Currently failed:\t0\n`- Actions\n   |- Currently banned:\t1\n   `- Banned IP list:\t192.0.2.55\n',
@@ -1058,7 +1058,13 @@ describe('security hardening regressions', () => {
       arguments: { jail: 'sshd' },
     });
     expect(okJail.isError).not.toBe(true);
-    expect(commands.some((c) => c.includes("fail2ban-client status -- 'sshd'"))).toBe(true);
+    expect(commands.some((c) => c.includes("fail2ban-client status 'sshd'"))).toBe(true);
+
+    const badDashJail = await client.callTool({
+      name: 'hestia_fail2ban_jails',
+      arguments: { jail: '--help' },
+    });
+    expect(badDashJail.isError).toBe(true);
 
     const okWp = await client.callTool({
       name: 'hestia_wordpress_audit',

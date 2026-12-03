@@ -629,5 +629,79 @@ describe('hestiacp-useful-tools integration & upgrade assistant', () => {
         (c) => c === 'sudo -n /usr/local/hestia/bin/v-patch-nginx-txt-nocache',
       ),
     ).toBe(true);
+
+    const cmsPresetSurface = await setupMutationSurface({ allowWrite: true });
+    const laravelDry = await cmsPresetSurface.client.callTool({
+      name: 'hestia_fix_web_permissions',
+      arguments: { user: 'opsuser', cms: 'laravel', dryRun: true },
+    });
+    expect(laravelDry.isError).not.toBe(true);
+    expect(
+      (laravelDry.structuredContent as { posixCommandPreview: string }).posixCommandPreview,
+    ).toContain("'--laravel'");
+
+    const staticApply = await cmsPresetSurface.client.callTool({
+      name: 'hestia_fix_web_permissions',
+      arguments: { user: 'opsuser', mode: 'apply', cms: 'static' },
+    });
+    expect(staticApply.isError).not.toBe(true);
+    expect(
+      cmsPresetSurface.executed.some(
+        (c) => c === "sudo -n /usr/local/hestia/bin/v-fix-web-permissions 'opsuser' '--static'",
+      ),
+    ).toBe(true);
+  });
+
+  it('handles semantic exit codes on hestia_mail_forward_audit audit (exit 2) and check (exit 1)', async () => {
+    const { client } = await setupSsh({
+      binaries: ['v-list-users', 'v-mail-forward-policy'],
+      customHandler: (cmd) => {
+        if (cmd.includes('--audit')) {
+          return {
+            exitCode: 2,
+            stdout: JSON.stringify({
+              status: 'external_forwards_found',
+              findings_count: 1,
+              findings: [{ type: 'account_forward', user: 'alice', target: 'ext@example.net' }],
+            }),
+            stderr: '',
+          };
+        }
+        if (cmd.includes('--check')) {
+          return {
+            exitCode: 1,
+            stdout: 'BLOCKED: non-admin user cannot add external forward',
+            stderr: '',
+          };
+        }
+        return { exitCode: 0, stdout: 'status=OK', stderr: '' };
+      },
+    });
+
+    const auditRes = await client.callTool({
+      name: 'hestia_mail_forward_audit',
+      arguments: { mode: 'audit' },
+    });
+    expect(auditRes.isError).not.toBe(true);
+    expect(auditRes.structuredContent).toMatchObject({
+      ok: true,
+      exitCode: 2,
+      policyOutcome: 'external_forwards_found',
+      data: {
+        status: 'external_forwards_found',
+        findings_count: 1,
+      },
+    });
+
+    const checkRes = await client.callTool({
+      name: 'hestia_mail_forward_audit',
+      arguments: { mode: 'check', user: 'alice', email: 'ext@example.net' },
+    });
+    expect(checkRes.isError).not.toBe(true);
+    expect(checkRes.structuredContent).toMatchObject({
+      ok: true,
+      exitCode: 1,
+      policyOutcome: 'blocked',
+    });
   });
 });

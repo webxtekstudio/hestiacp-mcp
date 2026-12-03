@@ -57,11 +57,12 @@ const ALLOWED_CMS_PRESETS = [
   'wordpress',
   'drupal',
   'joomla',
-  'magento',
-  'prestashop',
-  'opencart',
+  'laravel',
   'symfony',
-  'generic',
+  'magento',
+  'opencart',
+  'prestashop',
+  'static',
 ] as const;
 
 const targetIdField = z
@@ -95,8 +96,19 @@ async function executeCheckedToolkitScript(options: {
   readonly args: readonly string[];
   readonly longRunning: boolean;
   readonly supportsJson?: boolean;
+  readonly allowedExitCodes?: readonly number[];
+  readonly classifyExitCode?: (exitCode: number) => string | undefined;
 }): Promise<CallToolResult> {
-  const { executor, targetId, scriptName, args, longRunning, supportsJson = false } = options;
+  const {
+    executor,
+    targetId,
+    scriptName,
+    args,
+    longRunning,
+    supportsJson = false,
+    allowedExitCodes,
+    classifyExitCode,
+  } = options;
   const resolved = await executor.resolveTargetTransport(targetId, scriptName);
   if (!resolved.ok) {
     return resolved.errorResult;
@@ -152,14 +164,33 @@ async function executeCheckedToolkitScript(options: {
       timeoutMs,
       maxOutputBytes: target.policy.maxOutputBytes,
     });
-    return executor.formatExternalResult({
-      result,
+    const isAllowedSemanticExit =
+      result.exitCode === 0 || (allowedExitCodes?.includes(result.exitCode) ?? false);
+    const effectiveResult =
+      isAllowedSemanticExit && !result.ok ? { ...result, ok: true } : result;
+    const formatted = executor.formatExternalResult({
+      result: effectiveResult,
       secrets,
       maxOutputBytes: target.policy.maxOutputBytes,
       detectedVersion,
       versionDriftWarning,
       supportsJson,
     });
+    const policyOutcome = isAllowedSemanticExit ? classifyExitCode?.(result.exitCode) : undefined;
+    if (policyOutcome) {
+      return {
+        ...formatted,
+        content: [
+          { type: 'text', text: `Policy outcome: ${policyOutcome} (exit code ${result.exitCode})` },
+          ...(formatted.content ?? []),
+        ],
+        structuredContent: {
+          ...(formatted.structuredContent ?? {}),
+          policyOutcome,
+        },
+      };
+    }
+    return formatted;
   } catch (error) {
     const message = redactError(error, secrets);
     return {
@@ -420,6 +451,22 @@ export function registerUsefulTools(
         args = ['--check', userCheck.value, emailCheck.value];
       }
 
+      const allowedExitCodes =
+        selectedMode === 'audit' ? [0, 2] : selectedMode === 'check' ? [0, 1] : [0];
+      const classifyExitCode = (exitCode: number): string | undefined => {
+        if (selectedMode === 'audit') {
+          if (exitCode === 0) return 'no_external_forwards';
+          if (exitCode === 2) return 'external_forwards_found';
+          return undefined;
+        }
+        if (selectedMode === 'check') {
+          if (exitCode === 0) return 'allowed';
+          if (exitCode === 1) return 'blocked';
+          return undefined;
+        }
+        return exitCode === 0 ? 'healthy' : undefined;
+      };
+
       return executeCheckedToolkitScript({
         executor,
         targetId,
@@ -427,6 +474,8 @@ export function registerUsefulTools(
         args,
         longRunning: false,
         supportsJson: selectedMode === 'audit',
+        allowedExitCodes,
+        classifyExitCode,
       });
     },
   );

@@ -398,7 +398,7 @@ describe('forensics read-only tools', () => {
 
   it('hestia_fail2ban_jails lists jails, inspects a specific jail, and rejects invalid jail names', async () => {
     const { client } = await setupSshForensics((cmd) => {
-      if (cmd.includes("-- 'sshd'")) {
+      if (cmd.includes("status 'sshd'")) {
         return {
           exitCode: 0,
           stdout: [
