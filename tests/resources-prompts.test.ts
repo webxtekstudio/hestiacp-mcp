@@ -50,7 +50,7 @@ describe('MCP Resources, Prompts, and 3-layer hestia_get_guide', () => {
     }
   });
 
-  it('exposes capabilities resource, knowledge resource template, hestia_get_guide, and 7 operational prompts', async () => {
+  it('exposes capabilities resource, knowledge resource template, hestia_get_guide, and 8 operational prompts', async () => {
     const dir = mkdtempSync(path.join(tmpdir(), 'hestia-res-overlay-'));
     dirs.push(dir);
     mkdirSync(path.join(dir, 'knowledge'));
@@ -135,7 +135,7 @@ describe('MCP Resources, Prompts, and 3-layer hestia_get_guide', () => {
     );
 
     const prompts = await client.listPrompts();
-    expect(prompts.prompts).toHaveLength(7);
+    expect(prompts.prompts).toHaveLength(8);
     expect(prompts.prompts.map((p) => p.name)).toEqual(
       expect.arrayContaining([
         'hestia_diagnose_exim',
@@ -145,6 +145,7 @@ describe('MCP Resources, Prompts, and 3-layer hestia_get_guide', () => {
         'hestia_post_upgrade_checklist',
         'hestia_routine_maintenance',
         'hestia_wordpress_security_checklist',
+        'hestia_incident_triage',
       ]),
     );
 
@@ -165,5 +166,11 @@ describe('MCP Resources, Prompts, and 3-layer hestia_get_guide', () => {
       arguments: { user: 'alice', domain: 'example.com', targetId: 'default' },
     });
     expect(wpPrompt.messages[0]?.content.type).toBe('text');
+
+    const triagePrompt = await client.getPrompt({
+      name: 'hestia_incident_triage',
+      arguments: { ip: '192.0.2.10', domain: 'example.com', targetId: 'default' },
+    });
+    expect(triagePrompt.messages[0]?.content.type).toBe('text');
   });
 });

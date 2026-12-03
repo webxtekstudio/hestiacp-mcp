@@ -6,6 +6,7 @@ import { registerResources } from './resources/register-resources.js';
 import { registerCuratedMutationTools, registerCuratedTools } from './tools/curated/index.js';
 import { registerDiagnosticTools } from './tools/diagnostics.js';
 import { createHestiaExecutor, type TransportFactory } from './tools/executor.js';
+import { registerForensicsTools } from './tools/forensics.js';
 import { registerGuideTool } from './tools/guide-tool.js';
 import { registerMetaTools } from './tools/meta-tools.js';
 import { registerOverlayTools } from './tools/overlay-tools.js';
@@ -36,7 +37,7 @@ export function createHestiaMcpServer(options: CreateHestiaMcpServerOptions): Mc
   const server = new McpServer(
     {
       name: 'hestiacp-mcp',
-      version: options.serverVersion ?? '0.5.0',
+      version: options.serverVersion ?? '0.6.0',
     },
     {
       maxToolInputElements: options.maxToolInputElements ?? 256,
@@ -57,6 +58,7 @@ export function createHestiaMcpServer(options: CreateHestiaMcpServerOptions): Mc
   registerCuratedTools(server, executor);
   registerCuratedMutationTools(server, options.registry, executor);
   registerDiagnosticTools(server, executor);
+  registerForensicsTools(server, executor);
   registerMetaTools(server, options.registry, executor);
   registerUsefulTools(server, executor);
   registerUsefulMutationTools(server, options.registry, executor);

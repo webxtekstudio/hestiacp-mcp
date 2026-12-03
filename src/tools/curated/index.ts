@@ -214,7 +214,7 @@ export {
   WRITE_CURATED_TOOL_COUNT,
 } from './mutations.js';
 
-export const CURATED_TOOL_COUNT = 23;
+export const CURATED_TOOL_COUNT = 28;
 
 /**
  * Registers all Layer 1 curated read-only HestiaCP tools.

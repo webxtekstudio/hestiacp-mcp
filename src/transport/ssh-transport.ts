@@ -14,18 +14,22 @@ import { validateArgValue } from '../security/validators.js';
 import { safeJsonParse, UnsafeJsonKeyError } from './api-transport.js';
 import type {
   DiagnosticLogRequest,
+  DiagnosticLogSearchRequest,
   ExecutionRequest,
   ExecutionResult,
+  Fail2banJailRequest,
   HealthCheckResult,
   HestiaTransport,
   OverlayExecutionRequest,
   OverlayStatusReadRequest,
   StaticHealthCheckRequest,
   ToolkitExecutionRequest,
+  WordPressAuditRequest,
 } from './types.js';
 
 const OVERLAY_ABS_PATH_REGEX = /^\/[a-zA-Z0-9._/-]+$/;
 const PHP_FPM_VERSION_REGEX = /^(?:7\.4|8\.[0-6])$/;
+const FAIL2BAN_JAIL_REGEX = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const MAX_DIAGNOSTIC_LOG_BYTES = 131_072;
 const FIXED_DIAGNOSTIC_LOG_PATHS: Readonly<Partial<Record<DiagnosticLogId, string>>> = {
   'nginx-error': '/var/log/nginx/error.log',
@@ -36,6 +40,12 @@ const FIXED_DIAGNOSTIC_LOG_PATHS: Readonly<Partial<Record<DiagnosticLogId, strin
   fail2ban: '/var/log/fail2ban.log',
   mariadb: '/var/log/mysql/error.log',
   'hestia-system': '/usr/local/hestia/log/system.log',
+  'hestia-error': '/usr/local/hestia/log/error.log',
+  'hestia-backup': '/usr/local/hestia/log/backup.log',
+  'restic-daily': '/var/log/hestia/restic-daily.log',
+  'server-hardening': '/var/log/hestia/server-hardening.log',
+  'clean-garbage': '/var/log/hestia/clean-garbage.log',
+  'github-mirror': '/var/log/hestia/github-mirror.log',
 };
 const ALLOWED_TOOLKIT_SCRIPTS = new Set([
   'v-verify-backups',
@@ -43,6 +53,9 @@ const ALLOWED_TOOLKIT_SCRIPTS = new Set([
   'v-system-report',
   'v-mail-forward-policy',
   'v-optimize-fail2ban',
+  'v-optimize-logrotate',
+  'v-patch-nginx-txt-nocache',
+  'v-github-mirror',
   'v-restic-manager',
   'v-harden-server',
   'v-fix-web-permissions',
@@ -140,6 +153,55 @@ const STATIC_HEALTH_CHECKS: Readonly<Record<StaticHealthCheckId, StaticHealthChe
       `(${sudoPrefix}exim -bp 2>/dev/null || ${sudoPrefix}exim4 -bp) | head -n 50`,
     needsSudo: true,
     label: 'Exim mail queue summary check',
+  },
+  toolkit_backup_verify_status: {
+    command: 'head -c 8192 -- /var/log/hestia/backup-verify.status 2>/dev/null || true',
+    needsSudo: false,
+    label: 'Toolkit backup verification status file check',
+  },
+  security_posture: {
+    command: (sudoPrefix) =>
+      [
+        "echo '---SSHD---'",
+        `(${sudoPrefix}sshd -T 2>/dev/null | grep -E '^(maxauthtries|passwordauthentication|permitrootlogin|pubkeyauthentication|clientaliveinterval)\\b' || true)`,
+        "echo '---SYSCTL---'",
+        `(${sudoPrefix}sysctl net.ipv4.tcp_congestion_control net.ipv4.tcp_syncookies net.ipv4.conf.all.rp_filter net.ipv4.conf.all.accept_redirects net.ipv4.conf.all.send_redirects net.ipv4.conf.all.accept_source_route fs.suid_dumpable kernel.panic vm.swappiness 2>/dev/null || true)`,
+        "echo '---IPV6_GUARD---'",
+        `(${sudoPrefix}nft list table ip6 hestia_ipv6_guard 2>/dev/null | head -n 40 || true)`,
+        "echo '---APT_UPGRADES---'",
+        `apt_inst=$(apt-get -s upgrade 2>/dev/null | grep -E '^Inst ' || true); printf 'pending=%s\\nsecurity=%s\\n' "$(printf '%s\\n' "$apt_inst" | grep -c '^Inst ' || true)" "$(printf '%s\\n' "$apt_inst" | grep -ci security || true)"`,
+      ].join('; '),
+    needsSudo: true,
+    label: 'Host SSHD, sysctl, IPv6 guard, and APT security posture check',
+  },
+  crowdsec_status: {
+    command: (sudoPrefix) =>
+      `if command -v cscli >/dev/null 2>&1; then echo '---DECISIONS---'; (${sudoPrefix}cscli decisions list -o json 2>/dev/null || echo '[]'); echo '---BOUNCERS---'; (${sudoPrefix}cscli bouncers list -o json 2>/dev/null || echo '[]'); echo '---ALERTS---'; (${sudoPrefix}cscli alerts list -l 20 -o json 2>/dev/null || echo '[]'); else echo 'CROWDSEC_NOT_INSTALLED'; fi`,
+    needsSudo: true,
+    label: 'CrowdSec decisions, bouncers, and alerts status check',
+  },
+  fail2ban_status: {
+    command: (sudoPrefix) => `${sudoPrefix}fail2ban-client status 2>/dev/null || echo 'FAIL2BAN_UNAVAILABLE'`,
+    needsSudo: true,
+    label: 'Fail2Ban active jails status check',
+  },
+  php_fpm_status: {
+    command: [
+      "echo '---SERVICES---'",
+      'for d in /etc/php/*/fpm; do [ -d "$d" ] || continue; v=$(basename "$(dirname "$d")"); printf \'php%s-fpm %s\\n\' "$v" "$(systemctl is-active "php${v}-fpm" 2>/dev/null || echo unknown)"; done',
+      "echo '---PROCESSES---'",
+      "(ps -eo comm= | grep -E '^php-fpm' | sort | uniq -c || true)",
+      "echo '---INI---'",
+      "(grep -H -E '^(disable_functions|memory_limit|max_execution_time)[[:space:]]*=' /etc/php/*/fpm/php.ini 2>/dev/null || true)",
+    ].join('; '),
+    needsSudo: false,
+    label: 'PHP-FPM services, worker processes, and INI limits check',
+  },
+  web_attack_digest: {
+    command: (sudoPrefix) =>
+      `(c=0; for f in /var/log/nginx/domains/*.log /var/log/apache2/domains/*.log; do case "$f" in *.error.log) continue;; esac; [ -f "$f" ] || continue; c=$((c+1)); [ "$c" -gt 50 ] && break; ${sudoPrefix}tail -n 2000 -- "$f" 2>/dev/null || true; done) | tail -n 2000 | awk '{ total++; if ($0 ~ /" 5[0-9][0-9] /) s5xx++; if ($0 ~ /wp-login\\.php/) wplogin++; if ($0 ~ /xmlrpc\\.php/) xmlrpc++; if ($1 ~ /^[0-9a-fA-F.:]+$/) ips[$1]++; } END { printf "total_lines=%d\\nstatus_5xx=%d\\nwp_login_hits=%d\\nxmlrpc_hits=%d\\n---TOP_IPS---\\n", total+0, s5xx+0, wplogin+0, xmlrpc+0; for (i=1; i<=10; i++) { max=0; best=""; for (ip in ips) { if (ips[ip] > max) { max=ips[ip]; best=ip; } } if (best == "") break; printf "%d %s\\n", max, best; delete ips[best]; } }'`,
+    needsSudo: true,
+    label: 'Domain web access log attack digest check',
   },
 };
 
@@ -538,13 +600,65 @@ export class SshHestiaTransport implements HestiaTransport {
     }
   }
 
-  public async readDiagnosticLog(
-    request: DiagnosticLogRequest,
-  ): Promise<ExecutionResult> {
+  private resolveDiagnosticLogTarget(request: {
+    readonly logId: DiagnosticLogId;
+    readonly domain?: string;
+    readonly phpVersion?: string;
+  }):
+    | { readonly kind: 'fixed'; readonly quotedPath: string }
+    | {
+        readonly kind: 'domain-pair';
+        readonly nginxQuoted: string;
+        readonly apacheQuoted: string;
+        readonly allowMissing: boolean;
+      }
+    | { readonly kind: 'php-fpm-latest' } {
     if (!DIAGNOSTIC_LOG_IDS.includes(request.logId)) {
       throw new Error(`Disallowed diagnostic log ID: ${String(request.logId)}`);
     }
 
+    if (request.logId === 'domain-error' || request.logId === 'domain-access') {
+      const domainCheck = validateArgValue('domain', request.domain ?? '');
+      if (!domainCheck.ok || domainCheck.value.startsWith('*.')) {
+        throw new Error(
+          domainCheck.ok
+            ? `Wildcard domains are not allowed for ${request.logId} log lookup.`
+            : `Invalid domain for diagnostic log: ${domainCheck.error}`,
+        );
+      }
+      const suffix = request.logId === 'domain-error' ? '.error.log' : '.log';
+      return {
+        kind: 'domain-pair',
+        nginxQuoted: posixQuote(`/var/log/nginx/domains/${domainCheck.value}${suffix}`),
+        apacheQuoted: posixQuote(`/var/log/apache2/domains/${domainCheck.value}${suffix}`),
+        allowMissing: request.logId === 'domain-access',
+      };
+    }
+
+    if (request.logId === 'php-fpm') {
+      if (request.phpVersion !== undefined) {
+        if (!PHP_FPM_VERSION_REGEX.test(request.phpVersion)) {
+          throw new Error(`Invalid PHP-FPM version: ${request.phpVersion}`);
+        }
+        return {
+          kind: 'fixed',
+          quotedPath: posixQuote(`/var/log/php${request.phpVersion}-fpm.log`),
+        };
+      }
+      return { kind: 'php-fpm-latest' };
+    }
+
+    const fixedPath = FIXED_DIAGNOSTIC_LOG_PATHS[request.logId];
+    if (!fixedPath) {
+      throw new Error(`No allowlisted log path configured for ${request.logId}`);
+    }
+    return { kind: 'fixed', quotedPath: posixQuote(fixedPath) };
+  }
+
+  public async readDiagnosticLog(
+    request: DiagnosticLogRequest,
+  ): Promise<ExecutionResult> {
+    const target = this.resolveDiagnosticLogTarget(request);
     const rawLines = Number.isFinite(request.lines) ? Math.trunc(request.lines) : 50;
     const boundedLines = Math.max(1, Math.min(200, rawLines));
     const boundedBytes = Math.min(
@@ -554,38 +668,157 @@ export class SshHestiaTransport implements HestiaTransport {
     const prefix = this.target.sshExecMode === 'sudo' ? 'sudo -n ' : '';
 
     let remoteCommand: string;
-    if (request.logId === 'domain-error') {
-      const domainCheck = validateArgValue('domain', request.domain ?? '');
-      if (!domainCheck.ok || domainCheck.value.startsWith('*.')) {
-        throw new Error(
-          domainCheck.ok
-            ? 'Wildcard domains are not allowed for domain error log lookup.'
-            : `Invalid domain for diagnostic log: ${domainCheck.error}`,
-        );
-      }
-      const nginxQuoted = posixQuote(`/var/log/nginx/domains/${domainCheck.value}.error.log`);
-      const apacheQuoted = posixQuote(`/var/log/apache2/domains/${domainCheck.value}.error.log`);
-      remoteCommand = `(${prefix}tail -n ${boundedLines} -- ${nginxQuoted} 2>/dev/null || ${prefix}tail -n ${boundedLines} -- ${apacheQuoted}) | head -c ${boundedBytes}`;
-    } else if (request.logId === 'php-fpm') {
-      if (request.phpVersion !== undefined) {
-        if (!PHP_FPM_VERSION_REGEX.test(request.phpVersion)) {
-          throw new Error(`Invalid PHP-FPM version: ${request.phpVersion}`);
-        }
-        const quotedPath = posixQuote(`/var/log/php${request.phpVersion}-fpm.log`);
-        remoteCommand = `${prefix}tail -n ${boundedLines} -- ${quotedPath} | head -c ${boundedBytes}`;
-      } else {
-        remoteCommand = `log_file=$(ls -1t /var/log/php*-fpm.log 2>/dev/null | head -n 1); if [ -n "$log_file" ]; then ${prefix}tail -n ${boundedLines} -- "$log_file" | head -c ${boundedBytes}; else printf 'No PHP-FPM log file found under /var/log/php*-fpm.log.\\n' >&2; exit 1; fi`;
-      }
+    if (target.kind === 'domain-pair') {
+      const fallback = target.allowMissing
+        ? `${prefix}tail -n ${boundedLines} -- ${target.apacheQuoted} 2>/dev/null || true`
+        : `${prefix}tail -n ${boundedLines} -- ${target.apacheQuoted}`;
+      remoteCommand = `(${prefix}tail -n ${boundedLines} -- ${target.nginxQuoted} 2>/dev/null || ${fallback}) | head -c ${boundedBytes}`;
+    } else if (target.kind === 'php-fpm-latest') {
+      remoteCommand = `log_file=$(ls -1t /var/log/php*-fpm.log 2>/dev/null | head -n 1); if [ -n "$log_file" ]; then ${prefix}tail -n ${boundedLines} -- "$log_file" | head -c ${boundedBytes}; else printf 'No PHP-FPM log file found under /var/log/php*-fpm.log.\\n' >&2; exit 1; fi`;
     } else {
-      const fixedPath = FIXED_DIAGNOSTIC_LOG_PATHS[request.logId];
-      if (!fixedPath) {
-        throw new Error(`No allowlisted log path configured for ${request.logId}`);
-      }
-      remoteCommand = `${prefix}tail -n ${boundedLines} -- ${posixQuote(fixedPath)} | head -c ${boundedBytes}`;
+      remoteCommand = `${prefix}tail -n ${boundedLines} -- ${target.quotedPath} | head -c ${boundedBytes}`;
     }
 
     return this.runRemoteAndFormat({
       commandLabel: `log:${request.logId}`,
+      remoteCommand,
+      timeoutMs: request.timeoutMs,
+      maxOutputBytes: boundedBytes,
+      extraSecrets: collectTargetSecrets(this.target),
+    });
+  }
+
+  public async searchDiagnosticLog(
+    request: DiagnosticLogSearchRequest,
+  ): Promise<ExecutionResult> {
+    const target = this.resolveDiagnosticLogTarget(request);
+    if (
+      typeof request.query !== 'string' ||
+      request.query.length < 2 ||
+      request.query.length > 120 ||
+      CONTROL_CHAR_REGEX.test(request.query)
+    ) {
+      throw new Error(
+        'Invalid search query: must be 2 to 120 characters with no control, newline, or NUL characters.',
+      );
+    }
+
+    const rawMax = Number.isFinite(request.maxMatches) ? Math.trunc(request.maxMatches) : 25;
+    const boundedMatches = Math.max(1, Math.min(100, rawMax));
+    const boundedBytes = Math.min(
+      normalizeMaxOutputBytes(request.maxOutputBytes),
+      MAX_DIAGNOSTIC_LOG_BYTES,
+    );
+    const prefix = this.target.sshExecMode === 'sudo' ? 'sudo -n ' : '';
+    const quotedQuery = posixQuote(request.query);
+
+    let remoteCommand: string;
+    if (target.kind === 'domain-pair') {
+      const apacheTail = target.allowMissing
+        ? `${prefix}grep -F -i -- ${quotedQuery} ${target.apacheQuoted} 2>/dev/null || true`
+        : `${prefix}grep -F -i -- ${quotedQuery} ${target.apacheQuoted}`;
+      remoteCommand = `(${prefix}grep -F -i -- ${quotedQuery} ${target.nginxQuoted} 2>/dev/null; rc=$?; if [ "$rc" -eq 2 ]; then ${apacheTail}; fi) | tail -n ${boundedMatches} | head -c ${boundedBytes}`;
+    } else if (target.kind === 'php-fpm-latest') {
+      remoteCommand = `log_file=$(ls -1t /var/log/php*-fpm.log 2>/dev/null | head -n 1); if [ -n "$log_file" ]; then ${prefix}grep -F -i -- ${quotedQuery} "$log_file" | tail -n ${boundedMatches} | head -c ${boundedBytes}; else printf 'No PHP-FPM log file found under /var/log/php*-fpm.log.\\n' >&2; exit 1; fi`;
+    } else {
+      remoteCommand = `${prefix}grep -F -i -- ${quotedQuery} ${target.quotedPath} | tail -n ${boundedMatches} | head -c ${boundedBytes}`;
+    }
+
+    const result = await this.runRemoteAndFormat({
+      commandLabel: `log-search:${request.logId}`,
+      remoteCommand,
+      timeoutMs: request.timeoutMs,
+      maxOutputBytes: boundedBytes,
+      extraSecrets: collectTargetSecrets(this.target),
+    });
+
+    if (result.exitCode === 1 && result.stderr.trim().length === 0) {
+      return {
+        ...result,
+        ok: true,
+        exitCode: 0,
+        exitCodeInfo: getHestiaExitCode(0),
+        stdout: '',
+      };
+    }
+
+    return result;
+  }
+
+  public async inspectFail2banJail(
+    request: Fail2banJailRequest,
+  ): Promise<ExecutionResult> {
+    if (typeof request.jail !== 'string' || !FAIL2BAN_JAIL_REGEX.test(request.jail)) {
+      throw new Error('Invalid Fail2Ban jail name.');
+    }
+
+    const prefix = this.target.sshExecMode === 'sudo' ? 'sudo -n ' : '';
+    const remoteCommand = `${prefix}fail2ban-client status -- ${posixQuote(request.jail)}`;
+    const boundedBytes = Math.min(
+      normalizeMaxOutputBytes(request.maxOutputBytes),
+      MAX_DIAGNOSTIC_LOG_BYTES,
+    );
+
+    return this.runRemoteAndFormat({
+      commandLabel: `fail2ban:${request.jail}`,
+      remoteCommand,
+      timeoutMs: request.timeoutMs,
+      maxOutputBytes: boundedBytes,
+      extraSecrets: collectTargetSecrets(this.target),
+    });
+  }
+
+  public async auditWordPressDomain(
+    request: WordPressAuditRequest,
+  ): Promise<ExecutionResult> {
+    const userCheck = validateArgValue('user', request.user ?? '');
+    if (!userCheck.ok) {
+      throw new Error(`Invalid user for WordPress audit: ${userCheck.error}`);
+    }
+    const domainCheck = validateArgValue('domain', request.domain ?? '');
+    if (!domainCheck.ok || domainCheck.value.startsWith('*.')) {
+      throw new Error(
+        domainCheck.ok
+          ? 'Wildcard domains are not allowed for WordPress audit.'
+          : `Invalid domain for WordPress audit: ${domainCheck.error}`,
+      );
+    }
+
+    const prefix = this.target.sshExecMode === 'sudo' ? 'sudo -n ' : '';
+    const confDir = `/home/${userCheck.value}/conf/web/${domainCheck.value}`;
+    const pubDir = `/home/${userCheck.value}/web/${domainCheck.value}/public_html`;
+    const pubQuoted = posixQuote(pubDir);
+    const xmlrpcSsl = posixQuote(`${confDir}/nginx.ssl.conf_xmlrpc`);
+    const xmlrpcPlain = posixQuote(`${confDir}/nginx.conf_xmlrpc`);
+    const wpConfig = posixQuote(`${pubDir}/wp-config.php`);
+    const htaccess = posixQuote(`${pubDir}/.htaccess`);
+
+    const remoteCommand = [
+      `if ! ${prefix}test -d ${pubQuoted} 2>/dev/null; then`,
+      "echo 'PUBLIC_HTML_MISSING';",
+      'else',
+      "echo '---XMLRPC---';",
+      `(${prefix}test -e ${xmlrpcSsl} && echo 'ssl_xmlrpc=1' || echo 'ssl_xmlrpc=0');`,
+      `(${prefix}test -e ${xmlrpcPlain} && echo 'plain_xmlrpc=1' || echo 'plain_xmlrpc=0');`,
+      "echo '---STAT---';",
+      `(${prefix}test -e ${wpConfig} && printf 'wp_config=%s\\n' "$(${prefix}stat -c '%a %U:%G' -- ${wpConfig} 2>/dev/null || echo 'unknown')" || echo 'wp_config=missing');`,
+      `(${prefix}test -e ${htaccess} && printf 'htaccess=%s\\n' "$(${prefix}stat -c '%a %U:%G' -- ${htaccess} 2>/dev/null || echo 'unknown')" || echo 'htaccess=missing');`,
+      "echo '---EXPOSED_FILES---';",
+      `${prefix}find ${pubQuoted} -maxdepth 3 -type f \\( -name '*.bak' -o -name '*.backup*' -o -name '*.sql' -o -name '*.zip' -o -name '*.tar.gz' -o -name '*.old' \\) -printf '%P\\n' 2>/dev/null | head -n 30 || true;`,
+      "echo '---EXPOSED_COUNT---';",
+      `${prefix}find ${pubQuoted} -maxdepth 3 -type f \\( -name '*.bak' -o -name '*.backup*' -o -name '*.sql' -o -name '*.zip' -o -name '*.tar.gz' -o -name '*.old' \\) 2>/dev/null | wc -l || true;`,
+      "echo '---ROOT_OWNED_COUNT---';",
+      `${prefix}find ${pubQuoted} -maxdepth 4 -user root 2>/dev/null | wc -l || true;`,
+      'fi',
+    ].join(' ');
+
+    const boundedBytes = Math.min(
+      normalizeMaxOutputBytes(request.maxOutputBytes),
+      MAX_DIAGNOSTIC_LOG_BYTES,
+    );
+
+    return this.runRemoteAndFormat({
+      commandLabel: `wp-audit:${userCheck.value}:${domainCheck.value}`,
       remoteCommand,
       timeoutMs: request.timeoutMs,
       maxOutputBytes: boundedBytes,

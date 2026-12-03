@@ -866,7 +866,12 @@ describe('security hardening regressions', () => {
           if (cmd.includes('hestia.conf')) {
             return { exitCode: 0, stdout: "VERSION='1.10.10'\n", stderr: '' };
           }
-          calls.push(cmd);
+          if (cmd === 'ls -1 /usr/local/hestia/bin') {
+            return { exitCode: 0, stdout: 'v-harden-server\nv-restic-manager\n', stderr: '' };
+          }
+          if (cmd.includes('/usr/local/hestia/bin/v-')) {
+            calls.push(cmd);
+          }
           return { exitCode: 0, stdout: 'ok\n', stderr: '' };
         }),
     });
@@ -945,5 +950,287 @@ describe('security hardening regressions', () => {
     expect((driftWrite.structuredContent as { reasonCode: string }).reasonCode).toBe(
       'UNVERIFIED_VERSION',
     );
+  });
+
+  it('enforces fixed-string grep -F log search, fail2ban jail regex, and metadata-only WordPress audit', async () => {
+    const sshTarget = makeSshTarget();
+    const registry = new TargetRegistry(sshTarget.policy, [sshTarget]);
+    const commands: string[] = [];
+    const server = createHestiaMcpServer({
+      registry,
+      transportFactory: (cfg) =>
+        new SshHestiaTransport(cfg as SshTargetConfig, async (_file, argv) => {
+          const cmd = argv[argv.length - 1] ?? '';
+          if (cmd.includes('hestia.conf')) {
+            return { exitCode: 0, stdout: "VERSION='1.10.10'\n", stderr: '' };
+          }
+          commands.push(cmd);
+          if (cmd.includes('fail2ban-client status --')) {
+            return {
+              exitCode: 0,
+              stdout: 'Status for the jail: sshd\n|- Filter\n|  `- Currently failed:\t0\n`- Actions\n   |- Currently banned:\t1\n   `- Banned IP list:\t192.0.2.55\n',
+              stderr: '',
+            };
+          }
+          if (cmd.includes('---XMLRPC---')) {
+            return {
+              exitCode: 0,
+              stdout:
+                '---XMLRPC---\nssl_xmlrpc=1\nplain_xmlrpc=1\n---STAT---\nwp_config=640 alice:alice\nhtaccess=644 alice:alice\n---EXPOSED_FILES---\n---EXPOSED_COUNT---\n0\n---ROOT_OWNED_COUNT---\n0\n',
+              stderr: '',
+            };
+          }
+          return { exitCode: 0, stdout: '2026-12-03 matched line\n', stderr: '' };
+        }),
+    });
+
+    const client = new Client({ name: 'sec-forensics', version: '0.6.0' });
+    const [cTx, sTx] = InMemoryTransport.createLinkedPair();
+    await server.connect(sTx);
+    await client.connect(cTx);
+    cleanups.push(async () => {
+      await client.close();
+      await server.close();
+    });
+
+    const badSearchNewline = await client.callTool({
+      name: 'hestia_search_logs',
+      arguments: { logIds: ['hestia-system'], query: 'abc\nid' },
+    });
+    expect(badSearchNewline.isError).toBe(true);
+    expect((badSearchNewline.structuredContent as { reasonCode: string }).reasonCode).toBe(
+      'INVALID_ARGUMENTS',
+    );
+
+    const badSearchDomain = await client.callTool({
+      name: 'hestia_search_logs',
+      arguments: { logIds: ['domain-access'], query: 'POST', domain: '*.example.com' },
+    });
+    expect(badSearchDomain.isError).toBe(true);
+    expect((badSearchDomain.structuredContent as { reasonCode: string }).reasonCode).toBe(
+      'INVALID_ARGUMENTS',
+    );
+
+    const badJail = await client.callTool({
+      name: 'hestia_fail2ban_jails',
+      arguments: { jail: 'sshd;id' },
+    });
+    expect(badJail.isError).toBe(true);
+    expect((badJail.structuredContent as { reasonCode: string }).reasonCode).toBe(
+      'INVALID_ARGUMENTS',
+    );
+
+    const badWpUser = await client.callTool({
+      name: 'hestia_wordpress_audit',
+      arguments: { user: '-rf', domain: 'example.com' },
+    });
+    expect(badWpUser.isError).toBe(true);
+    expect((badWpUser.structuredContent as { reasonCode: string }).reasonCode).toBe(
+      'INVALID_ARGUMENTS',
+    );
+
+    const badWpDomain = await client.callTool({
+      name: 'hestia_wordpress_audit',
+      arguments: { user: 'alice', domain: '../etc/passwd' },
+    });
+    expect(badWpDomain.isError).toBe(true);
+    expect((badWpDomain.structuredContent as { reasonCode: string }).reasonCode).toBe(
+      'INVALID_ARGUMENTS',
+    );
+
+    expect(commands).toHaveLength(0);
+
+    const okSearch = await client.callTool({
+      name: 'hestia_search_logs',
+      arguments: { logIds: ['hestia-system'], query: '.*|;id', maxMatchesPerLog: 5 },
+    });
+    expect(okSearch.isError).not.toBe(true);
+    const grepCmd = commands.find((c) => c.includes('grep'));
+    expect(grepCmd).toContain('grep -F -i --');
+    expect(grepCmd).not.toContain('grep -E');
+    expect(grepCmd).not.toContain('grep -P');
+    expect(grepCmd).toContain("'.*|;id'");
+
+    const okJail = await client.callTool({
+      name: 'hestia_fail2ban_jails',
+      arguments: { jail: 'sshd' },
+    });
+    expect(okJail.isError).not.toBe(true);
+    expect(commands.some((c) => c.includes("fail2ban-client status -- 'sshd'"))).toBe(true);
+
+    const okWp = await client.callTool({
+      name: 'hestia_wordpress_audit',
+      arguments: { user: 'alice', domain: 'example.com' },
+    });
+    expect(okWp.isError).not.toBe(true);
+    const wpCmd = commands.find((c) => c.includes('---XMLRPC---')) ?? '';
+    expect(wpCmd).toContain('test -e');
+    expect(wpCmd).toContain('stat -c');
+    expect(wpCmd).toContain('find ');
+    expect(wpCmd).not.toMatch(/\b(?:cat|tail|less|more|sed|awk)\b/);
+    expect(wpCmd).not.toMatch(/\bhead\b[^|;\n]*(?:wp-config|\.htaccess)/);
+  });
+
+  it('redacts MD5 password hashes from hestia_get_mail_account output', async () => {
+    const target = makeSshTarget();
+    const registry = new TargetRegistry(target.policy, [target]);
+    const mockTransport: HestiaTransport = {
+      kind: 'ssh',
+      targetId: target.id,
+      async detectVersion() {
+        return '1.10.10';
+      },
+      async execute(req): Promise<ExecutionResult> {
+        return {
+          ok: true,
+          transport: 'ssh',
+          targetId: target.id,
+          command: req.command.name,
+          exitCode: 0,
+          exitCodeInfo: getHestiaExitCode(0),
+          stdout: JSON.stringify({
+            info: {
+              QUOTA: '500',
+              U_DISK: '12',
+              MD5: '$6$rounds=5000$examplesalt$SUPERSECRETHASHVALUE123456',
+              SUSPENDED: 'no',
+            },
+          }),
+          stderr: '',
+          truncated: false,
+          durationMs: 1,
+        };
+      },
+    };
+
+    const server = createHestiaMcpServer({
+      registry,
+      transportFactory: () => mockTransport,
+    });
+    const client = new Client({ name: 'sec-mail-md5', version: '0.6.0' });
+    const [cTx, sTx] = InMemoryTransport.createLinkedPair();
+    await server.connect(sTx);
+    await client.connect(cTx);
+    cleanups.push(async () => {
+      await client.close();
+      await server.close();
+    });
+
+    const res = await client.callTool({
+      name: 'hestia_get_mail_account',
+      arguments: { user: 'alice', domain: 'example.com', account: 'info' },
+    });
+    expect(res.isError).not.toBe(true);
+    const serialized = JSON.stringify(res);
+    expect(serialized).not.toContain('SUPERSECRETHASHVALUE123456');
+    expect(serialized).toContain(REDACTED_MARKER);
+    expect(serialized).toContain('500');
+  });
+
+  it('enforces validation and confirmation gates on hestia_restic_export_tar, hestia_harden_unban, and hestia_harden_whitelist', async () => {
+    const sshTarget = makeSshTarget({
+      policy: makePolicy({
+        allowWrite: true,
+        allowSystem: true,
+        allowNonInteractiveConfirm: true,
+        allowUnverifiedVersion: false,
+      }),
+    });
+    const registry = new TargetRegistry(sshTarget.policy, [sshTarget]);
+    const calls: string[] = [];
+    const server = createHestiaMcpServer({
+      registry,
+      transportFactory: (cfg) =>
+        new SshHestiaTransport(cfg as SshTargetConfig, async (_file, argv) => {
+          const cmd = argv[argv.length - 1] ?? '';
+          if (cmd.includes('hestia.conf')) {
+            return { exitCode: 0, stdout: "VERSION='1.10.10'\n", stderr: '' };
+          }
+          if (cmd === 'ls -1 /usr/local/hestia/bin') {
+            return { exitCode: 0, stdout: 'v-harden-server\nv-restic-manager\n', stderr: '' };
+          }
+          if (cmd.includes('/usr/local/hestia/bin/v-')) {
+            calls.push(cmd);
+          }
+          return { exitCode: 0, stdout: 'ok\n', stderr: '' };
+        }),
+    });
+
+    const client = new Client({ name: 'sec-v06-tk', version: '0.6.0' });
+    const [cTx, sTx] = InMemoryTransport.createLinkedPair();
+    await server.connect(sTx);
+    await client.connect(cTx);
+    cleanups.push(async () => {
+      await client.close();
+      await server.close();
+    });
+
+    const badExportUser = await client.callTool({
+      name: 'hestia_restic_export_tar',
+      arguments: { user: '--all', snapshot: 'latest' },
+    });
+    expect(badExportUser.isError).toBe(true);
+    expect((badExportUser.structuredContent as { reasonCode: string }).reasonCode).toBe(
+      'INVALID_ARGUMENTS',
+    );
+
+    const badSnapshot = await client.callTool({
+      name: 'hestia_restic_export_tar',
+      arguments: { user: 'alice', snapshot: '../../etc' },
+    });
+    expect(badSnapshot.isError).toBe(true);
+    expect((badSnapshot.structuredContent as { reasonCode: string }).reasonCode).toBe(
+      'INVALID_ARGUMENTS',
+    );
+
+    const cidrUnban = await client.callTool({
+      name: 'hestia_harden_unban',
+      arguments: { ip: '192.0.2.0/24' },
+    });
+    expect(cidrUnban.isError).toBe(true);
+    expect((cidrUnban.structuredContent as { reasonCode: string }).reasonCode).toBe(
+      'INVALID_ARGUMENTS',
+    );
+
+    const unbanStep1 = await client.callTool({
+      name: 'hestia_harden_unban',
+      arguments: { ip: '192.0.2.44' },
+    });
+    expect(unbanStep1.isError).toBe(true);
+    expect((unbanStep1.structuredContent as { reasonCode: string }).reasonCode).toBe(
+      'CONFIRMATION_REQUIRED',
+    );
+
+    const badWhitelist = await client.callTool({
+      name: 'hestia_harden_whitelist',
+      arguments: { cidr: 'fe80::1%eth0/64' },
+    });
+    expect(badWhitelist.isError).toBe(true);
+    expect((badWhitelist.structuredContent as { reasonCode: string }).reasonCode).toBe(
+      'INVALID_ARGUMENTS',
+    );
+
+    const wlStep1 = await client.callTool({
+      name: 'hestia_harden_whitelist',
+      arguments: { cidr: '203.0.113.0/24' },
+    });
+    expect(wlStep1.isError).toBe(true);
+    const wlToken = (wlStep1.structuredContent as { confirmationToken: string }).confirmationToken;
+    expect((wlStep1.structuredContent as { reasonCode: string }).reasonCode).toBe(
+      'CONFIRMATION_REQUIRED',
+    );
+    expect(calls).toHaveLength(0);
+
+    const wlStep2 = await client.callTool({
+      name: 'hestia_harden_whitelist',
+      arguments: {
+        cidr: '203.0.113.0/24',
+        confirm: true,
+        confirmationToken: wlToken,
+      },
+    });
+    expect(wlStep2.isError).not.toBe(true);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toContain("v-harden-server '--whitelist' '203.0.113.0/24'");
   });
 });

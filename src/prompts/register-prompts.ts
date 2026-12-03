@@ -264,4 +264,49 @@ export function registerPrompts(server: McpServer): void {
       };
     },
   );
+
+  server.registerPrompt(
+    'hestia_incident_triage',
+    {
+      title: 'Security Incident & Brute-Force Triage',
+      description:
+        'Run a read-only incident triage across cross-log correlation, web attack spikes, CrowdSec/Fail2Ban bans, host security posture, and PHP-FPM saturation.',
+      argsSchema: {
+        ip: ARG_VALIDATORS.ip.optional().describe('Optional suspicious IPv4/IPv6.'),
+        domain: PromptDomainSchema,
+        targetId: PromptTargetIdSchema,
+      },
+    },
+    async ({ ip, domain, targetId }) => {
+      const targetNote = targetId ? ` on target "${targetId}"` : '';
+      const scopeParts: string[] = [];
+      if (ip) {
+        scopeParts.push(`IP "${ip}"`);
+      }
+      if (domain) {
+        scopeParts.push(`domain "${domain}"`);
+      }
+      const scopeNote = scopeParts.length > 0 ? ` focusing on ${scopeParts.join(' and ')}` : '';
+      return {
+        messages: [
+          {
+            role: 'user',
+            content: {
+              type: 'text',
+              text: [
+                `Run a read-only security incident triage${targetNote}${scopeNote}:`,
+                ip
+                  ? `1. Correlate "${ip}" across web, mail, SSH/auth, and security logs with hestia_cross_log_correlate${domain ? ` (domain="${domain}")` : ''}.`
+                  : `1. Check recent suspicious patterns across logs with hestia_cross_log_correlate${domain ? ` (domain="${domain}")` : ''} or hestia_search_logs.`,
+                '2. Aggregate high-volume 5xx responses, wp-login.php/xmlrpc.php probes, and top offending source IPs with hestia_web_attack_digest.',
+                '3. Inspect active CrowdSec decisions/alerts (hestia_crowdsec_status) and Fail2Ban jail bans (hestia_fail2ban_jails).',
+                '4. Audit host hardening posture (hestia_security_posture: sshd, sysctl, IPv6 guard, pending security upgrades) and PHP-FPM worker/ini status (hestia_php_fpm_status).',
+                '5. Summarize timeline, impacted services/domains, and containment options cleanly before requesting operator confirmation for any ban or mitigation.',
+              ].join('\n'),
+            },
+          },
+        ],
+      };
+    },
+  );
 }

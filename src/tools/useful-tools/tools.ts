@@ -4,7 +4,7 @@ import type {
   EffectiveSurfaceCapabilities,
   TargetRegistry,
 } from '../../config/target-registry.js';
-import { redactError } from '../../security/redact.js';
+import { redactError, redactText } from '../../security/redact.js';
 import { validateArgValue } from '../../security/validators.js';
 import type { HestiaExecutor } from '../executor.js';
 import { buildExecutorMcpContext } from '../mcp-context.js';
@@ -32,9 +32,29 @@ const TOOLKIT_SYSTEM_ANNOTATIONS: ToolAnnotations = {
   openWorldHint: false,
 };
 
+const RESTIC_SNAPSHOT_REGEX = /^(?:latest|[a-f0-9]{8,64})$/i;
+
+function invalidToolkitArgs(reason: string): CallToolResult {
+  return {
+    content: [{ type: 'text', text: reason }],
+    structuredContent: { ok: false, reasonCode: 'INVALID_ARGUMENTS', reason },
+    isError: true,
+  };
+}
+
+function validateToolkitIp(ip: string, allowCidr: boolean): { readonly ok: true; readonly value: string } | { readonly ok: false; readonly error: CallToolResult } {
+  const ipCheck = validateArgValue('ip', ip);
+  if (!ipCheck.ok) {
+    return { ok: false, error: invalidToolkitArgs(ipCheck.error) };
+  }
+  if (!allowCidr && ipCheck.value.includes('/')) {
+    return { ok: false, error: invalidToolkitArgs('CIDR notation is not allowed; provide a single IP address.') };
+  }
+  return { ok: true, value: ipCheck.value };
+}
+
 const ALLOWED_CMS_PRESETS = [
   'wordpress',
-  'laravel',
   'drupal',
   'joomla',
   'magento',
@@ -156,7 +176,7 @@ async function executeCheckedToolkitScript(options: {
   }
 }
 
-export const USEFUL_TOOLS_COUNT = 8;
+export const USEFUL_TOOLS_COUNT = 9;
 
 /**
  * Registers status detection and read-only wrappers for webxtekstudio/hestiacp-useful-tools.
@@ -252,53 +272,84 @@ export function registerUsefulTools(
     {
       title: 'Run Security Audit (Toolkit)',
       description:
-        'Run read-only v-security-audit system or backend checks (never runs offensive --pentest mode).',
+        'Run read-only v-security-audit system, backend, or frontend checks (never runs offensive --pentest mode).',
       inputSchema: z.object({
-        layer: z.enum(['system', 'backend']).optional().describe('Audit layer ("system" or "backend", default "system").'),
-        user: z.string().max(64).optional().describe('Optional HestiaCP user when layer is "backend".'),
-        domain: z.string().max(255).optional().describe('Optional domain when layer is "backend" and user is set.'),
+        layer: z
+          .enum(['system', 'backend', 'frontend'])
+          .optional()
+          .describe('Audit layer ("system", "backend", or "frontend", default "system").'),
+        user: z
+          .string()
+          .max(64)
+          .optional()
+          .describe('HestiaCP user (optional for "backend", or target for "frontend" when domain is omitted).'),
+        domain: z
+          .string()
+          .max(255)
+          .optional()
+          .describe('Domain name (for "backend" when user is set, or "frontend" as https://<domain>).'),
         json: z.boolean().optional().describe('Request JSON output (--json, default true).'),
+        quiet: z.boolean().optional().describe('Pass --quiet to show only FAIL and CRITICAL findings.'),
+        verbose: z.boolean().optional().describe('Pass --verbose to include all PASS checks.'),
         skipSsl: z.boolean().optional().describe('Pass --skip-ssl.'),
         skipMalware: z.boolean().optional().describe('Pass --skip-malware.'),
         targetId: targetIdField,
       }),
       annotations: TOOLKIT_READ_ANNOTATIONS,
     },
-    async ({ layer, user, domain, json, skipSsl, skipMalware, targetId }) => {
+    async ({ layer, user, domain, json, quiet, verbose, skipSsl, skipMalware, targetId }) => {
       const selectedLayer = layer ?? 'system';
-      const args: string[] = [selectedLayer === 'backend' ? '--backend' : '--system'];
+      const args: string[] = [];
 
-      if (selectedLayer === 'backend' && user !== undefined) {
-        const userCheck = validateArgValue('user', user);
-        if (!userCheck.ok) {
-          return {
-            content: [{ type: 'text', text: userCheck.error }],
-            structuredContent: { ok: false, reasonCode: 'INVALID_ARGUMENTS', reason: userCheck.error },
-            isError: true,
-          };
-        }
-        args.push(userCheck.value);
+      if (selectedLayer === 'frontend') {
+        args.push('--frontend');
         if (domain !== undefined) {
           const domainCheck = validateArgValue('domain', domain);
-          if (!domainCheck.ok) {
-            return {
-              content: [{ type: 'text', text: domainCheck.error }],
-              structuredContent: { ok: false, reasonCode: 'INVALID_ARGUMENTS', reason: domainCheck.error },
-              isError: true,
-            };
+          if (!domainCheck.ok || domainCheck.value.startsWith('*.')) {
+            return invalidToolkitArgs(
+              domainCheck.ok
+                ? 'Wildcard domains are not allowed for frontend security audit.'
+                : domainCheck.error,
+            );
           }
-          args.push(domainCheck.value);
+          args.push(`https://${domainCheck.value}`);
+        } else if (user !== undefined) {
+          const userCheck = validateArgValue('user', user);
+          if (!userCheck.ok) {
+            return invalidToolkitArgs(userCheck.error);
+          }
+          args.push(userCheck.value);
+        } else {
+          return invalidToolkitArgs('layer="frontend" requires either domain or user.');
         }
-      } else if (domain !== undefined) {
-        const msg = 'domain requires layer="backend" and user.';
-        return {
-          content: [{ type: 'text', text: msg }],
-          structuredContent: { ok: false, reasonCode: 'INVALID_ARGUMENTS', reason: msg },
-          isError: true,
-        };
+      } else if (selectedLayer === 'backend') {
+        args.push('--backend');
+        if (user !== undefined) {
+          const userCheck = validateArgValue('user', user);
+          if (!userCheck.ok) {
+            return invalidToolkitArgs(userCheck.error);
+          }
+          args.push(userCheck.value);
+          if (domain !== undefined) {
+            const domainCheck = validateArgValue('domain', domain);
+            if (!domainCheck.ok) {
+              return invalidToolkitArgs(domainCheck.error);
+            }
+            args.push(domainCheck.value);
+          }
+        } else if (domain !== undefined) {
+          return invalidToolkitArgs('domain requires layer="backend" and user.');
+        }
+      } else {
+        args.push('--system');
+        if (domain !== undefined) {
+          return invalidToolkitArgs('domain requires layer="backend" (with user) or layer="frontend".');
+        }
       }
 
       if (json ?? true) args.push('--json');
+      if (quiet) args.push('--quiet');
+      if (verbose) args.push('--verbose');
       if (skipSsl) args.push('--skip-ssl');
       if (skipMalware) args.push('--skip-malware');
 
@@ -439,10 +490,146 @@ export function registerUsefulTools(
         longRunning: false,
       }),
   );
+
+  server.registerTool(
+    'hestia_backup_verify_status',
+    {
+      title: 'Read Backup Verification Status File (Toolkit)',
+      description:
+        'Read and parse /var/log/hestia/backup-verify.status generated by v-verify-backups over SSH (read-only).',
+      inputSchema: z.object({
+        targetId: targetIdField,
+      }),
+      annotations: TOOLKIT_READ_ANNOTATIONS,
+    },
+    async ({ targetId }) => {
+      const resolved = await executor.resolveTargetTransport(
+        targetId,
+        'hestia_backup_verify_status',
+      );
+      if (!resolved.ok) {
+        return resolved.errorResult;
+      }
+
+      const { target, transport, detectedVersion, versionDriftWarning, secrets } = resolved;
+      if (transport.kind !== 'ssh' || !transport.runStaticHealthCheck) {
+        const reason =
+          'Reading /var/log/hestia/backup-verify.status requires an SSH target transport.';
+        return {
+          content: [{ type: 'text', text: reason }],
+          structuredContent: {
+            ok: false,
+            targetId: target.id,
+            reasonCode: 'SSH_TRANSPORT_REQUIRED',
+            reason,
+          },
+          isError: true,
+        };
+      }
+
+      try {
+        const res = await transport.runStaticHealthCheck({
+          targetId: target.id,
+          checkId: 'toolkit_backup_verify_status',
+          timeoutMs: target.policy.timeoutMs,
+          maxOutputBytes: 16_384,
+        });
+
+        const cleaned = redactText(res.stdout, secrets).trim();
+        if (cleaned.length === 0) {
+          return {
+            content: [
+              {
+                type: 'text',
+                text: `Backup Verify Status (${target.id}): /var/log/hestia/backup-verify.status is absent or empty.`,
+              },
+            ],
+            structuredContent: {
+              ok: true,
+              targetId: target.id,
+              available: false,
+              status: null,
+              fields: {},
+              details: [],
+              detectedVersion,
+              ...(versionDriftWarning ? { versionDriftWarning } : {}),
+            },
+          };
+        }
+
+        const fields: Record<string, string> = {};
+        const details: string[] = [];
+        for (const rawLine of cleaned.split(/\r?\n/)) {
+          const line = rawLine.trim();
+          if (!line) continue;
+          const eqIdx = line.indexOf('=');
+          if (eqIdx > 0 && !line.includes(' ')) {
+            const key = line.slice(0, eqIdx).trim();
+            const val = line.slice(eqIdx + 1).trim();
+            fields[key] = val;
+          } else {
+            details.push(line);
+          }
+        }
+
+        const parseOptionalInt = (key: string): number | null => {
+          const val = fields[key];
+          return val && /^\d+$/.test(val) ? Number.parseInt(val, 10) : null;
+        };
+
+        const status = fields['status'] ?? null;
+        const checkedAt = fields['checked_at'] ?? null;
+        const backend = fields['backend'] ?? null;
+
+        return {
+          content: [
+            {
+              type: 'text',
+              text: [
+                `Backup Verify Status (${target.id}): status=${status ?? 'unknown'}, backend=${backend ?? 'unknown'}, checkedAt=${checkedAt ?? 'unknown'}`,
+                `Users: active=${fields['active_users'] ?? 'unknown'}, verified=${fields['verified_users'] ?? 'unknown'}, pending=${fields['pending_users'] ?? 'unknown'}, failed=${fields['failed_users'] ?? 'unknown'}`,
+              ].join('\n'),
+            },
+          ],
+          structuredContent: {
+            ok: res.ok,
+            targetId: target.id,
+            available: true,
+            status,
+            checkedAt,
+            backend,
+            resticEnabled: fields['restic_enabled'] === 'yes',
+            activeUsers: parseOptionalInt('active_users'),
+            verifiedUsers: parseOptionalInt('verified_users'),
+            pendingUsers: parseOptionalInt('pending_users'),
+            failedUsers: parseOptionalInt('failed_users'),
+            totalBytes: parseOptionalInt('total_bytes'),
+            fields,
+            details,
+            detectedVersion,
+            ...(versionDriftWarning ? { versionDriftWarning } : {}),
+          },
+          ...(res.ok ? {} : { isError: true }),
+        };
+      } catch (error) {
+        const reason = redactError(error, secrets);
+        return {
+          content: [{ type: 'text', text: reason }],
+          structuredContent: {
+            ok: false,
+            targetId: target.id,
+            reasonCode: 'TRANSPORT_ERROR',
+            reason,
+          },
+          isError: true,
+        };
+      }
+    },
+  );
 }
 
-export const WRITE_TOOLKIT_TOOL_COUNT = 1;
-export const SYSTEM_TOOLKIT_TOOL_COUNT = 2;
+export const WRITE_TOOLKIT_TOOL_COUNT = 2;
+export const SYSTEM_TOOLKIT_TOOL_COUNT = 11;
 
 export function countToolkitMutationTools(caps: EffectiveSurfaceCapabilities): number {
   return (
@@ -561,9 +748,99 @@ export function registerUsefulMutationTools(
         });
       },
     );
+
+    server.registerTool(
+      'hestia_restic_export_tar',
+      {
+        title: 'Export Restic Snapshot as HestiaCP Tar (Toolkit)',
+        description:
+          'Run v-restic-manager --export-tar <user> [snapshot] [--no-register] over SSH to reconstruct a HestiaCP backup tar archive. Requires HESTIACP_ALLOW_WRITE=true.',
+        inputSchema: z.object({
+          user: z.string().min(1).max(64).describe('HestiaCP account username.'),
+          snapshot: z
+            .string()
+            .min(6)
+            .max(64)
+            .optional()
+            .describe('Restic snapshot ID ("latest" or 8-64 hex characters, default "latest").'),
+          noRegister: z
+            .boolean()
+            .optional()
+            .describe('Pass --no-register to skip adding the exported archive to backup.conf.'),
+          dryRun: dryRunField,
+          targetId: targetIdField,
+        }),
+        annotations: TOOLKIT_WRITE_ANNOTATIONS,
+      },
+      async ({ user, snapshot, noRegister, dryRun, targetId }) => {
+        const userCheck = validateArgValue('user', user);
+        if (!userCheck.ok) {
+          return invalidToolkitArgs(userCheck.error);
+        }
+
+        const effectiveSnapshot = snapshot ?? 'latest';
+        if (!RESTIC_SNAPSHOT_REGEX.test(effectiveSnapshot)) {
+          return invalidToolkitArgs(
+            'Invalid snapshot identifier: expected "latest" or 8-64 hexadecimal characters.',
+          );
+        }
+
+        const args = [
+          '--export-tar',
+          userCheck.value,
+          effectiveSnapshot,
+          ...(noRegister ? ['--no-register'] : []),
+        ];
+
+        return executor.executeToolkitMutation({
+          targetId,
+          scriptName: 'v-restic-manager',
+          args,
+          risk: 'write',
+          longRunning: true,
+          dryRun,
+        });
+      },
+    );
   }
 
   if (caps.allowSystem) {
+    const registerZeroArgSystemTool = (options: {
+      readonly name: string;
+      readonly title: string;
+      readonly description: string;
+      readonly scriptName: ToolkitScriptName;
+      readonly args: readonly string[];
+      readonly longRunning: boolean;
+    }) => {
+      server.registerTool(
+        options.name,
+        {
+          title: options.title,
+          description: options.description,
+          inputSchema: z.object({
+            dryRun: dryRunField,
+            confirm: confirmField,
+            confirmationToken: confirmationTokenField,
+            targetId: targetIdField,
+          }),
+          annotations: TOOLKIT_SYSTEM_ANNOTATIONS,
+        },
+        async ({ dryRun, confirm, confirmationToken, targetId }, ctx) =>
+          executor.executeToolkitMutation({
+            targetId,
+            scriptName: options.scriptName,
+            args: options.args,
+            risk: 'system',
+            longRunning: options.longRunning,
+            dryRun,
+            confirm,
+            confirmationToken,
+            mcpContext: buildExecutorMcpContext(server, ctx),
+          }),
+      );
+    };
+
     server.registerTool(
       'hestia_clean_garbage',
       {
@@ -596,13 +873,31 @@ export function registerUsefulMutationTools(
         }),
     );
 
+    registerZeroArgSystemTool({
+      name: 'hestia_harden_heal',
+      title: 'Heal Server Hardening Pillars (Toolkit)',
+      description:
+        'Run v-harden-server --cron-heal over SSH to synchronize IPv6, Fail2Ban, Nginx hardening, and CrowdSec SSH rules. Requires HESTIACP_ALLOW_SYSTEM=true and human confirmation.',
+      scriptName: 'v-harden-server',
+      args: ['--cron-heal'],
+      longRunning: false,
+    });
+
     server.registerTool(
-      'hestia_harden_heal',
+      'hestia_harden_apply',
       {
-        title: 'Heal Server Hardening Pillars (Toolkit)',
+        title: 'Apply Server Hardening Profile (Toolkit)',
         description:
-          'Run v-harden-server --cron-heal over SSH to synchronize IPv6, Fail2Ban, Nginx hardening, and CrowdSec SSH rules. Requires HESTIACP_ALLOW_SYSTEM=true and human confirmation.',
+          'Run v-harden-server (--apply, --crowdsec, or --all) over SSH with optional --dry-run flag. Requires HESTIACP_ALLOW_SYSTEM=true and human confirmation.',
         inputSchema: z.object({
+          profile: z
+            .enum(['base', 'crowdsec', 'all'])
+            .optional()
+            .describe('Hardening profile: "base" (--apply, default), "crowdsec" (--crowdsec), or "all" (--all).'),
+          scriptDryRun: z
+            .boolean()
+            .optional()
+            .describe('Pass --dry-run to v-harden-server to preview changes on the host without modifying files.'),
           dryRun: dryRunField,
           confirm: confirmField,
           confirmationToken: confirmationTokenField,
@@ -610,11 +905,117 @@ export function registerUsefulMutationTools(
         }),
         annotations: TOOLKIT_SYSTEM_ANNOTATIONS,
       },
-      async ({ dryRun, confirm, confirmationToken, targetId }, ctx) =>
-        executor.executeToolkitMutation({
+      async ({ profile, scriptDryRun, dryRun, confirm, confirmationToken, targetId }, ctx) => {
+        const selected = profile ?? 'base';
+        const flag =
+          selected === 'all' ? '--all' : selected === 'crowdsec' ? '--crowdsec' : '--apply';
+        const args = [flag, ...(scriptDryRun ? ['--dry-run'] : [])];
+
+        return executor.executeToolkitMutation({
           targetId,
           scriptName: 'v-harden-server',
-          args: ['--cron-heal'],
+          args,
+          risk: 'system',
+          longRunning: true,
+          dryRun,
+          confirm,
+          confirmationToken,
+          mcpContext: buildExecutorMcpContext(server, ctx),
+        });
+      },
+    );
+
+    server.registerTool(
+      'hestia_harden_unban',
+      {
+        title: 'Unban IP Across Hardening Layers (Toolkit)',
+        description:
+          'Run v-harden-server --unban <ip> over SSH to unban an IP from CrowdSec, HestiaCP firewall, and Fail2Ban. Requires HESTIACP_ALLOW_SYSTEM=true and human confirmation.',
+        inputSchema: z.object({
+          ip: z.string().min(1).max(64).describe('Single canonical IPv4 or IPv6 address to unban.'),
+          dryRun: dryRunField,
+          confirm: confirmField,
+          confirmationToken: confirmationTokenField,
+          targetId: targetIdField,
+        }),
+        annotations: TOOLKIT_SYSTEM_ANNOTATIONS,
+      },
+      async ({ ip, dryRun, confirm, confirmationToken, targetId }, ctx) => {
+        const ipCheck = validateToolkitIp(ip, false);
+        if (!ipCheck.ok) {
+          return ipCheck.error;
+        }
+        return executor.executeToolkitMutation({
+          targetId,
+          scriptName: 'v-harden-server',
+          args: ['--unban', ipCheck.value],
+          risk: 'system',
+          longRunning: false,
+          dryRun,
+          confirm,
+          confirmationToken,
+          mcpContext: buildExecutorMcpContext(server, ctx),
+        });
+      },
+    );
+
+    server.registerTool(
+      'hestia_harden_whitelist',
+      {
+        title: 'Whitelist IP or CIDR Across Hardening Layers (Toolkit)',
+        description:
+          'Run v-harden-server --whitelist <cidr> over SSH to whitelist an IP or CIDR across CrowdSec and Fail2Ban. Requires HESTIACP_ALLOW_SYSTEM=true and human confirmation.',
+        inputSchema: z.object({
+          cidr: z.string().min(1).max(64).describe('Canonical IPv4, IPv6, or CIDR address to whitelist.'),
+          dryRun: dryRunField,
+          confirm: confirmField,
+          confirmationToken: confirmationTokenField,
+          targetId: targetIdField,
+        }),
+        annotations: TOOLKIT_SYSTEM_ANNOTATIONS,
+      },
+      async ({ cidr, dryRun, confirm, confirmationToken, targetId }, ctx) => {
+        const cidrCheck = validateToolkitIp(cidr, true);
+        if (!cidrCheck.ok) {
+          return cidrCheck.error;
+        }
+        return executor.executeToolkitMutation({
+          targetId,
+          scriptName: 'v-harden-server',
+          args: ['--whitelist', cidrCheck.value],
+          risk: 'system',
+          longRunning: false,
+          dryRun,
+          confirm,
+          confirmationToken,
+          mcpContext: buildExecutorMcpContext(server, ctx),
+        });
+      },
+    );
+
+    server.registerTool(
+      'hestia_fail2ban_optimize',
+      {
+        title: 'Optimize Fail2Ban Email Thresholds (Toolkit)',
+        description:
+          'Run v-optimize-fail2ban over SSH with optional --dry-run flag. Requires HESTIACP_ALLOW_SYSTEM=true and human confirmation.',
+        inputSchema: z.object({
+          scriptDryRun: z
+            .boolean()
+            .optional()
+            .describe('Pass --dry-run to preview Fail2Ban changes without applying.'),
+          dryRun: dryRunField,
+          confirm: confirmField,
+          confirmationToken: confirmationTokenField,
+          targetId: targetIdField,
+        }),
+        annotations: TOOLKIT_SYSTEM_ANNOTATIONS,
+      },
+      async ({ scriptDryRun, dryRun, confirm, confirmationToken, targetId }, ctx) =>
+        executor.executeToolkitMutation({
+          targetId,
+          scriptName: 'v-optimize-fail2ban',
+          args: scriptDryRun ? ['--dry-run'] : [],
           risk: 'system',
           longRunning: false,
           dryRun,
@@ -623,5 +1024,108 @@ export function registerUsefulMutationTools(
           mcpContext: buildExecutorMcpContext(server, ctx),
         }),
     );
+
+    server.registerTool(
+      'hestia_fail2ban_unban',
+      {
+        title: 'Unban IP From Fail2Ban Email Jails (Toolkit)',
+        description:
+          'Run v-optimize-fail2ban --unban <ip> over SSH to unban an IP across Dovecot, Exim, and Recidive jails. Requires HESTIACP_ALLOW_SYSTEM=true and human confirmation.',
+        inputSchema: z.object({
+          ip: z.string().min(1).max(64).describe('Single canonical IPv4 or IPv6 address to unban.'),
+          dryRun: dryRunField,
+          confirm: confirmField,
+          confirmationToken: confirmationTokenField,
+          targetId: targetIdField,
+        }),
+        annotations: TOOLKIT_SYSTEM_ANNOTATIONS,
+      },
+      async ({ ip, dryRun, confirm, confirmationToken, targetId }, ctx) => {
+        const ipCheck = validateToolkitIp(ip, false);
+        if (!ipCheck.ok) {
+          return ipCheck.error;
+        }
+        return executor.executeToolkitMutation({
+          targetId,
+          scriptName: 'v-optimize-fail2ban',
+          args: ['--unban', ipCheck.value],
+          risk: 'system',
+          longRunning: false,
+          dryRun,
+          confirm,
+          confirmationToken,
+          mcpContext: buildExecutorMcpContext(server, ctx),
+        });
+      },
+    );
+
+    server.registerTool(
+      'hestia_logrotate_optimize',
+      {
+        title: 'Optimize Apache & Nginx Log Rotation (Toolkit)',
+        description:
+          'Run v-optimize-logrotate over SSH with optional --dry-run and --no-force flags. Requires HESTIACP_ALLOW_SYSTEM=true and human confirmation.',
+        inputSchema: z.object({
+          scriptDryRun: z
+            .boolean()
+            .optional()
+            .describe('Pass --dry-run to preview logrotate changes without applying.'),
+          noForce: z
+            .boolean()
+            .optional()
+            .describe('Pass --no-force to skip immediate forced log rotation.'),
+          dryRun: dryRunField,
+          confirm: confirmField,
+          confirmationToken: confirmationTokenField,
+          targetId: targetIdField,
+        }),
+        annotations: TOOLKIT_SYSTEM_ANNOTATIONS,
+      },
+      async ({ scriptDryRun, noForce, dryRun, confirm, confirmationToken, targetId }, ctx) =>
+        executor.executeToolkitMutation({
+          targetId,
+          scriptName: 'v-optimize-logrotate',
+          args: [
+            ...(scriptDryRun ? ['--dry-run'] : []),
+            ...(noForce ? ['--no-force'] : []),
+          ],
+          risk: 'system',
+          longRunning: false,
+          dryRun,
+          confirm,
+          confirmationToken,
+          mcpContext: buildExecutorMcpContext(server, ctx),
+        }),
+    );
+
+    registerZeroArgSystemTool({
+      name: 'hestia_restic_run_daily',
+      title: 'Run Daily Restic Backups (Toolkit)',
+      description:
+        'Run v-restic-manager --run-daily over SSH to create incremental Restic snapshots for active users. Requires HESTIACP_ALLOW_SYSTEM=true and human confirmation.',
+      scriptName: 'v-restic-manager',
+      args: ['--run-daily'],
+      longRunning: true,
+    });
+
+    registerZeroArgSystemTool({
+      name: 'hestia_patch_nginx_txt_nocache',
+      title: 'Patch Nginx .txt No-Cache Rules (Toolkit)',
+      description:
+        'Run v-patch-nginx-txt-nocache over SSH to prevent static caching of robots.txt and llms.txt. Requires HESTIACP_ALLOW_SYSTEM=true and human confirmation.',
+      scriptName: 'v-patch-nginx-txt-nocache',
+      args: [],
+      longRunning: false,
+    });
+
+    registerZeroArgSystemTool({
+      name: 'hestia_github_mirror_sync',
+      title: 'Run GitHub Mirror Sync (Toolkit)',
+      description:
+        'Run v-github-mirror over SSH to synchronize configured GitHub mirror repositories. Requires HESTIACP_ALLOW_SYSTEM=true and human confirmation.',
+      scriptName: 'v-github-mirror',
+      args: [],
+      longRunning: true,
+    });
   }
 }

@@ -2,6 +2,22 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.6.0] - 2026-12-03
+
+### Added
+
+- Read-only forensics, log search, and security posture tools (`src/tools/forensics.ts`, `8` tools): `hestia_search_logs` (bounded `grep -F -i` fixed-string search across `17` allowlisted logs), `hestia_cross_log_correlate` (correlate IP, domain, or query across logs and active bans), `hestia_security_posture` (sshd, sysctl, IPv6 guard, pending APT security upgrades), `hestia_crowdsec_status` (CrowdSec decisions, bouncers, and alerts), `hestia_fail2ban_jails` (active Fail2Ban jails and per-jail banned IP lookup), `hestia_php_fpm_status` (PHP-FPM services, worker processes, and INI limits), `hestia_web_attack_digest` (5xx counts, `wp-login.php`/`xmlrpc.php` probes, top source IPs), and `hestia_wordpress_audit` (metadata-only permissions, template, and exposed archive checks without reading file contents).
+- Expanded `DIAGNOSTIC_LOG_IDS` (`10` -> `17` allowlisted logs, adding `hestia-error`, `hestia-backup`, `restic-daily`, `server-hardening`, `clean-garbage`, `github-mirror`, and `domain-access`) and `STATIC_HEALTH_CHECK_IDS` (`12` -> `18`).
+- 5 new curated read-only tools (`CURATED_TOOL_COUNT` `23` -> `28`): `hestia_list_backup_exclusions` (`v-list-user-backup-exclusions`), `hestia_list_web_templates` (`v-list-web-templates`), `hestia_list_web_backend_templates` (`v-list-web-templates-backend`), `hestia_get_db_status` (`v-list-sys-db-status`), and `hestia_get_mail_account` (`v-list-mail-account` with automatic `MD5` hash redaction).
+- 6 new curated mutation tools (`20` -> `26` total): write-tier `hestia_backup_user_restic`, `hestia_rebuild_user`, `hestia_change_dns_record`, `hestia_add_mail_domain`, and `hestia_add_web_domain_alias` (`13` -> `18`), plus system-tier `hestia_update_firewall` (`4` -> `5`) behind human confirmation.
+- Expanded companion `hestiacp-useful-tools` coverage (`9` read tools and `13` opt-in mutation tools): added read-only `hestia_backup_verify_status`, `frontend` + `quiet`/`verbose` options on `hestia_security_audit`, write-tier `hestia_restic_export_tar`, and system-tier `hestia_harden_apply`, `hestia_harden_unban`, `hestia_harden_whitelist`, `hestia_fail2ban_optimize`, `hestia_fail2ban_unban`, `hestia_logrotate_optimize`, `hestia_restic_run_daily`, `hestia_patch_nginx_txt_nocache`, and `hestia_github_mirror_sync`.
+- 1 new operational MCP Prompt (`7` -> `8` total): `hestia_incident_triage`, alongside `17` MCP Resources (`hestia://capabilities` + `16` bundled guides).
+- Updated `examples/sudoers.hestiacp-mcp.example` with least-privilege rules for the new HestiaCP read commands, `cscli` JSON inspection, and `fail2ban-client status`.
+
+### Security
+
+- Added `md5` to `SECRET_KEY_NAMES` in `src/security/redact.ts` so `v-list-mail-account` and `v-list-mail-accounts` automatically redact mailbox password hashes across text and structured output.
+
 ## [0.5.0] - 2026-12-03
 
 ### Added

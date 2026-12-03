@@ -160,12 +160,12 @@ describe('HestiaCP MCP server and tools', () => {
     return { client, mock, registry };
   }
 
-  it('lists all 42 default read-only tools with readOnlyHint annotations', async () => {
+  it('lists all 56 default read-only tools with readOnlyHint annotations', async () => {
     const { client } = await setupConnectedClient();
     const result = await client.listTools();
     const names = result.tools.map((tool) => tool.name);
 
-    expect(names).toHaveLength(42);
+    expect(names).toHaveLength(56);
     expect(names).toEqual(
       expect.arrayContaining([
         'hestia_get_system_overview',
@@ -182,19 +182,33 @@ describe('HestiaCP MCP server and tools', () => {
         'hestia_list_web_domains',
         'hestia_get_web_domain',
         'hestia_get_web_domain_ssl',
+        'hestia_list_web_templates',
+        'hestia_list_web_backend_templates',
         'hestia_list_dns_domains',
         'hestia_list_dns_records',
         'hestia_list_mail_domains',
         'hestia_list_mail_accounts',
+        'hestia_get_mail_account',
         'hestia_get_mail_domain_ssl',
         'hestia_list_databases',
+        'hestia_get_db_status',
         'hestia_list_cron_jobs',
         'hestia_list_backups',
         'hestia_list_restic_backups',
+        'hestia_list_backup_exclusions',
         'hestia_tail_log',
         'hestia_exim_queue_status',
         'hestia_health_snapshot',
         'hestia_ssl_expiry_audit',
+        'hestia_search_logs',
+        'hestia_cross_log_correlate',
+        'hestia_security_posture',
+        'hestia_crowdsec_status',
+        'hestia_fail2ban_jails',
+        'hestia_php_fpm_status',
+        'hestia_web_attack_digest',
+        'hestia_wordpress_audit',
+        'hestia_backup_verify_status',
         'hestia_search_commands',
         'hestia_describe_command',
         'hestia_run_read',
@@ -288,6 +302,22 @@ describe('HestiaCP MCP server and tools', () => {
     expect(
       (dnsRes.structuredContent as { data: Record<string, { VALUE: string }> }).data['1']?.VALUE,
     ).toBe('192.0.2.10');
+
+    const dbStatusRes = await client.callTool({
+      name: 'hestia_get_db_status',
+      arguments: {},
+    });
+    expect(dbStatusRes.isError).toBeFalsy();
+    expect(mock.requests[2]?.command.name).toBe('v-list-sys-db-status');
+    expect(mock.requests[2]?.args).toEqual([]);
+
+    const mailAcctRes = await client.callTool({
+      name: 'hestia_get_mail_account',
+      arguments: { user: 'alice', domain: 'example.com', account: 'info' },
+    });
+    expect(mailAcctRes.isError).toBeFalsy();
+    expect(mock.requests[3]?.command.name).toBe('v-list-mail-account');
+    expect(mock.requests[3]?.args).toEqual(['alice', 'example.com', 'info', 'json']);
   });
 
   it('executes valid read commands through hestia_run_read and denies non-read/blocked/invalid commands', async () => {
@@ -465,13 +495,20 @@ describe('HestiaCP MCP server and tools', () => {
     expect(names).toContain('hestia_change_web_domain_tpl');
     expect(names).toContain('hestia_change_mail_account_quota');
     expect(names).toContain('hestia_add_cron_job');
+    expect(names).toContain('hestia_backup_user_restic');
+    expect(names).toContain('hestia_rebuild_user');
+    expect(names).toContain('hestia_change_dns_record');
+    expect(names).toContain('hestia_add_mail_domain');
+    expect(names).toContain('hestia_add_web_domain_alias');
     expect(names).toContain('hestia_fix_web_permissions');
+    expect(names).toContain('hestia_restic_export_tar');
     expect(names).not.toContain('hestia_run_destructive');
     expect(names).not.toContain('hestia_delete_web_domain');
     expect(names).not.toContain('hestia_run_system');
+    expect(names).not.toContain('hestia_update_firewall');
     expect(names).not.toContain('hestia_clean_garbage');
     expect(names).not.toContain('hestia_harden_heal');
-    expect(listed.tools).toHaveLength(57);
+    expect(listed.tools).toHaveLength(77);
 
     const preview = await client.callTool({
       name: 'hestia_add_mail_account',
@@ -551,14 +588,30 @@ describe('HestiaCP MCP server and tools', () => {
 
     const listed = await client.listTools();
     const fullNames = listed.tools.map((tool) => tool.name);
-    expect(listed.tools).toHaveLength(68);
+    expect(listed.tools).toHaveLength(98);
     expect(fullNames).toEqual(
       expect.arrayContaining([
         'hestia_add_firewall_ban',
+        'hestia_update_firewall',
         'hestia_update_letsencrypt_ssl',
+        'hestia_backup_user_restic',
+        'hestia_rebuild_user',
+        'hestia_change_dns_record',
+        'hestia_add_mail_domain',
+        'hestia_add_web_domain_alias',
         'hestia_fix_web_permissions',
+        'hestia_restic_export_tar',
         'hestia_clean_garbage',
         'hestia_harden_heal',
+        'hestia_harden_apply',
+        'hestia_harden_unban',
+        'hestia_harden_whitelist',
+        'hestia_fail2ban_optimize',
+        'hestia_fail2ban_unban',
+        'hestia_logrotate_optimize',
+        'hestia_restic_run_daily',
+        'hestia_patch_nginx_txt_nocache',
+        'hestia_github_mirror_sync',
       ]),
     );
 

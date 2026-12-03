@@ -17,6 +17,13 @@ const BACKUP_TOOLS: readonly CuratedToolDefinition[] = [
     description: 'List Restic incremental backup snapshots recorded for a HestiaCP user via v-list-user-backups-restic.',
     commandName: 'v-list-user-backups-restic',
   },
+  {
+    kind: 'user',
+    name: 'hestia_list_backup_exclusions',
+    title: 'List User Backup Exclusions',
+    description: 'List backup exclusion rules configured for a HestiaCP user via v-list-user-backup-exclusions.',
+    commandName: 'v-list-user-backup-exclusions',
+  },
 ];
 
 /**

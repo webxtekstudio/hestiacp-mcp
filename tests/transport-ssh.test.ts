@@ -1,8 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { getCommand } from '../src/catalog/query.js';
 import type { SshTargetConfig } from '../src/config/env.js';
-import { REDACTED_MARKER } from '../src/security/redact.js';
-import { STATIC_HEALTH_CHECK_IDS, type StaticHealthCheckId, type TargetPolicy } from '../src/security/types.js';
+import { REDACTED_MARKER, redactText } from '../src/security/redact.js';
+import {
+  DIAGNOSTIC_LOG_IDS,
+  STATIC_HEALTH_CHECK_IDS,
+  type StaticHealthCheckId,
+  type TargetPolicy,
+} from '../src/security/types.js';
 import { createTransport } from '../src/transport/factory.js';
 import {
   defaultSshCommandRunner,
@@ -202,7 +207,7 @@ describe('transport/ssh-transport', () => {
     ).rejects.toThrow(/Unsafe JSON|__proto__/i);
   });
 
-  it('executes all 12 static 0-arg health checks and detects version', async () => {
+  it('executes all 18 static 0-arg health checks and detects version', async () => {
     const executedCommands: string[] = [];
     const runner: SshCommandRunner = async (_file, args) => {
       const cmd = args[args.length - 1] ?? '';
@@ -226,7 +231,7 @@ describe('transport/ssh-transport', () => {
       expect(result.checkId).toBe(checkId);
     }
 
-    expect(executedCommands).toHaveLength(12);
+    expect(executedCommands).toHaveLength(18);
     expect(executedCommands[0]).toBe('sudo -n nginx -t');
     expect(executedCommands[5]).toBe("grep -E '^VERSION=' /usr/local/hestia/conf/hestia.conf");
     expect(executedCommands[6]).toBe('ls -1 /usr/local/hestia/bin');
@@ -238,6 +243,13 @@ describe('transport/ssh-transport', () => {
     expect(executedCommands[11]).toBe(
       '(sudo -n exim -bp 2>/dev/null || sudo -n exim4 -bp) | head -n 50',
     );
+    expect(executedCommands[12]).toContain('/var/log/hestia/backup-verify.status');
+    expect(executedCommands[13]).toContain('---SSHD---');
+    expect(executedCommands[13]).toContain('---APT_UPGRADES---');
+    expect(executedCommands[14]).toContain('CROWDSEC_NOT_INSTALLED');
+    expect(executedCommands[15]).toContain('fail2ban-client status');
+    expect(executedCommands[16]).toContain('---SERVICES---');
+    expect(executedCommands[17]).toContain('---TOP_IPS---');
 
     expect(await transport.detectVersion()).toBe('1.10.10');
 
@@ -385,6 +397,139 @@ describe('transport/ssh-transport', () => {
         maxOutputBytes: 4096,
       }),
     ).rejects.toThrow(/Disallowed toolkit script/);
+
+    for (const scriptName of ['v-optimize-logrotate', 'v-patch-nginx-txt-nocache', 'v-github-mirror']) {
+      await expect(
+        sudoTransport.executeToolkitCommand({
+          targetId: 'prod-ssh',
+          scriptName,
+          args: [],
+          timeoutMs: 5_000,
+          maxOutputBytes: 4096,
+        }),
+      ).resolves.toMatchObject({ ok: true });
+    }
+  });
+
+  it('supports expanded diagnostic logs, fixed-string log search, fail2ban jail inspection, WP metadata audit, and MD5 redaction', async () => {
+    const executedCommands: string[] = [];
+    const runner: SshCommandRunner = async (_file, args) => {
+      const cmd = args[args.length - 1] ?? '';
+      executedCommands.push(cmd);
+      if (cmd.includes('no-matches-pattern')) {
+        return { exitCode: 1, stdout: '', stderr: '' };
+      }
+      return { exitCode: 0, stdout: 'matched line', stderr: '' };
+    };
+
+    const transport = new SshHestiaTransport(makeSshTarget({ sshExecMode: 'sudo' }), runner);
+    expect(DIAGNOSTIC_LOG_IDS).toHaveLength(17);
+
+    await transport.readDiagnosticLog({
+      targetId: 'prod-ssh',
+      logId: 'restic-daily',
+      lines: 20,
+      timeoutMs: 5_000,
+      maxOutputBytes: 4096,
+    });
+    expect(executedCommands[0]).toBe(
+      "sudo -n tail -n 20 -- '/var/log/hestia/restic-daily.log' | head -c 4096",
+    );
+
+    await transport.readDiagnosticLog({
+      targetId: 'prod-ssh',
+      logId: 'domain-access',
+      lines: 20,
+      domain: 'example.com',
+      timeoutMs: 5_000,
+      maxOutputBytes: 4096,
+    });
+    expect(executedCommands[1]).toBe(
+      "(sudo -n tail -n 20 -- '/var/log/nginx/domains/example.com.log' 2>/dev/null || sudo -n tail -n 20 -- '/var/log/apache2/domains/example.com.log' 2>/dev/null || true) | head -c 4096",
+    );
+
+    const noMatchRes = await transport.searchDiagnosticLog({
+      targetId: 'prod-ssh',
+      logId: 'hestia-error',
+      query: 'no-matches-pattern',
+      maxMatches: 200,
+      timeoutMs: 5_000,
+      maxOutputBytes: 4096,
+    });
+    expect(noMatchRes.ok).toBe(true);
+    expect(noMatchRes.stdout).toBe('');
+    expect(executedCommands[2]).toBe(
+      "sudo -n grep -F -i -- 'no-matches-pattern' '/usr/local/hestia/log/error.log' | tail -n 100 | head -c 4096",
+    );
+
+    await expect(
+      transport.searchDiagnosticLog({
+        targetId: 'prod-ssh',
+        logId: 'hestia-error',
+        query: 'x',
+        maxMatches: 10,
+        timeoutMs: 5_000,
+        maxOutputBytes: 4096,
+      }),
+    ).rejects.toThrow(/Invalid search query/);
+
+    await expect(
+      transport.searchDiagnosticLog({
+        targetId: 'prod-ssh',
+        logId: 'hestia-error',
+        query: 'foo\nbar',
+        maxMatches: 10,
+        timeoutMs: 5_000,
+        maxOutputBytes: 4096,
+      }),
+    ).rejects.toThrow(/Invalid search query/);
+
+    await transport.inspectFail2banJail({
+      targetId: 'prod-ssh',
+      jail: 'wordpress-xmlrpc',
+      timeoutMs: 5_000,
+      maxOutputBytes: 4096,
+    });
+    expect(executedCommands[3]).toBe("sudo -n fail2ban-client status -- 'wordpress-xmlrpc'");
+
+    await expect(
+      transport.inspectFail2banJail({
+        targetId: 'prod-ssh',
+        jail: 'BadJail!',
+        timeoutMs: 5_000,
+        maxOutputBytes: 4096,
+      }),
+    ).rejects.toThrow(/Invalid Fail2Ban jail/);
+
+    await transport.auditWordPressDomain({
+      targetId: 'prod-ssh',
+      user: 'opsuser',
+      domain: 'example.com',
+      timeoutMs: 5_000,
+      maxOutputBytes: 4096,
+    });
+    const wpCmd = executedCommands[4] ?? '';
+    expect(wpCmd).toContain('nginx.ssl.conf_xmlrpc');
+    expect(wpCmd).toContain("stat -c '%a %U:%G'");
+    expect(wpCmd).toContain('wp-config.php');
+    expect(wpCmd).not.toContain('cat ');
+
+    await expect(
+      transport.auditWordPressDomain({
+        targetId: 'prod-ssh',
+        user: '../root',
+        domain: 'example.com',
+        timeoutMs: 5_000,
+        maxOutputBytes: 4096,
+      }),
+    ).rejects.toThrow(/Invalid user/);
+
+    const redactedJson = redactText('{"info":{"MD5":"$1$Salt$HashValue","QUOTA":"100"}}');
+    expect(redactedJson).not.toContain('$1$Salt$HashValue');
+    expect(redactedJson).toContain(`"MD5":"${REDACTED_MARKER}"`);
+    const redactedKv = redactText('MD5: $1$Salt$OtherHash\nSTATUS: active');
+    expect(redactedKv).not.toContain('$1$Salt$OtherHash');
+    expect(redactedKv).toContain(`MD5: ${REDACTED_MARKER}`);
   });
 
   it('caps output bytes and sets truncated via defaultSshCommandRunner with shell: false', async () => {

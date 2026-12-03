@@ -26,6 +26,20 @@ const WEB_SSL_TOOLS: readonly CuratedToolDefinition[] = [
     commandName: 'v-list-web-domain-ssl',
     redactPrivateKeys: true,
   },
+  {
+    kind: 'none',
+    name: 'hestia_list_web_templates',
+    title: 'List Web Server Templates',
+    description: 'List available Nginx/Apache web domain templates installed on the HestiaCP server via v-list-web-templates.',
+    commandName: 'v-list-web-templates',
+  },
+  {
+    kind: 'none',
+    name: 'hestia_list_web_backend_templates',
+    title: 'List Web Backend Templates',
+    description: 'List available PHP-FPM / backend templates installed on the HestiaCP server via v-list-web-templates-backend.',
+    commandName: 'v-list-web-templates-backend',
+  },
 ];
 
 /**

@@ -55,6 +55,32 @@ export interface DiagnosticLogRequest {
   readonly maxOutputBytes: number;
 }
 
+export interface DiagnosticLogSearchRequest {
+  readonly targetId: string;
+  readonly logId: DiagnosticLogId;
+  readonly query: string;
+  readonly maxMatches: number;
+  readonly domain?: string;
+  readonly phpVersion?: string;
+  readonly timeoutMs: number;
+  readonly maxOutputBytes: number;
+}
+
+export interface Fail2banJailRequest {
+  readonly targetId: string;
+  readonly jail: string;
+  readonly timeoutMs: number;
+  readonly maxOutputBytes: number;
+}
+
+export interface WordPressAuditRequest {
+  readonly targetId: string;
+  readonly user: string;
+  readonly domain: string;
+  readonly timeoutMs: number;
+  readonly maxOutputBytes: number;
+}
+
 export interface ExecutionResult {
   readonly ok: boolean;
   readonly transport: TransportKind;
@@ -92,5 +118,8 @@ export interface HestiaTransport {
   detectVersion?(timeoutMs?: number): Promise<string | null>;
   runStaticHealthCheck?(request: StaticHealthCheckRequest): Promise<HealthCheckResult>;
   readDiagnosticLog?(request: DiagnosticLogRequest): Promise<ExecutionResult>;
+  searchDiagnosticLog?(request: DiagnosticLogSearchRequest): Promise<ExecutionResult>;
+  inspectFail2banJail?(request: Fail2banJailRequest): Promise<ExecutionResult>;
+  auditWordPressDomain?(request: WordPressAuditRequest): Promise<ExecutionResult>;
   close?(): Promise<void>;
 }

@@ -13,7 +13,7 @@ const BEARER_TOKEN_PATTERN = /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{6,}/gi;
 const OTPAUTH_PATTERN = /\botpauth:\/\/[^\s"']+/gi;
 
 const SECRET_KEY_NAMES =
-  'access_key|secret_key|secretKey|accessKey|secret_access_key|secretAccessKey|server_smtp_passwd|phpmyadmin_key|password|passwd|api_key|apiKey|token|hash|rkey|twofa|qrcode';
+  'access_key|secret_key|secretKey|accessKey|secret_access_key|secretAccessKey|server_smtp_passwd|phpmyadmin_key|password|passwd|api_key|apiKey|token|hash|md5|rkey|twofa|qrcode';
 
 const KV_SECRET_PATTERN = new RegExp(
   `(\\b(?:${SECRET_KEY_NAMES})[ \\t]*[:=][ \\t]*)(?:"(?:\\\\.|[^"\\\\])*"|'(?:\\\\.|[^'\\\\])*'|[^&\\s"']+)`,

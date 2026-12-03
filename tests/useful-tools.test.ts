@@ -169,6 +169,40 @@ describe('hestiacp-useful-tools integration & upgrade assistant', () => {
       ),
     ).toBe(true);
 
+    const auditFrontend = await client.callTool({
+      name: 'hestia_security_audit',
+      arguments: { layer: 'frontend', domain: 'example.com', quiet: true, verbose: true },
+    });
+    expect(auditFrontend.isError).not.toBe(true);
+    expect(
+      executed.some(
+        (c) =>
+          c ===
+            "sudo -n /usr/local/hestia/bin/v-security-audit '--frontend' 'https://example.com' '--json' '--quiet' '--verbose'" &&
+          !c.includes('--pentest'),
+      ),
+    ).toBe(true);
+
+    const auditFrontendMissing = await client.callTool({
+      name: 'hestia_security_audit',
+      arguments: { layer: 'frontend' },
+    });
+    expect(auditFrontendMissing.isError).toBe(true);
+    expect((auditFrontendMissing.structuredContent as { reasonCode: string }).reasonCode).toBe(
+      'INVALID_ARGUMENTS',
+    );
+
+    const backupVerifyStatus = await client.callTool({
+      name: 'hestia_backup_verify_status',
+      arguments: {},
+    });
+    expect(backupVerifyStatus.isError).not.toBe(true);
+    expect(backupVerifyStatus.structuredContent).toMatchObject({
+      ok: true,
+      available: true,
+      status: 'OK',
+    });
+
     const missingRestic = await client.callTool({
       name: 'hestia_restic_status',
       arguments: {},
@@ -282,7 +316,7 @@ describe('hestiacp-useful-tools integration & upgrade assistant', () => {
         allowSystem: true,
         allowNonInteractiveConfirm: false,
       }),
-    ).toBe(3);
+    ).toBe(13);
 
     async function setupMutationSurface(options: {
       readonly allowWrite?: boolean;
@@ -301,7 +335,18 @@ describe('hestiacp-useful-tools integration & upgrade assistant', () => {
         if (cmd === 'ls -1 /usr/local/hestia/bin') {
           return {
             exitCode: 0,
-            stdout: `${(options.binaries ?? ['v-fix-web-permissions', 'v-clean-garbage', 'v-harden-server']).join('\n')}\n`,
+            stdout: `${(
+              options.binaries ?? [
+                'v-fix-web-permissions',
+                'v-clean-garbage',
+                'v-harden-server',
+                'v-restic-manager',
+                'v-optimize-fail2ban',
+                'v-optimize-logrotate',
+                'v-patch-nginx-txt-nocache',
+                'v-github-mirror',
+              ]
+            ).join('\n')}\n`,
             stderr: '',
           };
         }
@@ -367,7 +412,30 @@ describe('hestiacp-useful-tools integration & upgrade assistant', () => {
 
     const writeSurface = await setupMutationSurface({ allowWrite: true });
     const writeListed = await writeSurface.client.listTools();
-    expect(writeListed.tools.map((t) => t.name)).toEqual(['hestia_fix_web_permissions']);
+    expect(writeListed.tools.map((t) => t.name).sort()).toEqual([
+      'hestia_fix_web_permissions',
+      'hestia_restic_export_tar',
+    ]);
+
+    const badSnapshot = await writeSurface.client.callTool({
+      name: 'hestia_restic_export_tar',
+      arguments: { user: 'opsuser', snapshot: '../evil' },
+    });
+    expect(badSnapshot.isError).toBe(true);
+    expect((badSnapshot.structuredContent as { reasonCode: string }).reasonCode).toBe(
+      'INVALID_ARGUMENTS',
+    );
+
+    const resticExportDry = await writeSurface.client.callTool({
+      name: 'hestia_restic_export_tar',
+      arguments: { user: 'opsuser', snapshot: 'a1b2c3d4', noRegister: true, dryRun: true },
+    });
+    expect(resticExportDry.isError).not.toBe(true);
+    expect(
+      (resticExportDry.structuredContent as { posixCommandPreview: string }).posixCommandPreview,
+    ).toBe(
+      "sudo -n /usr/local/hestia/bin/v-restic-manager '--export-tar' 'opsuser' 'a1b2c3d4' '--no-register'",
+    );
 
     const badUser = await writeSurface.client.callTool({
       name: 'hestia_fix_web_permissions',
@@ -418,7 +486,16 @@ describe('hestiacp-useful-tools integration & upgrade assistant', () => {
     });
     expect((await strictSystem.client.listTools()).tools.map((t) => t.name).sort()).toEqual([
       'hestia_clean_garbage',
+      'hestia_fail2ban_optimize',
+      'hestia_fail2ban_unban',
+      'hestia_github_mirror_sync',
+      'hestia_harden_apply',
       'hestia_harden_heal',
+      'hestia_harden_unban',
+      'hestia_harden_whitelist',
+      'hestia_logrotate_optimize',
+      'hestia_patch_nginx_txt_nocache',
+      'hestia_restic_run_daily',
     ]);
     const elicitRequired = await strictSystem.client.callTool({
       name: 'hestia_clean_garbage',
@@ -498,5 +575,59 @@ describe('hestiacp-useful-tools integration & upgrade assistant', () => {
     expect((healDeclined.structuredContent as { reasonCode: string }).reasonCode).toBe(
       'ELICITATION_DECLINED',
     );
+
+    decision = { action: 'accept', content: { confirm: true } };
+    const badUnbanCidr = await elicitSystem.client.callTool({
+      name: 'hestia_harden_unban',
+      arguments: { ip: '192.0.2.0/24' },
+    });
+    expect(badUnbanCidr.isError).toBe(true);
+    expect((badUnbanCidr.structuredContent as { reasonCode: string }).reasonCode).toBe(
+      'INVALID_ARGUMENTS',
+    );
+
+    const hardenApplyDry = await elicitSystem.client.callTool({
+      name: 'hestia_harden_apply',
+      arguments: { profile: 'all', scriptDryRun: true, dryRun: true },
+    });
+    expect(hardenApplyDry.isError).not.toBe(true);
+    expect(
+      (hardenApplyDry.structuredContent as { posixCommandPreview: string }).posixCommandPreview,
+    ).toBe("sudo -n /usr/local/hestia/bin/v-harden-server '--all' '--dry-run'");
+
+    const whitelistOk = await elicitSystem.client.callTool({
+      name: 'hestia_harden_whitelist',
+      arguments: { cidr: '192.0.2.0/24' },
+    });
+    expect(whitelistOk.isError).not.toBe(true);
+    expect(
+      elicitSystem.executed.some(
+        (c) => c === "sudo -n /usr/local/hestia/bin/v-harden-server '--whitelist' '192.0.2.0/24'",
+      ),
+    ).toBe(true);
+
+    const logrotateOk = await elicitSystem.client.callTool({
+      name: 'hestia_logrotate_optimize',
+      arguments: { scriptDryRun: true, noForce: true },
+    });
+    expect(logrotateOk.isError).not.toBe(true);
+    expect(
+      elicitSystem.executed.some(
+        (c) =>
+          c ===
+          "sudo -n /usr/local/hestia/bin/v-optimize-logrotate '--dry-run' '--no-force'",
+      ),
+    ).toBe(true);
+
+    const patchTxtOk = await elicitSystem.client.callTool({
+      name: 'hestia_patch_nginx_txt_nocache',
+      arguments: {},
+    });
+    expect(patchTxtOk.isError).not.toBe(true);
+    expect(
+      elicitSystem.executed.some(
+        (c) => c === 'sudo -n /usr/local/hestia/bin/v-patch-nginx-txt-nocache',
+      ),
+    ).toBe(true);
   });
 });

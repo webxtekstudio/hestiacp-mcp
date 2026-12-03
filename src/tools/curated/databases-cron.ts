@@ -1,6 +1,18 @@
 import type { McpServer } from '@modelcontextprotocol/server';
+import { z } from 'zod';
 import type { HestiaExecutor } from '../executor.js';
-import { registerCuratedToolGroup, type CuratedToolDefinition } from './index.js';
+import {
+  CURATED_READ_ANNOTATIONS,
+  registerCuratedToolGroup,
+  type CuratedToolDefinition,
+} from './index.js';
+
+const targetIdField = z
+  .string()
+  .min(1)
+  .max(64)
+  .optional()
+  .describe('Configured target identifier (defaults to "default").');
 
 const DATABASE_CRON_TOOLS: readonly CuratedToolDefinition[] = [
   {
@@ -24,4 +36,23 @@ const DATABASE_CRON_TOOLS: readonly CuratedToolDefinition[] = [
  */
 export function registerDatabaseCronCuratedTools(server: McpServer, executor: HestiaExecutor): void {
   registerCuratedToolGroup(server, executor, DATABASE_CRON_TOOLS);
+
+  server.registerTool(
+    'hestia_get_db_status',
+    {
+      title: 'Get Database Server Status',
+      description: 'Read database engine status and active process information via v-list-sys-db-status.',
+      inputSchema: z.object({
+        targetId: targetIdField,
+      }),
+      annotations: CURATED_READ_ANNOTATIONS,
+    },
+    async ({ targetId }) =>
+      executor.execute({
+        targetId,
+        commandName: 'v-list-sys-db-status',
+        rawArgs: [],
+        autoJson: false,
+      }),
+  );
 }

@@ -10,6 +10,7 @@ hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-sys-services *
 hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-sys-config *
 hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-sys-ips *
 hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-sys-php *
+hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-sys-db-status
 hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-firewall *
 hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-firewall-ban *
 hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-users *
@@ -19,15 +20,19 @@ hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-user-stats *
 hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-web-domains *
 hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-web-domain *
 hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-web-domain-ssl *
+hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-web-templates *
+hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-web-templates-backend *
 hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-dns-domains *
 hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-dns-records *
 hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-mail-domains *
 hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-mail-accounts *
+hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-mail-account *
 hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-mail-domain-ssl *
 hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-databases *
 hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-cron-jobs *
 hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-user-backups *
 hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-user-backups-restic *
+hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-user-backup-exclusions *
 
 # Read-only Exim queue inspection (used by hestia_exim_queue_status)
 hestia-mcp ALL=(root) NOPASSWD: /usr/sbin/exim -bpc
@@ -42,9 +47,33 @@ hestia-mcp ALL=(root) NOPASSWD: /usr/bin/fail2ban-client ping
 hestia-mcp ALL=(root) NOPASSWD: /usr/bin/crowdsec -t
 hestia-mcp ALL=(root) NOPASSWD: /usr/sbin/sshd -t
 
+# Read-only CrowdSec & Fail2Ban status inspection (used by hestia_crowdsec_status and hestia_fail2ban_jails)
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/cscli decisions list -o json
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/cscli bouncers list -o json
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/cscli alerts list -l 20 -o json
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/fail2ban-client status
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/fail2ban-client status *
+
+# Note on privileged forensics probes:
+# - hestia_security_posture, hestia_web_attack_digest, hestia_search_logs,
+#   hestia_cross_log_correlate, and hestia_wordpress_audit read root-owned
+#   configs, nftables state, or /var/log and /home/*/web/*/public_html metadata.
+# - In HESTIACP_SSH_EXEC_MODE=direct (root), those probes work out of the box.
+# - In least-privilege sudo mode, never grant NOPASSWD: ALL; grant only explicit
+#   read-only log paths or use root/direct mode on dedicated admin hosts.
+
 # Optional: uncomment only if using hestia_tail_log in SSH sudo mode
-# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n * -- /var/log/*
+# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n * -- /var/log/nginx/error.log
+# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n * -- /var/log/apache2/error.log
+# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n * -- /var/log/exim4/mainlog
+# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n * -- /var/log/exim4/rejectlog
+# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n * -- /var/log/dovecot.log
+# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n * -- /var/log/fail2ban.log
+# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n * -- /var/log/mysql/error.log
 # hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n * -- /usr/local/hestia/log/system.log
+# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n * -- /usr/local/hestia/log/error.log
+# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n * -- /usr/local/hestia/log/backup.log
+# hestia-mcp ALL=(root) NOPASSWD: /usr/bin/tail -n * -- /var/log/hestia/*.log
 
 # Optional: uncomment only if companion hestiacp-useful-tools scripts are installed
 # hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-verify-backups *
@@ -54,3 +83,5 @@ hestia-mcp ALL=(root) NOPASSWD: /usr/sbin/sshd -t
 # hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-optimize-fail2ban *
 # hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-restic-manager *
 # hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-harden-server *
+# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-fix-web-permissions *
+# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-clean-garbage *

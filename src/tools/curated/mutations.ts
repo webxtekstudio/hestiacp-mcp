@@ -57,9 +57,9 @@ export function packPositionalArgs(values: readonly (string | undefined)[]): str
   return packed.map((item) => (item === undefined ? '' : item));
 }
 
-export const WRITE_CURATED_TOOL_COUNT = 13;
+export const WRITE_CURATED_TOOL_COUNT = 18;
 export const DESTRUCTIVE_CURATED_TOOL_COUNT = 3;
-export const SYSTEM_CURATED_TOOL_COUNT = 4;
+export const SYSTEM_CURATED_TOOL_COUNT = 5;
 
 export function countCuratedMutationTools(caps: EffectiveSurfaceCapabilities): number {
   return (
@@ -430,6 +430,157 @@ export function registerCuratedMutationTools(
           autoJson: false,
         }),
     );
+
+    server.registerTool(
+      'hestia_backup_user_restic',
+      {
+        title: 'Backup User Account with Restic',
+        description:
+          'Run an incremental Restic backup for a single HestiaCP user (v-backup-user-restic). Uses long-running timeout.',
+        inputSchema: z.object({
+          user: userField,
+          notify: z
+            .enum(['yes', 'no'])
+            .optional()
+            .describe('Send email notification on completion ("yes" or "no", default "no").'),
+          dryRun: dryRunField,
+          targetId: targetIdField,
+        }),
+        annotations: WRITE_ANNOTATIONS,
+      },
+      async ({ user, notify, dryRun, targetId }) =>
+        executor.execute({
+          targetId,
+          commandName: 'v-backup-user-restic',
+          rawArgs: [user, notify ?? 'no'],
+          expectedRisk: 'write',
+          dryRun,
+          autoJson: false,
+        }),
+    );
+
+    server.registerTool(
+      'hestia_rebuild_user',
+      {
+        title: 'Rebuild User Configs',
+        description:
+          'Regenerate web, DNS, mail, database, and cron configs for a HestiaCP user (v-rebuild-user). Uses long-running timeout.',
+        inputSchema: z.object({
+          user: userField,
+          restart: restartField,
+          dryRun: dryRunField,
+          targetId: targetIdField,
+        }),
+        annotations: WRITE_ANNOTATIONS,
+      },
+      async ({ user, restart, dryRun, targetId }) =>
+        executor.execute({
+          targetId,
+          commandName: 'v-rebuild-user',
+          rawArgs: packPositionalArgs([user, restart]),
+          expectedRisk: 'write',
+          dryRun,
+          autoJson: false,
+        }),
+    );
+
+    server.registerTool(
+      'hestia_change_dns_record',
+      {
+        title: 'Update DNS Record',
+        description: 'Update an existing DNS record by ID in a hosted DNS zone (v-change-dns-record).',
+        inputSchema: z.object({
+          user: userField,
+          domain: domainField,
+          id: z.string().min(1).max(32).describe('Existing DNS record ID.'),
+          record: z.string().min(1).max(255).describe('DNS record hostname (e.g., "@", "www", "mail").'),
+          type: z.string().min(1).max(16).describe('DNS record type (e.g., A, AAAA, CNAME, MX, TXT, SRV).'),
+          value: z.string().min(1).max(1024).describe('Updated DNS record target value.'),
+          priority: z.string().max(16).optional().describe('Optional MX/SRV priority.'),
+          restart: restartField,
+          ttl: z.string().max(16).optional().describe('Optional record TTL in seconds.'),
+          dryRun: dryRunField,
+          targetId: targetIdField,
+        }),
+        annotations: WRITE_ANNOTATIONS,
+      },
+      async ({ user, domain, id, record, type, value, priority, restart, ttl, dryRun, targetId }) =>
+        executor.execute({
+          targetId,
+          commandName: 'v-change-dns-record',
+          rawArgs: packPositionalArgs([user, domain, id, record, type, value, priority, restart, ttl]),
+          expectedRisk: 'write',
+          dryRun,
+          autoJson: false,
+        }),
+    );
+
+    server.registerTool(
+      'hestia_add_mail_domain',
+      {
+        title: 'Add Mail Domain',
+        description: 'Create a mail domain for a HestiaCP user with optional antispam, antivirus, and DKIM settings (v-add-mail-domain).',
+        inputSchema: z.object({
+          user: userField,
+          domain: domainField,
+          antispam: z.enum(['yes', 'no']).optional().describe('Enable SpamAssassin filtering ("yes" or "no").'),
+          antivirus: z.enum(['yes', 'no']).optional().describe('Enable ClamAV scanning ("yes" or "no").'),
+          dkim: z.enum(['yes', 'no']).optional().describe('Enable DKIM signing ("yes" or "no").'),
+          dkimSize: z.string().max(16).optional().describe('Optional DKIM key size (e.g., "1024" or "2048").'),
+          restart: restartField,
+          rejectSpam: z.enum(['yes', 'no']).optional().describe('Reject high-score spam at SMTP time ("yes" or "no").'),
+          dkimSelector: z.string().max(64).optional().describe('Optional DKIM DNS selector name.'),
+          dryRun: dryRunField,
+          targetId: targetIdField,
+        }),
+        annotations: WRITE_ANNOTATIONS,
+      },
+      async ({ user, domain, antispam, antivirus, dkim, dkimSize, restart, rejectSpam, dkimSelector, dryRun, targetId }) =>
+        executor.execute({
+          targetId,
+          commandName: 'v-add-mail-domain',
+          rawArgs: packPositionalArgs([
+            user,
+            domain,
+            antispam,
+            antivirus,
+            dkim,
+            dkimSize,
+            restart,
+            rejectSpam,
+            dkimSelector,
+          ]),
+          expectedRisk: 'write',
+          dryRun,
+          autoJson: false,
+        }),
+    );
+
+    server.registerTool(
+      'hestia_add_web_domain_alias',
+      {
+        title: 'Add Web Domain Alias',
+        description: 'Attach one or more domain aliases to an existing HestiaCP web domain (v-add-web-domain-alias).',
+        inputSchema: z.object({
+          user: userField,
+          domain: domainField,
+          aliases: z.string().min(1).max(512).describe('Comma-separated domain aliases to add (e.g., "www.example.com,cdn.example.com").'),
+          restart: restartField,
+          dryRun: dryRunField,
+          targetId: targetIdField,
+        }),
+        annotations: WRITE_ANNOTATIONS,
+      },
+      async ({ user, domain, aliases, restart, dryRun, targetId }) =>
+        executor.execute({
+          targetId,
+          commandName: 'v-add-web-domain-alias',
+          rawArgs: packPositionalArgs([user, domain, aliases, restart]),
+          expectedRisk: 'write',
+          dryRun,
+          autoJson: false,
+        }),
+    );
   }
 
   if (caps.allowDestructive) {
@@ -636,6 +787,34 @@ export function registerCuratedMutationTools(
         executor.execute({
           targetId,
           commandName: 'v-update-letsencrypt-ssl',
+          rawArgs: [],
+          expectedRisk: 'system',
+          dryRun,
+          confirm,
+          confirmationToken,
+          autoJson: false,
+          mcpContext: buildExecutorMcpContext(server, ctx),
+        }),
+    );
+
+    server.registerTool(
+      'hestia_update_firewall',
+      {
+        title: 'Reload System Firewall Rules',
+        description:
+          'Reapply and synchronize HestiaCP system firewall rules and ipsets (v-update-firewall). Requires HESTIACP_ALLOW_SYSTEM=true and human confirmation.',
+        inputSchema: z.object({
+          dryRun: dryRunField,
+          confirm: confirmField,
+          confirmationToken: confirmationTokenField,
+          targetId: targetIdField,
+        }),
+        annotations: DESTRUCTIVE_OR_SYSTEM_ANNOTATIONS,
+      },
+      async ({ dryRun, confirm, confirmationToken, targetId }, ctx) =>
+        executor.execute({
+          targetId,
+          commandName: 'v-update-firewall',
           rawArgs: [],
           expectedRisk: 'system',
           dryRun,

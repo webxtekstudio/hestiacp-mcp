@@ -13,6 +13,12 @@ export const STATIC_HEALTH_CHECK_IDS = [
   'host_resources',
   'exim_queue_count',
   'exim_queue_summary',
+  'toolkit_backup_verify_status',
+  'security_posture',
+  'crowdsec_status',
+  'fail2ban_status',
+  'php_fpm_status',
+  'web_attack_digest',
 ] as const;
 
 export type StaticHealthCheckId = (typeof STATIC_HEALTH_CHECK_IDS)[number];
@@ -27,7 +33,14 @@ export const DIAGNOSTIC_LOG_IDS = [
   'fail2ban',
   'mariadb',
   'hestia-system',
+  'hestia-error',
+  'hestia-backup',
+  'restic-daily',
+  'server-hardening',
+  'clean-garbage',
+  'github-mirror',
   'domain-error',
+  'domain-access',
 ] as const;
 
 export type DiagnosticLogId = (typeof DIAGNOSTIC_LOG_IDS)[number];
