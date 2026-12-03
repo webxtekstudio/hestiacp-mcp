@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-label="hestiacp-mcp square icon">
+  <defs>
+    <radialGradient id="crtGlow" cx="50%" cy="38%" r="58%">
+      <stop offset="0%" stop-color="#54ff8a" stop-opacity="0.22" />
+      <stop offset="55%" stop-color="#5cf6ff" stop-opacity="0.08" />
+      <stop offset="100%" stop-color="#050806" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="shieldFill" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#0f2117" />
+      <stop offset="100%" stop-color="#07100b" />
+    </linearGradient>
+    <linearGradient id="shieldStroke" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#54ff8a" />
+      <stop offset="55%" stop-color="#5cf6ff" />
+      <stop offset="100%" stop-color="#54ff8a" />
+    </linearGradient>
+    <filter id="softGlow" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="6" result="blur" />
+      <feMerge>
+        <feMergeNode in="blur" />
+        <feMergeNode in="SourceGraphic" />
+      </feMerge>
+    </filter>
+  </defs>
+
+  <!-- Edge-to-edge obsidian canvas -->
+  <rect width="512" height="512" fill="#050806" />
+  <rect width="512" height="512" fill="url(#crtGlow)" />
+
+  <!-- Outer CRT panel -->
+  <rect x="34" y="34" width="444" height="444" rx="88" fill="#0a120d" stroke="#1e3d2b" stroke-width="3.5" />
+  <rect x="48" y="48" width="416" height="416" rx="76" fill="none" stroke="#142b1e" stroke-width="1.5" />
+
+  <!-- Subtle corner reticle ticks -->
+  <path d="M84 96 V84 H96 M416 84 H428 V96 M84 416 V428 H96 M416 428 H428 V416" fill="none" stroke="#29593d" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+
+  <!-- Fail-closed shield backdrop aura -->
+  <path d="M256 96 L392 146 V264 C392 348 332 402 256 428 C180 402 120 348 120 264 V146 Z" fill="#54ff8a" fill-opacity="0.06" filter="url(#softGlow)" />
+
+  <!-- Fail-closed shield body -->
+  <path d="M256 96 L392 146 V264 C392 348 332 402 256 428 C180 402 120 348 120 264 V146 Z" fill="url(#shieldFill)" stroke="url(#shieldStroke)" stroke-width="7" stroke-linejoin="round" />
+  <path d="M256 112 L376 156 V262 C376 338 323 386 256 410 C189 386 136 338 136 262 V156 Z" fill="none" stroke="#1e4a31" stroke-width="2" stroke-linejoin="round" />
+
+  <!-- MCP neural/protocol bridge above server blades -->
+  <g stroke-linecap="round" stroke-linejoin="round">
+    <path d="M192 184 L256 150 L320 184" fill="none" stroke="#5cf6ff" stroke-width="5.5" />
+    <path d="M256 150 V222" fill="none" stroke="#54ff8a" stroke-width="5" />
+    <path d="M192 184 V212 H256 M320 184 V212 H256" fill="none" stroke="#2c6f78" stroke-width="3.5" />
+  </g>
+
+  <!-- Satellite protocol nodes -->
+  <circle cx="192" cy="184" r="14" fill="#08181b" stroke="#5cf6ff" stroke-width="4.5" />
+  <circle cx="192" cy="184" r="5" fill="#5cf6ff" />
+
+  <circle cx="320" cy="184" r="14" fill="#08181b" stroke="#5cf6ff" stroke-width="4.5" />
+  <circle cx="320" cy="184" r="5" fill="#5cf6ff" />
+
+  <!-- Central MCP hub node -->
+  <circle cx="256" cy="150" r="18" fill="#0b1f14" stroke="#54ff8a" stroke-width="5" filter="url(#softGlow)" />
+  <circle cx="256" cy="150" r="7" fill="#54ff8a" />
+
+  <!-- 3 HestiaCP / Linux server blades inside shield -->
+  <g>
+    <!-- Blade 1: active control plane -->
+    <rect x="168" y="222" width="176" height="38" rx="9" fill="#10251a" stroke="#5cf6ff" stroke-width="3.5" />
+    <circle cx="192" cy="241" r="6.5" fill="#54ff8a" />
+    <rect x="212" y="236" width="112" height="10" rx="5" fill="#1c4a3d" />
+    <rect x="212" y="236" width="64" height="10" rx="5" fill="#5cf6ff" fill-opacity="0.72" />
+
+    <!-- Blade 2: host & security -->
+    <rect x="168" y="272" width="176" height="38" rx="9" fill="#10251a" stroke="#54ff8a" stroke-width="3.5" />
+    <circle cx="192" cy="291" r="6.5" fill="#5cf6ff" />
+    <rect x="212" y="286" width="112" height="10" rx="5" fill="#1a472e" />
+    <rect x="212" y="286" width="84" height="10" rx="5" fill="#54ff8a" fill-opacity="0.78" />
+
+    <!-- Blade 3: fail-closed / audit -->
+    <rect x="168" y="322" width="176" height="38" rx="9" fill="#10251a" stroke="#2d6b48" stroke-width="3.5" />
+    <circle cx="192" cy="341" r="6.5" fill="#ffd24a" />
+    <rect x="212" y="336" width="112" height="10" rx="5" fill="#253b26" />
+    <rect x="212" y="336" width="44" height="10" rx="5" fill="#ffd24a" fill-opacity="0.82" />
+  </g>
+</svg>

@@ -1,3 +1,7 @@
+<p>
+  <img src="./docs/assets/icon.svg" alt="hestiacp-mcp logo" width="80" height="80" />
+</p>
+
 # @webxtekstudio/hestiacp-mcp
 
 [![CI](https://github.com/webxtekstudio/hestiacp-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/webxtekstudio/hestiacp-mcp/actions/workflows/ci.yml)
