@@ -40,6 +40,8 @@ export interface AuditLoggerOptions {
 
 const DEFAULT_MAX_MEMORY_ENTRIES = 200;
 const POSIX_GROUP_WORLD_WRITE_MASK = 0o022;
+const POSIX_WORLD_WRITE_BIT = 0o002;
+const POSIX_STICKY_BIT = 0o1000;
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHAR_REGEX = /[\x00-\x1f\x7f]/;
 
@@ -80,11 +82,31 @@ function assertNotSymlinkIfExists(resolvedPath: string): void {
   }
 }
 
+function assertSafeParentDirectory(
+  resolvedPath: string,
+  skipPosixPermissionCheck: boolean,
+): void {
+  const parentDir = path.dirname(resolvedPath);
+  const parentStat = lstatSync(parentDir);
+  if (parentStat.isSymbolicLink() || !parentStat.isDirectory()) {
+    throw new Error('Audit log parent directory must be a regular non-symlink directory.');
+  }
+  if (!skipPosixPermissionCheck && process.platform !== 'win32') {
+    const mode = parentStat.mode;
+    if ((mode & POSIX_WORLD_WRITE_BIT) !== 0 && (mode & POSIX_STICKY_BIT) === 0) {
+      throw new Error(
+        `Audit log parent directory permissions are too open (${(mode & 0o777).toString(8)}); world-writable without sticky bit is disallowed.`,
+      );
+    }
+  }
+}
+
 function appendJsonlLineSafely(
   resolvedPath: string,
   line: string,
   skipPosixPermissionCheck: boolean,
 ): void {
+  assertSafeParentDirectory(resolvedPath, skipPosixPermissionCheck);
   assertNotSymlinkIfExists(resolvedPath);
 
   const flags =

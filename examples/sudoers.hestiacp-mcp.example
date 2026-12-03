@@ -19,23 +19,24 @@
 #   - NEVER grant NOPASSWD ALL, /bin/sh, /usr/bin/mariadb, or systemctl access for ssh/sshd.
 
 # Core HestiaCP read-only CLI commands
-hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-sys-info *
-hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-sys-services *
-hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-sys-config *
-hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-sys-ips *
-hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-sys-php *
+hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-sys-info json
+hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-sys-services json
+hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-sys-config json
+hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-sys-ips json
+hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-sys-php json
 hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-sys-db-status
-hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-firewall *
-hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-firewall-ban *
-hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-users *
+hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-firewall json
+hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-firewall-ban json
+hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-users json
+hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-users plain
 hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-user *
-hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-user-packages *
+hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-user-packages json
 hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-user-stats *
 hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-web-domains *
 hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-web-domain *
 hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-web-domain-ssl *
-hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-web-templates *
-hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-web-templates-backend *
+hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-web-templates json
+hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-web-templates-backend json
 hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-dns-domains *
 hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-dns-records *
 hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-mail-domains *
@@ -48,21 +49,23 @@ hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-user-backups *
 hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-user-backups-restic *
 hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-user-backup-exclusions *
 
-# Optional: uncomment only if companion hestiacp-toolkit scripts are installed
-# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-add-exim-limit *
-# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-verify-backups *
-# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-security-audit *
-# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-system-report *
-# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-mail-forward-policy *
-# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-optimize-fail2ban *
-# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-optimize-logrotate *
-# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-patch-nginx-txt-nocache *
-# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-github-mirror *
-# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-prune-backups *
-# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-restic-manager *
-# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-harden-server *
-# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-fix-web-permissions *
-# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-clean-garbage *
+# Optional: uncomment only if companion hestiacp-toolkit read-only scripts are installed
+# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-verify-backups
+# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-verify-backups --quiet
+# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-security-audit --system --json
+# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-security-audit --system --json --quiet
+# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-security-audit --system --json --verbose
+# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-security-audit --system --json --skip-ssl
+# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-security-audit --system --json --skip-malware
+# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-security-audit --backend --json
+# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-security-audit --backend --json --quiet
+# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-system-report
+# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-mail-forward-policy --status
+# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-mail-forward-policy --audit --json
+# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-optimize-fail2ban --status
+# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-restic-manager --status
+# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-harden-server --status
+# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-prune-backups --dry-run
 
 # Read-only Exim queue inspection
 hestia-mcp ALL=(root) NOPASSWD: /usr/sbin/exim -bpc
@@ -117,13 +120,21 @@ hestia-mcp ALL=(root) NOPASSWD: /usr/bin/cscli decisions list -o json
 hestia-mcp ALL=(root) NOPASSWD: /usr/bin/cscli bouncers list -o json
 hestia-mcp ALL=(root) NOPASSWD: /usr/bin/cscli alerts list -l 20 -o json
 hestia-mcp ALL=(root) NOPASSWD: /usr/bin/fail2ban-client status
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/fail2ban-client status ssh-iptables
 hestia-mcp ALL=(root) NOPASSWD: /usr/bin/fail2ban-client status sshd
 hestia-mcp ALL=(root) NOPASSWD: /usr/bin/fail2ban-client status recidive
 hestia-mcp ALL=(root) NOPASSWD: /usr/bin/fail2ban-client status exim-iptables
 hestia-mcp ALL=(root) NOPASSWD: /usr/bin/fail2ban-client status dovecot-iptables
 hestia-mcp ALL=(root) NOPASSWD: /usr/bin/fail2ban-client status vsftpd-iptables
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/fail2ban-client status proftpd-iptables
 hestia-mcp ALL=(root) NOPASSWD: /usr/bin/fail2ban-client status hestia-iptables
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/fail2ban-client status phpmyadmin-auth
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/fail2ban-client status roundcube-auth
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/fail2ban-client status wordpress-xmlrpc
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/fail2ban-client status wordpress-auth
 hestia-mcp ALL=(root) NOPASSWD: /usr/bin/fail2ban-client status mysqld-auth
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/fail2ban-client status nginx-http-auth
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/fail2ban-client status apache-auth
 
 # Read-only bucketed log tailing (50/100/200/500 lines; zero regexes or wildcards)
 # Note: per-domain logs (/var/log/nginx/domains/*) have dynamic filenames and require direct mode or explicit per-domain rules.
@@ -608,3 +619,26 @@ hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-is
 # hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --vacuum-size=2G
 # hestia-mcp ALL=(root) NOPASSWD: /usr/bin/apt-get update
 # hestia-mcp ALL=(root) NOPASSWD: /usr/bin/apt-get clean
+
+# --- Optional Opt-In Companion Toolkit Mutations (100% literal; zero wildcards or key-recovery flags) ---
+# Parameterized toolkit scripts (e.g., per-user permission fixes or TAR exports) are omitted to avoid wildcards.
+# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-restic-manager --run-daily
+# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-harden-server --cron-heal
+# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-harden-server --apply
+# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-harden-server --apply --dry-run
+# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-harden-server --crowdsec
+# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-harden-server --crowdsec --dry-run
+# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-harden-server --all
+# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-harden-server --all --dry-run
+# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-optimize-fail2ban
+# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-optimize-fail2ban --dry-run
+# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-optimize-logrotate
+# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-optimize-logrotate --dry-run
+# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-optimize-logrotate --no-force
+# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-optimize-logrotate --dry-run --no-force
+# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-patch-nginx-txt-nocache
+# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-github-mirror
+# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-clean-garbage
+# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-clean-garbage --force-notification
+# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-add-exim-limit
+# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-prune-backups --apply

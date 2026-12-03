@@ -1,6 +1,21 @@
 import { VERIFIED_HESTIA_VERSION } from '../catalog/query.js';
 import { DEFAULT_HESTIA_BIN_DIR, posixQuote } from '../security/posix-quote.js';
 
+export const SAFE_ABS_PATH_REGEX = /^\/[a-zA-Z0-9._+/=-]+$/;
+
+/**
+ * Validates that a resolved binary or binDir path is an absolute POSIX path free of
+ * traversal segments (`..`), double slashes, whitespace, quotes, or metacharacters.
+ */
+export function isSafeAbsoluteBinaryPath(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    SAFE_ABS_PATH_REGEX.test(value) &&
+    !value.includes('..') &&
+    !value.includes('//')
+  );
+}
+
 export type PlatformOsId = 'debian' | 'ubuntu' | 'unknown';
 export type PlatformCompatibility = 'supported' | 'untested';
 export type SudoFlavour = 'sudo' | 'sudo-rs' | 'absent';
@@ -263,7 +278,7 @@ export function resolvePlatformBinary(
   profile?: PlatformProfile,
 ): string {
   const fromProfile = profile?.binaries[binary];
-  if (typeof fromProfile === 'string' && fromProfile.startsWith('/')) {
+  if (isSafeAbsoluteBinaryPath(fromProfile)) {
     return fromProfile;
   }
   return DEFAULT_PLATFORM_BINARIES[binary];
@@ -282,7 +297,7 @@ export function buildPlatformProfileProbeCommand(
   const binList = PLATFORM_BINARY_NAMES.join(' ');
   const hestiaConfProbe =
     execMode === 'sudo'
-      ? `if [ -r /usr/local/hestia/conf/hestia.conf ]; then echo 'INSTALLED=yes'; grep -E '^(WEB_SYSTEM|PROXY_SYSTEM|WEB_RPROXY|MAIL_SYSTEM|FTP_SYSTEM|DB_SYSTEM|VERSION)=' /usr/local/hestia/conf/hestia.conf 2>/dev/null || true; else cfg=$(sudo -n ${quotedBinDir}/v-list-sys-config json 2>/dev/null | sed -n -E 's/^[[:space:]]*"(WEB_SYSTEM|PROXY_SYSTEM|WEB_RPROXY|MAIL_SYSTEM|FTP_SYSTEM|DB_SYSTEM|VERSION)"[[:space:]]*:[[:space:]]*"([^"]*)".*/\\1=\\2/p' || true); if [ -n "$cfg" ]; then echo 'INSTALLED=yes'; printf '%s\\n' "$cfg"; else echo 'INSTALLED=no'; fi; fi`
+      ? `if [ -r /usr/local/hestia/conf/hestia.conf ]; then echo 'INSTALLED=yes'; grep -E '^(WEB_SYSTEM|PROXY_SYSTEM|WEB_RPROXY|MAIL_SYSTEM|FTP_SYSTEM|DB_SYSTEM|VERSION)=' /usr/local/hestia/conf/hestia.conf 2>/dev/null || true; else cfg=$(sudo -n ${quotedBinDir}/v-list-sys-config json 2>/dev/null | sed -n -E 's/.*"(WEB_SYSTEM|PROXY_SYSTEM|WEB_RPROXY|MAIL_SYSTEM|FTP_SYSTEM|DB_SYSTEM|VERSION)"[[:space:]]*:[[:space:]]*"([^"]*)".*/\\1=\\2/p' || true); if [ -n "$cfg" ]; then echo 'INSTALLED=yes'; printf '%s\\n' "$cfg"; else echo 'INSTALLED=no'; fi; fi`
       : "if [ -f /usr/local/hestia/conf/hestia.conf ]; then echo 'INSTALLED=yes'; grep -E '^(WEB_SYSTEM|PROXY_SYSTEM|WEB_RPROXY|MAIL_SYSTEM|FTP_SYSTEM|DB_SYSTEM|VERSION)=' /usr/local/hestia/conf/hestia.conf 2>/dev/null || true; else echo 'INSTALLED=no'; fi";
 
   return [
@@ -453,7 +468,7 @@ function parseBinariesSection(lines: readonly string[]): Readonly<Record<string,
   const result: Record<string, string | null> = {};
   for (const name of PLATFORM_BINARY_NAMES) {
     const val = kv[name]?.trim() ?? '';
-    result[name] = val.startsWith('/') ? val : null;
+    result[name] = isSafeAbsoluteBinaryPath(val) ? val : null;
   }
   return result;
 }

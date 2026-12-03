@@ -149,6 +149,16 @@ describe('sudoers generator & doctor --print-sudoers / --probe', () => {
     expect(customText).toContain('ops_svc ALL=(root) NOPASSWD: /usr/bin/apt-get clean');
 
     expect(() => generateLiteralSudoers({ user: 'bad user' })).toThrow(/Invalid sudoers/);
+    expect(() => generateLiteralSudoers({ binDir: '/usr/local/bin;id' })).toThrow(/Invalid sudoers/);
+    expect(defaultText).not.toContain('v-restic-manager *');
+    expect(defaultText).not.toContain('v-harden-server *');
+    expect(defaultText).not.toContain('--init-master-key');
+    expect(defaultText).toContain('/usr/local/hestia/bin/v-list-sys-info json');
+    expect(defaultText).toContain('/usr/local/hestia/bin/v-list-users plain');
+    expect(defaultText).toContain('/usr/bin/fail2ban-client status wordpress-xmlrpc');
+    expect(defaultText).toContain('/usr/bin/fail2ban-client status phpmyadmin-auth');
+    expect(defaultText).toContain('/usr/bin/fail2ban-client status roundcube-auth');
+    expect(defaultText).toContain('/usr/bin/fail2ban-client status ssh-iptables');
   });
 
   it('supports doctor --print-sudoers (offline & live --probe) and exposes platform + compatibility in doctor --probe --json', async () => {

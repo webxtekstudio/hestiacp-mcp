@@ -50,33 +50,6 @@ function formatHostForUrl(host: string): string {
   return host;
 }
 
-function normalizeOriginAllowlistEntry(entry: string): string | undefined {
-  const trimmed = entry.trim();
-  if (trimmed.length === 0) {
-    return undefined;
-  }
-
-  const extMatch = trimmed.match(ALLOWED_EXTENSION_ORIGIN_PATTERN);
-  if (extMatch?.[1]) {
-    const scheme = extMatch[1].toLowerCase();
-    if (scheme !== 'http' && scheme !== 'https') {
-      return `${scheme}://*`;
-    }
-    return undefined;
-  }
-
-  if (trimmed.includes('://')) {
-    try {
-      const parsed = new URL(trimmed);
-      return parsed.hostname || undefined;
-    } catch {
-      return undefined;
-    }
-  }
-
-  return normalizeHostnameForHeaderCheck(trimmed);
-}
-
 function buildAllowedHostnames(host: string): string[] {
   if (LOOPBACK_HOSTS.has(host.toLowerCase())) {
     return [...LOOPBACK_ALLOWLIST];
@@ -84,17 +57,79 @@ function buildAllowedHostnames(host: string): string[] {
   return [normalizeHostnameForHeaderCheck(host)];
 }
 
-function buildAllowedOrigins(host: string, configuredOrigins?: readonly string[]): string[] {
-  const entries = new Set<string>(buildAllowedHostnames(host));
+interface BuiltOriginAllowlist {
+  readonly sdkAllowedOrigins: string[];
+  readonly exactHttpOrigins: ReadonlySet<string>;
+}
+
+function buildAllowedOrigins(
+  host: string,
+  configuredOrigins?: readonly string[],
+): BuiltOriginAllowlist {
+  const sdkEntries = new Set<string>(buildAllowedHostnames(host));
+  const exactHttpOrigins = new Set<string>();
+
   if (configuredOrigins) {
     for (const rawEntry of configuredOrigins) {
-      const normalized = normalizeOriginAllowlistEntry(rawEntry);
-      if (normalized) {
-        entries.add(normalized);
+      const trimmed = rawEntry.trim();
+      if (trimmed.length === 0) {
+        continue;
       }
+
+      const extMatch = trimmed.match(ALLOWED_EXTENSION_ORIGIN_PATTERN);
+      if (extMatch?.[1]) {
+        const scheme = extMatch[1].toLowerCase();
+        if (scheme !== 'http' && scheme !== 'https') {
+          sdkEntries.add(`${scheme}://*`);
+        }
+        continue;
+      }
+
+      if (trimmed.includes('://')) {
+        try {
+          const parsed = new URL(trimmed);
+          if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+            exactHttpOrigins.add(parsed.origin);
+          } else if (parsed.hostname) {
+            sdkEntries.add(parsed.hostname);
+          }
+        } catch {
+          // Ignore invalid URL entries.
+        }
+        continue;
+      }
+
+      sdkEntries.add(normalizeHostnameForHeaderCheck(trimmed));
     }
   }
-  return [...entries];
+
+  return {
+    sdkAllowedOrigins: [...sdkEntries],
+    exactHttpOrigins,
+  };
+}
+
+function validateRequestOrigin(
+  originHeader: string | undefined,
+  allowlist: BuiltOriginAllowlist,
+): { readonly ok: true } | { readonly ok: false; readonly errorCode: string } {
+  if (originHeader && allowlist.exactHttpOrigins.size > 0) {
+    try {
+      const parsed = new URL(originHeader);
+      if (
+        (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+        allowlist.exactHttpOrigins.has(parsed.origin)
+      ) {
+        return { ok: true };
+      }
+    } catch {
+      return { ok: false, errorCode: 'invalid_origin_header' };
+    }
+  }
+  const sdkResult = validateOriginHeader(originHeader, allowlist.sdkAllowedOrigins);
+  return sdkResult.ok
+    ? { ok: true }
+    : { ok: false, errorCode: sdkResult.errorCode ?? 'forbidden_origin' };
 }
 
 function sendJsonResponse(
@@ -421,10 +456,10 @@ export async function startHttpMcpServer(
     throw new Error(`Invalid HTTP port: ${String(requestedPort)}`);
   }
 
-  const authToken = options.authToken;
+  const authToken = options.authToken.trim();
   const expectedTokenDigest = createHash('sha256').update(authToken, 'utf8').digest();
   const allowedHostnames = buildAllowedHostnames(host);
-  const allowedOrigins = buildAllowedOrigins(host, options.allowedOrigins);
+  const originAllowlist = buildAllowedOrigins(host, options.allowedOrigins);
   const activeCloseHooks = new Set<() => Promise<void>>();
   let closing = false;
 
@@ -447,7 +482,7 @@ export async function startHttpMcpServer(
       return;
     }
 
-    const originResult = validateOriginHeader(req.headers.origin, allowedOrigins);
+    const originResult = validateRequestOrigin(req.headers.origin, originAllowlist);
     if (!originResult.ok) {
       logSafe(`Rejected request with invalid Origin header (${originResult.errorCode}).`);
       sendJsonRpcError(res, 403, -32000, 'Forbidden: invalid Origin header');

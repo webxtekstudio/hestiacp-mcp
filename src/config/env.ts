@@ -288,7 +288,7 @@ const HttpServerConfigSchema = z.object({
     .min(1)
     .refine((value) => !/[\s\r\n\0]/.test(value), 'HESTIACP_HTTP_HOST must not contain whitespace or control characters.'),
   port: envPositiveInt(3100, 65535),
-  authToken: z.string().min(1).optional(),
+  authToken: z.string().trim().min(1).optional(),
   allowedOrigins: z.array(z.string().min(1)),
 });
 

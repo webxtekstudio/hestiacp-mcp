@@ -540,7 +540,7 @@ describe('HestiaCP MCP server and tools', () => {
     expect(names).toContain('hestia_change_web_domain_php');
     expect(names).toContain('hestia_change_web_domain_tpl');
     expect(names).toContain('hestia_change_mail_account_quota');
-    expect(names).toContain('hestia_add_cron_job');
+    expect(names).not.toContain('hestia_add_cron_job');
     expect(names).toContain('hestia_backup_user_restic');
     expect(names).toContain('hestia_rebuild_user');
     expect(names).toContain('hestia_change_dns_record');
@@ -561,7 +561,7 @@ describe('HestiaCP MCP server and tools', () => {
     expect(names).not.toContain('hestia_host_ids_ban_control');
     expect(names).not.toContain('hestia_host_exim_queue_control');
     expect(names).not.toContain('hestia_host_maintenance_cleanup');
-    expect(listed.tools).toHaveLength(104);
+    expect(listed.tools).toHaveLength(103);
 
     const preview = await client.callTool({
       name: 'hestia_add_mail_account',
@@ -1007,7 +1007,7 @@ describe('HestiaCP MCP server and tools', () => {
       }
     ).surface;
     expect(writeSurface.totalTools).toBe(writeListed.tools.length);
-    expect(writeSurface.totalTools).toBe(104);
+    expect(writeSurface.totalTools).toBe(103);
     expect(writeSurface.hostReadTools).toBe(9);
     expect(writeSurface.hostMutationTools).toBe(0);
     expect(writeSurface.hostTools).toBe(9);
@@ -1317,5 +1317,119 @@ describe('HestiaCP MCP server and tools', () => {
     expect(structured.summary.criticalCount).toBeGreaterThanOrEqual(1);
     expect(structured.summary.regressionsCount).toBeGreaterThanOrEqual(1);
     expect(structured.summary.totalChanges).toBeGreaterThanOrEqual(1);
+  });
+
+  it('forces json format on secret-bearing v-list-* commands, scrubs SSL keys on hestia_run_read, gates cron under system, and does not cache null detectedVersion', async () => {
+    const base = createApiTarget();
+    const readSetup = await setupConnectedClient({
+      handler: (req) => {
+        if (req.command.name === 'v-list-web-domain-ssl') {
+          return {
+            stdout: JSON.stringify({
+              'site.example.test': {
+                CRT: '-----BEGIN CERTIFICATE-----\nCERT\n-----END CERTIFICATE-----',
+                KEY: 'RAW_SSL_PRIVATE_KEY_999',
+              },
+            }),
+          };
+        }
+        return { stdout: '{}' };
+      },
+    });
+
+    const plainBypassSys = await readSetup.client.callTool({
+      name: 'hestia_run_read',
+      arguments: { command: 'v-list-sys-config', args: ['plain'], autoJson: false },
+    });
+    expect(plainBypassSys.isError).not.toBe(true);
+    expect(readSetup.mock.requests[0]?.args).toEqual(['json']);
+
+    const sslMetaRead = await readSetup.client.callTool({
+      name: 'hestia_run_read',
+      arguments: {
+        command: 'v-list-web-domain-ssl',
+        args: ['alice', 'site.example.test', 'shell'],
+        autoJson: false,
+      },
+    });
+    expect(sslMetaRead.isError).not.toBe(true);
+    expect(readSetup.mock.requests[1]?.args).toEqual(['alice', 'site.example.test', 'json']);
+    expect(JSON.stringify(sslMetaRead)).not.toContain('RAW_SSL_PRIVATE_KEY_999');
+
+    const writeOnlyRegistry = new TargetRegistry(
+      { ...base.policy, allowWrite: true },
+      [createApiTarget({ policy: { ...base.policy, allowWrite: true } })],
+    );
+    const writeExecutor = createHestiaExecutor({
+      registry: writeOnlyRegistry,
+      transportFactory: readSetup.mock.factory,
+    });
+    const cronWriteDenied = (await writeExecutor.execute({
+      commandName: 'v-add-cron-job',
+      rawArgs: ['alice', '0', '2', '*', '*', '*', 'echo hi'],
+      expectedRisk: 'write',
+    })) as CallToolResult;
+    expect(cronWriteDenied.isError).toBe(true);
+    expect((cronWriteDenied.structuredContent as { reasonCode: string }).reasonCode).toBe(
+      'RISK_NOT_ALLOWED',
+    );
+
+    const systemTarget = createApiTarget({
+      policy: { ...base.policy, allowWrite: true, allowSystem: true },
+    });
+    const systemSetup = await setupConnectedClient({ target: systemTarget });
+    const sysNames = (await systemSetup.client.listTools()).tools.map((t) => t.name);
+    expect(sysNames).toContain('hestia_add_cron_job');
+
+    let detectCalls = 0;
+    const flakyRegistry = new TargetRegistry(
+      { ...base.policy, allowWrite: true, allowUnverifiedVersion: false },
+      [
+        createApiTarget({
+          policy: { ...base.policy, allowWrite: true, allowUnverifiedVersion: false },
+        }),
+      ],
+    );
+    const flakyExecutor = createHestiaExecutor({
+      registry: flakyRegistry,
+      transportFactory: () => ({
+        kind: 'api',
+        targetId: 'default',
+        async detectVersion() {
+          detectCalls += 1;
+          return detectCalls === 1 ? null : '1.10.10';
+        },
+        async execute(req) {
+          return {
+            ok: true,
+            targetId: req.targetId,
+            transport: 'api',
+            command: req.command.name,
+            exitCode: 0,
+            exitCodeInfo: { code: 0, name: 'OK', description: 'OK', retryable: false },
+            stdout: '{}',
+            stderr: '',
+            truncated: false,
+            durationMs: 1,
+          };
+        },
+      }),
+    });
+
+    const nullVersionDenied = (await flakyExecutor.execute({
+      commandName: 'v-add-web-domain',
+      rawArgs: ['alice', 'example.com'],
+    })) as CallToolResult;
+    expect(nullVersionDenied.isError).toBe(true);
+    expect((nullVersionDenied.structuredContent as { reasonCode: string }).reasonCode).toBe(
+      'UNVERIFIED_VERSION',
+    );
+
+    const recoveredWrite = (await flakyExecutor.execute({
+      commandName: 'v-add-web-domain',
+      rawArgs: ['alice', 'example.com'],
+    })) as CallToolResult;
+    expect(recoveredWrite.isError).not.toBe(true);
+    expect(detectCalls).toBe(2);
   });
 });

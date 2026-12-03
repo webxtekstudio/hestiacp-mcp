@@ -1472,11 +1472,12 @@ async function executeHostMutationWithGates(
   }
 
   if (
-    detectedVersion &&
-    detectedVersion !== target.expectedVersion &&
-    !target.policy.allowUnverifiedVersion
+    !target.policy.allowUnverifiedVersion &&
+    (!detectedVersion || detectedVersion !== target.expectedVersion)
   ) {
-    const reason = `System host tool "${opts.toolName}" blocked because detected HestiaCP version (${detectedVersion}) differs from expected version (${target.expectedVersion}).`;
+    const reason = detectedVersion
+      ? `System host tool "${opts.toolName}" blocked because detected HestiaCP version (${detectedVersion}) differs from expected version (${target.expectedVersion}).`
+      : `System host tool "${opts.toolName}" blocked because HestiaCP version could not be verified (expected ${target.expectedVersion}).`;
     opts.executor.recordAuditEvent({
       targetId: target.id,
       tool: opts.toolName,

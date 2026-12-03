@@ -143,6 +143,10 @@ jobs:
           HESTIACP_SSH_EXEC_MODE: direct
           HESTIACP_SSH_STRICT_HOST_KEY_CHECKING: yes
           HESTIACP_ALLOW_UNVERIFIED_VERSION: 'true'
+          EXPECTED_OS_ID: ${{ matrix.osId }}
+          EXPECTED_VERSION_ID: ${{ matrix.versionId }}
+          EXPECTED_SUDO: ${{ matrix.expectedSudo }}
+          EXPECTED_COREUTILS: ${{ matrix.expectedCoreutils }}
         run: |
           set -euo pipefail
           REPORT_PATH="${RUNNER_TEMP}/doctor-probe.json"
@@ -161,20 +165,20 @@ jobs:
             }
             const p = probe.platform;
             if (!p) throw new Error("missing probe.platform");
-            if (p.os?.id !== "${{ matrix.osId }}") {
-              throw new Error(`expected os.id=${{ matrix.osId }}, got ${p.os?.id}`);
+            if (p.os?.id !== process.env.EXPECTED_OS_ID) {
+              throw new Error(`expected os.id=${process.env.EXPECTED_OS_ID}, got ${p.os?.id}`);
             }
-            if (p.os?.versionId !== "${{ matrix.versionId }}") {
-              throw new Error(`expected os.versionId=${{ matrix.versionId }}, got ${p.os?.versionId}`);
+            if (p.os?.versionId !== process.env.EXPECTED_VERSION_ID) {
+              throw new Error(`expected os.versionId=${process.env.EXPECTED_VERSION_ID}, got ${p.os?.versionId}`);
             }
             if (p.os?.supported !== true) {
               throw new Error("expected os.supported === true");
             }
-            if (p.sudo?.flavour !== "${{ matrix.expectedSudo }}") {
-              throw new Error(`expected sudo.flavour=${{ matrix.expectedSudo }}, got ${p.sudo?.flavour}`);
+            if (p.sudo?.flavour !== process.env.EXPECTED_SUDO) {
+              throw new Error(`expected sudo.flavour=${process.env.EXPECTED_SUDO}, got ${p.sudo?.flavour}`);
             }
-            if (p.coreutils !== "${{ matrix.expectedCoreutils }}") {
-              throw new Error(`expected coreutils=${{ matrix.expectedCoreutils }}, got ${p.coreutils}`);
+            if (p.coreutils !== process.env.EXPECTED_COREUTILS) {
+              throw new Error(`expected coreutils=${process.env.EXPECTED_COREUTILS}, got ${p.coreutils}`);
             }
           ' "$REPORT_PATH"
 

@@ -1,7 +1,7 @@
 <!-- hestiacp-knowledge: scope=toolkit verified_hestia=1.10.10 -->
 # HestiaCP Custom Tools - Extended Reference
 
-This document covers custom tools from `hestiacp-useful-tools` that are deployed alongside HestiaCP (summarized in `01-hestia-system-paths.md` §9). These tools should be registered with `v-log-action` and installed as root-owned (`0755 root:root`) binaries in `/usr/local/hestia/bin/`.
+This document covers custom tools from `hestiacp-toolkit` (installed on some hosts under legacy checkout `/root/hestiacp-useful-tools`) that are deployed alongside HestiaCP (summarized in `01-hestia-system-paths.md` §9). These tools should be registered with `v-log-action` and installed as root-owned (`0755 root:root`) binaries in `/usr/local/hestia/bin/`.
 
 ## v-fix-web-permissions
 
@@ -10,7 +10,7 @@ Resets file ownership and permissions to HestiaCP defaults for all or specific d
 | Component | Path | Description |
 | :--- | :--- | :--- |
 | **Script** | `/usr/local/hestia/bin/v-fix-web-permissions` | Installed CLI binary (`0755 root:root`) |
-| **Source** | `/root/hestiacp-useful-tools/scripts/fix-web-permissions/v-fix-web-permissions` | Repo source |
+| **Source** | `/root/hestiacp-toolkit/scripts/fix-web-permissions/v-fix-web-permissions` | Repo source (legacy `/root/hestiacp-useful-tools`) |
 | **Log Dir** | `/var/log/hestia/fix-permissions/` | Change logs per execution |
 | **Sentinel** | `/home/[USER]/web/[DOMAIN]/public_html/.no-fix-permissions` | Skip domain (custom perms) |
 
@@ -63,8 +63,8 @@ Comprehensive security auditing tool. Performs read-only scans across 4 layers: 
 | Component | Path | Description |
 | :--- | :--- | :--- |
 | **Script** | `/usr/local/hestia/bin/v-security-audit` | Installed CLI binary (`0755 root:root`) |
-| **Source** | `/root/hestiacp-useful-tools/scripts/security-audit/v-security-audit` | Repo source |
-| **Lib Dir** | `/root/hestiacp-useful-tools/scripts/security-audit/lib/` | Modular check libraries |
+| **Source** | `/root/hestiacp-toolkit/scripts/security-audit/v-security-audit` | Repo source (legacy `/root/hestiacp-useful-tools`) |
+| **Lib Dir** | `/root/hestiacp-toolkit/scripts/security-audit/lib/` | Modular check libraries |
 | **Log Dir** | `/var/log/hestia/security-audit/` | Execution logs |
 | **YARA Rules** | `lib/backend/webshells.yar` (bundled) or `mktemp` fallback | Malware detection rules |
 
@@ -150,7 +150,7 @@ All paths align with `01-hestia-system-paths.md`:
 | Component | Path | Description |
 | :--- | :--- | :--- |
 | **Script** | `/usr/local/hestia/bin/v-harden-server` | Installed CLI binary (`0755 root:root`) |
-| **Source** | `/root/hestiacp-useful-tools/scripts/server-hardening/v-harden-server` | Repo source |
+| **Source** | `/root/hestiacp-toolkit/scripts/server-hardening/v-harden-server` | Repo source (legacy `/root/hestiacp-useful-tools`) |
 | **Log File** | `/var/log/hestia/server-hardening.log` | Hardening & heal execution log |
 | **Sysctl Config** | `/etc/sysctl.d/99-hestiacp-hardening.conf` | Kernel & network hardening |
 | **SSH Config** | `/etc/ssh/sshd_config.d/00-hardening.conf` | SSH key-only auth & `MaxAuthTries 3` |

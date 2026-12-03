@@ -271,19 +271,21 @@ describe('transport/ssh-transport', () => {
     expect(executedCommands[15]).toContain('sudo -n /usr/bin/fail2ban-client status');
     expect(executedCommands[16]).toContain('---SERVICES---');
     expect(executedCommands[17]).toContain('---TOP_IPS---');
-    expect(executedCommands[17]).toContain('sudo -n /usr/bin/tail');
+    expect(executedCommands[17]).toContain('[ -r "$f" ] && /usr/bin/tail -n 2000 -- "$f"');
+    expect(executedCommands[17]).not.toContain('sudo -n /usr/bin/tail');
     expect(executedCommands[18]).toContain('---INODES---');
     expect(executedCommands[18]).toContain('---VARLOG---');
     expect(executedCommands[18]).toContain('sudo -n /usr/bin/journalctl -k --since "24 hours ago" --no-pager');
     expect(executedCommands[19]).toContain('---SOCKETS---');
     expect(executedCommands[19]).toContain('sudo -n /usr/bin/ss -tulnp');
-    expect(executedCommands[19]).toContain('sudo -n /usr/bin/stat -c');
+    expect(executedCommands[19]).toContain("/usr/bin/stat -c '%s %a %U:%G' /etc/ld.so.preload");
+    expect(executedCommands[19]).not.toContain('sudo -n /usr/bin/stat -c \'%s %a');
     expect(executedCommands[19]).toContain('---PERSISTENCE_48H---');
     expect(executedCommands[19]).not.toContain('/environ');
     expect(executedCommands[19]).not.toContain('cat ');
     expect(executedCommands[20]).toContain('---PANICLOG_BYTES---');
     expect(executedCommands[20]).toContain('---HOST_IPS---');
-    expect(executedCommands[20]).toContain('sudo -n /usr/bin/stat');
+    expect(executedCommands[20]).toContain('sudo -n /usr/bin/stat -c \'%s\' /var/log/exim4/paniclog');
     expect(executedCommands[20]).toContain('sudo -n /usr/sbin/exim4');
     expect(executedCommands[21]).toContain('---PING---');
     expect(executedCommands[21]).toContain('sudo -n /usr/bin/mariadb-admin ping');
@@ -1469,6 +1471,24 @@ describe('transport/ssh-transport', () => {
       '/usr/local/hestia/bin',
     );
     expect(sudo.command).toContain("sudo -n '/usr/local/hestia/bin'/v-list-sys-info json");
+    expect(sudo.command).not.toMatch(/\|\|\s*true\)$/);
+
+    const scorecard = buildStaticHealthCheckCommand(
+      'host_scorecard_probe',
+      'sudo',
+      undefined,
+      '/opt/hestia/bin',
+    );
+    expect(scorecard.command).toContain("sudo -n '/opt/hestia/bin'/v-list-sys-services json");
+    expect(scorecard.command).not.toContain('/usr/local/hestia/bin/v-list-sys-services');
+
+    const opsSnap = buildStaticHealthCheckCommand(
+      'ops_snapshot_probe',
+      'sudo',
+      undefined,
+      '/opt/hestia/bin',
+    );
+    expect(opsSnap.command).toContain("sudo -n '/opt/hestia/bin'/v-list-users plain");
 
     const seenCommands: string[] = [];
     const transport = new SshHestiaTransport(

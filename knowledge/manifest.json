@@ -99,7 +99,7 @@
       "scope": "core",
       "verifiedHestia": "1.10.10",
       "requiredScripts": [],
-      "sha256": "742dfde826cce66c9454fbd622bbf81fba8a1c755c31e266eeee5587bfd7d108"
+      "sha256": "f5e28b9e4515c738d52fa9a4cb05a24d3f6992fd9ea6f2e5184db006e37a05bd"
     },
     {
       "topic": "12-hestia-cli-reference",
@@ -161,7 +161,7 @@
         "v-security-audit",
         "v-verify-backups"
       ],
-      "sha256": "d6be344cf78ad37c2534cbc7f0cc52146e000f36373a500e766203f22bac68bf"
+      "sha256": "5cd93c384f6b027138d0c5af01386ec4d917e8a5608552496cf7026b6118a1af"
     }
   ]
 }

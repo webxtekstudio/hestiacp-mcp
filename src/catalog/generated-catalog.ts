@@ -192,7 +192,7 @@ export const GENERATED_CATALOG: CommandCatalog = {
     {
       "name": "v-add-cron-job",
       "domain": "cron",
-      "risk": "write",
+      "risk": "system",
       "summary": "add cron job",
       "rawOptions": "USER MIN HOUR DAY MONTH WDAY CRON_COMMAND [JOB] [RESTART]",
       "args": [
@@ -2957,7 +2957,7 @@ export const GENERATED_CATALOG: CommandCatalog = {
     {
       "name": "v-change-cron-job",
       "domain": "cron",
-      "risk": "write",
+      "risk": "system",
       "summary": "change cron job",
       "rawOptions": "USER JOB MIN HOUR DAY MONTH WDAY CRON_COMMAND",
       "args": [

@@ -12,13 +12,13 @@
 [![Node.js >= 22](https://img.shields.io/badge/node-%3E%3D22-54ff8a?style=flat-square&labelColor=080c09&logo=node.js&logoColor=54ff8a)](https://nodejs.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-ffd24a?style=flat-square&labelColor=080c09)](./LICENSE)
 
-Clean-room TypeScript MCP (Model Context Protocol) server (`v1.0.1`) for **HestiaCP** (`1.10.10`) and **Linux host administration** over `stdio` (plus optional stateless Streamable HTTP via `--http`).
+Clean-room TypeScript MCP (Model Context Protocol) server (`v1.0.2`) for **HestiaCP** (`1.10.10`) and **Linux host administration** over `stdio` (plus optional stateless Streamable HTTP via `--http`).
 
 Fail-closed and read-only by default: zero shell interpolation, strict Zod validation, automatic secret redaction, human-in-the-loop confirmation for destructive/system actions, and multi-distro host intelligence across Debian and Ubuntu.
 
 ## Quick Start in 30 Seconds
 
-**Requirements:** Node.js `>= 22.0.0` (or `ghcr.io/webxtekstudio/hestiacp-mcp:1.0.1`), plus OpenSSH (`ssh`) with key auth or HestiaCP REST API credentials.
+**Requirements:** Node.js `>= 22.0.0` (or `ghcr.io/webxtekstudio/hestiacp-mcp:1.0.2`), plus OpenSSH (`ssh`) with key auth or HestiaCP REST API credentials.
 
 ```bash
 npm install && npm run build
@@ -33,7 +33,7 @@ node dist/index.js doctor --print-sudoers --probe
 node dist/index.js doctor --security --json
 ```
 
-Distributed on npm (`@webxtekstudio/hestiacp-mcp`), GHCR (`ghcr.io/webxtekstudio/hestiacp-mcp:1.0.1`), the Official MCP Registry (`server.json`, `io.github.webxtekstudio/hestiacp-mcp`), and indexed on [Glama](https://glama.ai/mcp/servers/josuetrindade/hestiacp-mcp).
+Distributed on npm (`@webxtekstudio/hestiacp-mcp`), GHCR (`ghcr.io/webxtekstudio/hestiacp-mcp:1.0.2`), the Official MCP Registry (`server.json`, `io.github.webxtekstudio/hestiacp-mcp`), and indexed on [Glama](https://glama.ai/mcp/servers/josuetrindade/hestiacp-mcp).
 
 ### Choose a Context Budget (`HESTIACP_TOOLSETS`)
 
@@ -42,7 +42,7 @@ Distributed on npm (`@webxtekstudio/hestiacp-mcp`), GHCR (`ghcr.io/webxtekstudio
 | `ops` **(recommended)** | `71` | Everyday SRE, diagnostics, forensics, ServerOps, host intelligence, upgrades, guides |
 | `minimal` | `33` | Lean LLM context budgets (`core` HestiaCP read tools, `knowledge`, and 4 meta-tools) |
 | `dynamic` | `33` + `hestia_manage_toolsets` | Starts lean (`core`, `knowledge`) and toggles non-mutation toolsets at runtime |
-| `all` (default) | `82` (`104` `allowWrite`, `130` full opt-in) | Full surface including companion toolkit wrappers (`webxtekstudio/hestiacp-toolkit`) |
+| `all` (default) | `82` (`103` `allowWrite`, `130` full opt-in) | Full surface including companion toolkit wrappers (`webxtekstudio/hestiacp-toolkit`) |
 
 Set `HESTIACP_TOOLSETS=ops`, `minimal`, or `dynamic` in your MCP client config to keep LLM token usage lean.
 
@@ -114,7 +114,7 @@ docker run --rm -i \
   -e HESTIACP_TRANSPORT=ssh -e HESTIACP_SSH_HOST=203.0.113.10 -e HESTIACP_SSH_USER=hestia-mcp \
   -e HESTIACP_SSH_EXEC_MODE=sudo -e HESTIACP_SSH_PRIVATE_KEY_PATH=/keys/id_ed25519 \
   -e HESTIACP_SSH_KNOWN_HOSTS_PATH=/keys/known_hosts \
-  -v /etc/hestiacp-mcp/keys:/keys:ro ghcr.io/webxtekstudio/hestiacp-mcp:1.0.1
+  -v /etc/hestiacp-mcp/keys:/keys:ro ghcr.io/webxtekstudio/hestiacp-mcp:1.0.2
 ```
 
 ## Security Posture (Fail-Closed by Default)
@@ -125,7 +125,7 @@ docker run --rm -i \
 
 ## Documentation
 
-- [Tools, Resources & Prompts Reference](./docs/tools-reference.md): Full tool inventory, protocol v1.0, MCP Apps, and surface counts (`33` / `71` / `82` / `104` / `130`).
+- [Tools, Resources & Prompts Reference](./docs/tools-reference.md): Full tool inventory, protocol v1.0, MCP Apps, and surface counts (`33` / `71` / `82` / `103` / `130`).
 - [Platform Compatibility Matrix](./docs/platform-compatibility.md): HestiaCP `1.10.10` 5-distro matrix (`Debian 12/13`, `Ubuntu 22.04/24.04/26.04`), `sudo-rs`, `uutils`, Postfix, PostgreSQL.
 - [Security & Least-Privilege Sudoers Guide](./docs/security-and-sudoers.md): Policy gates, Streamable HTTP auth, MCP Apps CSP, `doctor --print-sudoers`, literal sudoers.
 - [Multi-Server Profiles & Overlays](./docs/multi-server-and-overlays.md): Environment variables, `HESTIACP_SERVERS_FILE`, `advisor.acceptedChecks`, `HESTIACP_OVERLAY_DIR`.

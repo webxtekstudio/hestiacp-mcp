@@ -6,9 +6,7 @@ on:
       - 'v*.*.*'
 
 permissions:
-  contents: write
-  packages: write
-  id-token: write
+  contents: read
 
 jobs:
   verify:
@@ -30,6 +28,10 @@ jobs:
   release:
     needs: verify
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
     steps:
       - uses: actions/checkout@v4
 
@@ -120,7 +122,12 @@ jobs:
             echo "Timed out waiting for ${PKG_NAME}@${PKG_VERSION} on registry.npmjs.org" >&2
             exit 1
           fi
-          curl -fsSL "https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_linux_amd64.tar.gz" | tar -xz -C /tmp mcp-publisher
+          MCP_PUBLISHER_VERSION="v1.8.21"
+          MCP_PUBLISHER_SHA256="ca2e5b24e8fc2718be4bb58ab086b39b7d60c79840c24b2057bc3f36d6ab2a59"
+          curl -fsSL "https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}/mcp-publisher_linux_amd64.tar.gz" -o /tmp/mcp-publisher.tar.gz
+          echo "${MCP_PUBLISHER_SHA256}  /tmp/mcp-publisher.tar.gz" | sha256sum -c -
+          tar -xz -C /tmp -f /tmp/mcp-publisher.tar.gz mcp-publisher
+          rm -f /tmp/mcp-publisher.tar.gz
           chmod +x /tmp/mcp-publisher
           /tmp/mcp-publisher login github-oidc
           /tmp/mcp-publisher publish

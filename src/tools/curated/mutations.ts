@@ -57,9 +57,9 @@ export function packPositionalArgs(values: readonly (string | undefined)[]): str
   return packed.map((item) => (item === undefined ? '' : item));
 }
 
-export const WRITE_CURATED_TOOL_COUNT = 18;
+export const WRITE_CURATED_TOOL_COUNT = 17;
 export const DESTRUCTIVE_CURATED_TOOL_COUNT = 3;
-export const SYSTEM_CURATED_TOOL_COUNT = 5;
+export const SYSTEM_CURATED_TOOL_COUNT = 6;
 
 export function countCuratedMutationTools(caps: EffectiveSurfaceCapabilities): number {
   return (
@@ -394,37 +394,6 @@ export function registerCuratedMutationTools(
           targetId,
           commandName: 'v-change-mail-account-quota',
           rawArgs: [user, domain, account, quota],
-          expectedRisk: 'write',
-          dryRun,
-          autoJson: false,
-        }),
-    );
-
-    server.registerTool(
-      'hestia_add_cron_job',
-      {
-        title: 'Add Cron Job',
-        description: 'Schedule a user cron job in HestiaCP (v-add-cron-job). Requires HESTIACP_ALLOW_WRITE=true.',
-        inputSchema: z.object({
-          user: userField,
-          min: z.string().min(1).max(32).describe('Cron minute field (e.g., "*/5", "0", "*").'),
-          hour: z.string().min(1).max(32).describe('Cron hour field (e.g., "2", "*").'),
-          day: z.string().min(1).max(32).describe('Cron day-of-month field (e.g., "*").'),
-          month: z.string().min(1).max(32).describe('Cron month field (e.g., "*").'),
-          wday: z.string().min(1).max(32).describe('Cron day-of-week field (e.g., "*").'),
-          command: z.string().min(1).max(1024).describe('Command string executed by cron.'),
-          job: z.string().min(1).max(64).optional().describe('Optional explicit cron job ID.'),
-          restart: restartField,
-          dryRun: dryRunField,
-          targetId: targetIdField,
-        }),
-        annotations: WRITE_ANNOTATIONS,
-      },
-      async ({ user, min, hour, day, month, wday, command, job, restart, dryRun, targetId }) =>
-        executor.execute({
-          targetId,
-          commandName: 'v-add-cron-job',
-          rawArgs: packPositionalArgs([user, min, hour, day, month, wday, command, job, restart]),
           expectedRisk: 'write',
           dryRun,
           autoJson: false,
@@ -788,6 +757,57 @@ export function registerCuratedMutationTools(
           targetId,
           commandName: 'v-update-letsencrypt-ssl',
           rawArgs: [],
+          expectedRisk: 'system',
+          dryRun,
+          confirm,
+          confirmationToken,
+          autoJson: false,
+          mcpContext: buildExecutorMcpContext(server, ctx),
+        }),
+    );
+
+    server.registerTool(
+      'hestia_add_cron_job',
+      {
+        title: 'Add Cron Job',
+        description:
+          'Schedule a user cron job in HestiaCP (v-add-cron-job). Requires HESTIACP_ALLOW_SYSTEM=true and human confirmation.',
+        inputSchema: z.object({
+          user: userField,
+          min: z.string().min(1).max(32).describe('Cron minute field (e.g., "*/5", "0", "*").'),
+          hour: z.string().min(1).max(32).describe('Cron hour field (e.g., "2", "*").'),
+          day: z.string().min(1).max(32).describe('Cron day-of-month field (e.g., "*").'),
+          month: z.string().min(1).max(32).describe('Cron month field (e.g., "*").'),
+          wday: z.string().min(1).max(32).describe('Cron day-of-week field (e.g., "*").'),
+          command: z.string().min(1).max(1024).describe('Command string executed by cron.'),
+          job: z.string().min(1).max(64).optional().describe('Optional explicit cron job ID.'),
+          restart: restartField,
+          dryRun: dryRunField,
+          confirm: confirmField,
+          confirmationToken: confirmationTokenField,
+          targetId: targetIdField,
+        }),
+        annotations: DESTRUCTIVE_OR_SYSTEM_ANNOTATIONS,
+      },
+      async ({
+        user,
+        min,
+        hour,
+        day,
+        month,
+        wday,
+        command,
+        job,
+        restart,
+        dryRun,
+        confirm,
+        confirmationToken,
+        targetId,
+      }, ctx) =>
+        executor.execute({
+          targetId,
+          commandName: 'v-add-cron-job',
+          rawArgs: packPositionalArgs([user, min, hour, day, month, wday, command, job, restart]),
           expectedRisk: 'system',
           dryRun,
           confirm,

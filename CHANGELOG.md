@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [1.0.2] - 2026-12-03
+
+### Security & Fixes
+- **Strict binary/binDir path validation & quoting (`C1`):** Validated `PlatformProfile.binaries` and `binDir` strictly against `^\/[a-zA-Z0-9._+/=-]+$` (forbidding `..`, `//`, whitespace, quotes, and shell metacharacters) in `profile.ts`, `command-builders.ts`, `host-commands.ts`, and `sudoers.ts`.
+- **Reclassified `v-add-cron-job` and `v-change-cron-job` to `system` risk (`C1`):** Moved `hestia_add_cron_job` out of `allowWrite` into `HESTIACP_ALLOW_SYSTEM=true` + human elicitation/confirmation gating so cron command scheduling never runs under `allowWrite` alone.
+- **Least-privilege literal sudoers & zero Fail2Ban sudo denials (`C2` / `M4`):** Removed `v-restic-manager *` and toolkit `*` wildcards from `generateLiteralSudoers()` in favor of explicit literal subcommands (excluding `--init-master-key`, `--print`, `--dump-tar`, `--web-download`, and `--pentest`), locked format-only `v-list-*` rules to `json` (plus `v-list-users plain`), expanded `COMMON_FAIL2BAN_JAILS` to cover all 15 HestiaCP and toolkit jails (`wordpress-xmlrpc`, `phpmyadmin-auth`, `roundcube-auth`, `ssh-iptables`, etc.), and removed unlisted `sudo -n` calls in `sudo` mode inside `wp_salt_hashes`, `threat_hunt_snapshot`, `web_attack_digest`, and `mail_deliverability_host`.
+- **Fail-closed version verification (`H1`):** Stopped caching `null` in `detectedVersions` on transient probe failures, enforced fail-closed `UNVERIFIED_VERSION` denials when `detectedVersion` is `null` or empty unless `allowUnverifiedVersion=true`, and removed trailing `|| true` from `hestia_conf_version`.
+- **Forced JSON redaction & shared SSL scrubbing (`H2`):** Enforced `'json'` format on secret-bearing `v-list-*` commands (`v-list-sys-config`, `v-list-user`, `v-list-mail-account`, `v-list-mail-accounts`, `v-list-web-domain-ssl`, `v-list-mail-domain-ssl`) regardless of `plain`/`shell` overrides, moved `scrubSslResultPrivateKeys()` into `redact.ts` and executed it in the shared executor path (covering `hestia_run_read`), and expanded `SECRET_KEY_NAMES` (`salt`, `private_key`, `secret`, `auth_key`, `cookie_secret`).
+- **Streamable HTTP, `binDir`, Restic probe, CSP & audit log hardening (`M1`/`M2`/`M3`/`L1`/`L2`):** Enforced exact `parsed.origin` matching on configured `http:`/`https:` origins, trimmed `HESTIACP_HTTP_AUTH_TOKEN`, added `<meta http-equiv="Content-Security-Policy">` to all 3 `ui://` MCP Apps, validated POSIX audit log parent directories (non-symlink, no world-write without sticky bit), replaced hardcoded `/usr/local/hestia/bin/` in compound probes with quoted `binDir`, checked `v-restic-manager --status` fallback for `RESTIC_CONF` in `sudo` mode, scoped `release.yml` job permissions, pinned `mcp-publisher` `v1.8.21` with SHA-256 verification, and passed `platform-compat.yml` matrix metadata via `env:`.
+- Synchronized all 16 bundled `knowledge/*.md` guides with `webxtekstudio/hestiacp-toolkit` `v1.1.1`.
+
 ## [1.0.1] - 2026-12-03
 
 ### Fixed

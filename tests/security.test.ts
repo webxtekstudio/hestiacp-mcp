@@ -464,4 +464,27 @@ describe('security/policy', () => {
     const emptyRequired = validateCommandArgs(leCmd, ['', 'mail.example.test']);
     expect(emptyRequired.ok).toBe(false);
   });
+
+  it('fails closed on null detectedVersion for non-read commands unless allowUnverifiedVersion=true', () => {
+    const strictWrite = makeApiTarget({ allowWrite: true, allowUnverifiedVersion: false });
+    const denied = evaluatePolicy({
+      target: strictWrite,
+      commandName: 'v-add-user',
+      detectedVersion: null,
+    });
+    expect(denied).toMatchObject({
+      allowed: false,
+      reasonCode: 'UNVERIFIED_VERSION',
+    });
+
+    const cronWrite = evaluatePolicy({
+      target: strictWrite,
+      commandName: 'v-add-cron-job',
+      detectedVersion: '1.10.10',
+    });
+    expect(cronWrite).toMatchObject({
+      allowed: false,
+      reasonCode: 'RISK_NOT_ALLOWED',
+    });
+  });
 });

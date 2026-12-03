@@ -1,6 +1,7 @@
 import { isIPv6 } from 'node:net';
 import type { SshExecMode } from '../../config/env.js';
 import {
+  isSafeAbsoluteBinaryPath,
   resolvePlatformBinary,
   type PlatformBinaryName,
   type PlatformProfile,
@@ -131,7 +132,7 @@ function withSudo(execMode: SshExecMode, binaryPath: string): string {
 
 function ipBinaryExpr(args: string, profile?: PlatformProfile): string {
   const fromProfile = profile?.binaries.ip;
-  if (typeof fromProfile === 'string' && fromProfile.startsWith('/')) {
+  if (isSafeAbsoluteBinaryPath(fromProfile)) {
     return `${fromProfile} ${args}`;
   }
   return `(if [ -x /usr/sbin/ip ]; then /usr/sbin/ip ${args}; elif [ -x /sbin/ip ]; then /sbin/ip ${args}; else /usr/bin/ip ${args}; fi)`;

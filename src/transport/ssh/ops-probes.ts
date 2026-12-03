@@ -335,8 +335,13 @@ function buildBackupFreshnessCommand(
 
   const backupConfCmd =
     context.execMode === 'sudo'
-      ? `(${grepBin} -E '^(BACKUP_SYSTEM|BACKUP_GZIP|BACKUP_MODE|BACKUP_INCREMENTAL)=' /usr/local/hestia/conf/hestia.conf 2>/dev/null || sudo -n ${posixQuote(binDir)}/v-list-sys-config json 2>/dev/null | sed -n -E 's/^[[:space:]]*"(BACKUP_SYSTEM|BACKUP_GZIP|BACKUP_MODE|BACKUP_INCREMENTAL)"[[:space:]]*:[[:space:]]*"([^"]*)".*/\\1=\\2/p' || true)`
+      ? `(if [ -r /usr/local/hestia/conf/hestia.conf ]; then ${grepBin} -E '^(BACKUP_SYSTEM|BACKUP_GZIP|BACKUP_MODE|BACKUP_INCREMENTAL)=' /usr/local/hestia/conf/hestia.conf 2>/dev/null; else sudo -n ${posixQuote(binDir)}/v-list-sys-config json 2>/dev/null | sed -n -E 's/.*"(BACKUP_SYSTEM|BACKUP_GZIP|BACKUP_MODE|BACKUP_INCREMENTAL)"[[:space:]]*:[[:space:]]*"([^"]*)".*/\\1=\\2/p'; fi || true)`
       : `${grepBin} -E '^(BACKUP_SYSTEM|BACKUP_GZIP|BACKUP_MODE|BACKUP_INCREMENTAL)=' /usr/local/hestia/conf/hestia.conf 2>/dev/null || true`;
+
+  const resticConfCheck =
+    context.execMode === 'sudo'
+      ? `([ -r /usr/local/hestia/conf/restic.conf ] || [ -f /etc/hestia/restic.env ] || (sudo -n ${posixQuote(binDir)}/v-restic-manager --status 2>/dev/null | grep -qiE 'BACKUP_INCREMENTAL[[:space:]]*:[[:space:]]*yes|REPO[[:space:]]*:[[:space:]]*[^<]')) && echo 'RESTIC_CONF=1' || echo 'RESTIC_CONF=0'`
+      : "([ -f /usr/local/hestia/conf/restic.conf ] || [ -f /etc/hestia/restic.env ]) && echo 'RESTIC_CONF=1' || echo 'RESTIC_CONF=0'";
 
   return [
     "echo '---BACKUP_CONF---'",
@@ -348,24 +353,21 @@ function buildBackupFreshnessCommand(
     "echo '---TOOLKIT_FLAGS---'",
     `[ -x ${posixQuote(`${binDir}/v-restic-manager`)} ] && echo 'RESTIC_MANAGER=1' || echo 'RESTIC_MANAGER=0'`,
     `[ -x ${posixQuote(`${binDir}/v-verify-backups`)} ] && echo 'VERIFY_BACKUPS=1' || echo 'VERIFY_BACKUPS=0'`,
-    "([ -f /usr/local/hestia/conf/restic.conf ] || [ -f /etc/hestia/restic.env ]) && echo 'RESTIC_CONF=1' || echo 'RESTIC_CONF=0'",
+    resticConfCheck,
   ].join('; ');
 }
 
 function buildWpSaltHashesCommand(
   _params: RegisteredProbeParams,
   profile: PlatformProfile,
-  context: SshProbeBuildContext,
+  _context: SshProbeBuildContext,
 ): string {
   const headBin = resolveProbeBinary(profile, 'head');
   const grepBin = resolveProbeBinary(profile, 'grep');
   const sortBin = resolveProbeBinary(profile, 'sort');
   const saltPattern =
     "define\\s*\\(\\s*['\"](AUTH_KEY|SECURE_AUTH_KEY|LOGGED_IN_KEY|NONCE_KEY|AUTH_SALT|SECURE_AUTH_SALT|LOGGED_IN_SALT|NONCE_SALT)['\"]";
-  const grepExpr =
-    context.execMode === 'sudo'
-      ? `(sudo -n ${grepBin} -E ${posixQuote(saltPattern)} "$f" 2>/dev/null || ${grepBin} -E ${posixQuote(saltPattern)} "$f" 2>/dev/null || true)`
-      : `${grepBin} -E ${posixQuote(saltPattern)} "$f" 2>/dev/null || true`;
+  const grepExpr = `([ -r "$f" ] && ${grepBin} -E ${posixQuote(saltPattern)} "$f" 2>/dev/null || true)`;
 
   // Hash the 8 salt lines directly on the remote host; never emit raw salt lines.
   return [

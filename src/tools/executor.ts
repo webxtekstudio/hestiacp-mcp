@@ -35,6 +35,7 @@ import {
   REDACTED_MARKER,
   redactError,
   redactText,
+  scrubSslResultPrivateKeys,
 } from '../security/redact.js';
 import { createTransport } from '../transport/factory.js';
 import type { PlatformProfile } from '../platform/profile.js';
@@ -169,16 +170,32 @@ export interface HestiaExecutor {
   close(): Promise<void>;
 }
 
+const FORCE_JSON_SENSITIVE_COMMANDS = new Set<string>([
+  'v-list-sys-config',
+  'v-list-user',
+  'v-list-mail-account',
+  'v-list-mail-accounts',
+  'v-list-web-domain-ssl',
+  'v-list-mail-domain-ssl',
+]);
+
+const SSL_PRIVATE_KEY_COMMANDS = new Set<string>([
+  'v-list-web-domain-ssl',
+  'v-list-mail-domain-ssl',
+]);
+
 function resolveEffectiveArgs(
   commandName: string,
   rawArgs: readonly string[],
   autoJson: boolean,
 ): readonly string[] {
-  if (!autoJson) {
+  const normalizedName = commandName.trim();
+  const forceJson = FORCE_JSON_SENSITIVE_COMMANDS.has(normalizedName);
+  if (!autoJson && !forceJson) {
     return rawArgs;
   }
 
-  const command = getCommand(commandName.trim());
+  const command = getCommand(normalizedName);
   if (!command || !command.supportsJson) {
     return rawArgs;
   }
@@ -190,6 +207,12 @@ function resolveEffectiveArgs(
 
   if (rawArgs.length === command.args.length - 1) {
     return [...rawArgs, 'json'];
+  }
+
+  if (forceJson && rawArgs.length >= command.args.length) {
+    const updated = [...rawArgs];
+    updated[command.args.length - 1] = 'json';
+    return updated;
   }
 
   return rawArgs;
@@ -386,7 +409,11 @@ export function createHestiaExecutor(options: CreateHestiaExecutorOptions): Hest
     })();
 
     detectedVersions.set(target.id, probe);
-    return probe;
+    const resolved = await probe;
+    if (resolved === null && detectedVersions.get(target.id) === probe) {
+      detectedVersions.delete(target.id);
+    }
+    return resolved;
   }
 
   async function resolveTargetTransportInternal(
@@ -925,7 +952,7 @@ export function createHestiaExecutor(options: CreateHestiaExecutorOptions): Hest
           truncated: result.truncated,
         });
 
-        return formatExecutionResult(
+        const formatted = formatExecutionResult(
           result,
           allSecrets,
           invocation.maxOutputBytes,
@@ -933,6 +960,9 @@ export function createHestiaExecutor(options: CreateHestiaExecutorOptions): Hest
           versionDriftWarning,
           invocation.command.supportsJson,
         );
+        return SSL_PRIVATE_KEY_COMMANDS.has(invocation.command.name)
+          ? scrubSslResultPrivateKeys(formatted)
+          : formatted;
       } catch (error) {
         const redactedMessage = redactError(error, allSecrets);
         const textLines = [
@@ -1038,11 +1068,12 @@ export function createHestiaExecutor(options: CreateHestiaExecutorOptions): Hest
 
       if (
         risk !== 'read' &&
-        detectedVersion &&
-        detectedVersion !== target.expectedVersion &&
-        !target.policy.allowUnverifiedVersion
+        !target.policy.allowUnverifiedVersion &&
+        (!detectedVersion || detectedVersion !== target.expectedVersion)
       ) {
-        const reason = `Non-read overlay command "${input.definition.name}" blocked because detected version (${detectedVersion}) differs from expected (${target.expectedVersion}).`;
+        const reason = detectedVersion
+          ? `Non-read overlay command "${input.definition.name}" blocked because detected version (${detectedVersion}) differs from expected (${target.expectedVersion}).`
+          : `Non-read overlay command "${input.definition.name}" blocked because HestiaCP version could not be verified (expected ${target.expectedVersion}).`;
         recordAuditEventSafe({
           targetId: target.id,
           tool: toolLabel,
@@ -1479,11 +1510,12 @@ export function createHestiaExecutor(options: CreateHestiaExecutorOptions): Hest
       }
 
       if (
-        detectedVersion &&
-        detectedVersion !== target.expectedVersion &&
-        !target.policy.allowUnverifiedVersion
+        !target.policy.allowUnverifiedVersion &&
+        (!detectedVersion || detectedVersion !== target.expectedVersion)
       ) {
-        const reason = `Non-read toolkit script "${input.scriptName}" blocked because detected HestiaCP version (${detectedVersion}) differs from expected version (${target.expectedVersion}).`;
+        const reason = detectedVersion
+          ? `Non-read toolkit script "${input.scriptName}" blocked because detected HestiaCP version (${detectedVersion}) differs from expected version (${target.expectedVersion}).`
+          : `Non-read toolkit script "${input.scriptName}" blocked because HestiaCP version could not be verified (expected ${target.expectedVersion}).`;
         recordAuditEventSafe({
           targetId: target.id,
           tool: toolLabel,

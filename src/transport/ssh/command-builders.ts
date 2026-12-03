@@ -5,7 +5,11 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { SshExecMode, SshTargetConfig } from '../../config/env.js';
 import { assertSafeOverlayCommandDefinition } from '../../config/overlay.js';
-import { resolvePlatformBinary, type PlatformProfile } from '../../platform/profile.js';
+import {
+  isSafeAbsoluteBinaryPath,
+  resolvePlatformBinary,
+  type PlatformProfile,
+} from '../../platform/profile.js';
 import {
   buildRemoteHestiaCommand,
   DEFAULT_HESTIA_BIN_DIR,
@@ -122,7 +126,7 @@ function privCmd(
     return `sudo -n ${resolvePlatformBinary(binary, profile)}`;
   }
   const fromProfile = profile?.binaries[binary];
-  return typeof fromProfile === 'string' && fromProfile.startsWith('/') ? fromProfile : binary;
+  return isSafeAbsoluteBinaryPath(fromProfile) ? posixQuote(fromProfile) : binary;
 }
 
 function buildExplicitSysctlChecks(
@@ -185,13 +189,16 @@ export function buildHestiaVersionReadCommand(
   execMode: SshExecMode,
   binDir: string = DEFAULT_HESTIA_BIN_DIR,
   grepBin: string = 'grep',
+  allowEmptyFallback = false,
 ): string {
   const normalizedBinDir = binDir.replace(/\/+$/, '') || DEFAULT_HESTIA_BIN_DIR;
   const quotedBinDir = posixQuote(normalizedBinDir);
+  const safeGrep = isSafeAbsoluteBinaryPath(grepBin) ? grepBin : 'grep';
+  const suffix = allowEmptyFallback ? ' || true' : '';
   if (execMode === 'sudo') {
-    return `(${grepBin} -E '^VERSION=' /usr/local/hestia/conf/hestia.conf 2>/dev/null || sudo -n ${quotedBinDir}/v-list-sys-info json 2>/dev/null | sed -n -E 's/^[[:space:]]*"HESTIA"[[:space:]]*:[[:space:]]*"([^"]+)".*/VERSION=\\1/p' || true)`;
+    return `(if [ -r /usr/local/hestia/conf/hestia.conf ]; then ${safeGrep} -E '^VERSION=' /usr/local/hestia/conf/hestia.conf 2>/dev/null; else sudo -n ${quotedBinDir}/v-list-sys-info json 2>/dev/null | sed -n -E 's/.*"HESTIA"[[:space:]]*:[[:space:]]*"([^"]+)".*/VERSION=\\1/p'; fi${suffix})`;
   }
-  return `(${grepBin} -E '^VERSION=' /usr/local/hestia/conf/hestia.conf 2>/dev/null || true)`;
+  return `(${safeGrep} -E '^VERSION=' /usr/local/hestia/conf/hestia.conf 2>/dev/null${suffix})`;
 }
 
 export function normalizeMaxOutputBytes(maxBytes: number): number {
@@ -331,8 +338,13 @@ const STATIC_HEALTH_CHECKS: Readonly<Record<StaticHealthCheckId, StaticHealthChe
     label: 'PHP-FPM services, worker processes, and INI limits check',
   },
   web_attack_digest: {
-    command: (execMode, profile) =>
-      `(c=0; for f in /var/log/nginx/domains/*.log /var/log/apache2/domains/*.log; do case "$f" in *.error.log) continue;; esac; [ -f "$f" ] || continue; c=$((c+1)); [ "$c" -gt 50 ] && break; ${privCmd(execMode, 'tail', profile)} -n 2000 -- "$f" 2>/dev/null || true; done) | tail -n 2000 | awk '{ total++; if ($0 ~ /" 5[0-9][0-9] /) s5xx++; if ($0 ~ /wp-login\\.php/) wplogin++; if ($0 ~ /xmlrpc\\.php/) xmlrpc++; if ($1 ~ /^[0-9a-fA-F.:]+$/) ips[$1]++; } END { printf "total_lines=%d\\nstatus_5xx=%d\\nwp_login_hits=%d\\nxmlrpc_hits=%d\\n---TOP_IPS---\\n", total+0, s5xx+0, wplogin+0, xmlrpc+0; for (i=1; i<=10; i++) { max=0; best=""; for (ip in ips) { if (ips[ip] > max) { max=ips[ip]; best=ip; } } if (best == "") break; printf "%d %s\\n", max, best; delete ips[best]; } }'`,
+    command: (execMode, profile) => {
+      const tailExpr =
+        execMode === 'sudo'
+          ? `[ -r "$f" ] && ${resolvePlatformBinary('tail', profile)} -n 2000 -- "$f" 2>/dev/null || true`
+          : `${privCmd(execMode, 'tail', profile)} -n 2000 -- "$f" 2>/dev/null || true`;
+      return `(c=0; for f in /var/log/nginx/domains/*.log /var/log/apache2/domains/*.log; do case "$f" in *.error.log) continue;; esac; [ -f "$f" ] || continue; c=$((c+1)); [ "$c" -gt 50 ] && break; ${tailExpr}; done) | tail -n 2000 | awk '{ total++; if ($0 ~ /" 5[0-9][0-9] /) s5xx++; if ($0 ~ /wp-login\\.php/) wplogin++; if ($0 ~ /xmlrpc\\.php/) xmlrpc++; if ($1 ~ /^[0-9a-fA-F.:]+$/) ips[$1]++; } END { printf "total_lines=%d\\nstatus_5xx=%d\\nwp_login_hits=%d\\nxmlrpc_hits=%d\\n---TOP_IPS---\\n", total+0, s5xx+0, wplogin+0, xmlrpc+0; for (i=1; i<=10; i++) { max=0; best=""; for (ip in ips) { if (ips[ip] > max) { max=ips[ip]; best=ip; } } if (best == "") break; printf "%d %s\\n", max, best; delete ips[best]; } }'`;
+    },
     needsSudo: true,
     label: 'Domain web access log attack digest check',
   },
@@ -358,31 +370,29 @@ const STATIC_HEALTH_CHECKS: Readonly<Record<StaticHealthCheckId, StaticHealthChe
     label: 'Deep host diagnostics (inodes, mounts, PSI, NTP, reboot, OOM, var/log size)',
   },
   threat_hunt_snapshot: {
-    command: (execMode, profile) => {
-      const prefix = sudoPrefix(execMode);
-      return [
-        "echo '---SOCKETS---'",
-        `${privCmd(execMode, 'ss', profile)} -tulnp 2>/dev/null || true`,
-        "echo '---FILELESS---'",
-        `(${prefix}readlink /proc/[0-9]*/exe 2>/dev/null | grep -E 'memfd:|/(tmp|var/tmp|dev/shm|run)/.*\\(deleted\\)' | head -n 30 || true)`,
-        "echo '---KTHREAD_MASQ---'",
-        `${prefix}awk 'FNR==1 { if (name ~ /^\\[(kworker|kthreadd|rcu_|migration\\/)/ && ppid != 2 && pid != 2) { print pid, ppid, name; c++; if (c >= 20) { done=1; exit } } name=""; pid=""; ppid="" } /^Name:/ { v=$0; sub(/^Name:[ \\t]*/, "", v); name=v } /^Pid:/ { pid=$2 } /^PPid:/ { ppid=$2 } END { if (!done && c < 20 && name ~ /^\\[(kworker|kthreadd|rcu_|migration\\/)/ && ppid != 2 && pid != 2) { print pid, ppid, name } }' /proc/[0-9]*/status 2>/dev/null || true`,
-        "echo '---LD_PRELOAD---'",
-        `(${prefix}test -e /etc/ld.so.preload && ${privCmd(execMode, 'stat', profile)} -c '%s %a %U:%G' /etc/ld.so.preload || echo 'NONE')`,
-        "echo '---TMP_EXEC---'",
-        `(${prefix}find /tmp /var/tmp /dev/shm -maxdepth 3 -type f -executable 2>/dev/null | head -n 30 || true)`,
-        "echo '---UPLOADS_PHP---'",
-        `(${prefix}find /home/*/web/*/public_html/wp-content/uploads -maxdepth 4 -type f -name '*.php' 2>/dev/null | head -n 50 || true)`,
-        "echo '---PERSISTENCE_48H---'",
-        `(${prefix}find /etc/cron.d /etc/systemd/system -maxdepth 2 -mtime -2 -type f 2>/dev/null | head -n 30 || true)`,
-      ].join('; ');
-    },
+    command: (execMode, profile) => [
+      "echo '---SOCKETS---'",
+      `${privCmd(execMode, 'ss', profile)} -tulnp 2>/dev/null || true`,
+      "echo '---FILELESS---'",
+      `(readlink /proc/[0-9]*/exe 2>/dev/null | grep -E 'memfd:|/(tmp|var/tmp|dev/shm|run)/.*\\(deleted\\)' | head -n 30 || true)`,
+      "echo '---KTHREAD_MASQ---'",
+      `awk 'FNR==1 { if (name ~ /^\\[(kworker|kthreadd|rcu_|migration\\/)/ && ppid != 2 && pid != 2) { print pid, ppid, name; c++; if (c >= 20) { done=1; exit } } name=""; pid=""; ppid="" } /^Name:/ { v=$0; sub(/^Name:[ \\t]*/, "", v); name=v } /^Pid:/ { pid=$2 } /^PPid:/ { ppid=$2 } END { if (!done && c < 20 && name ~ /^\\[(kworker|kthreadd|rcu_|migration\\/)/ && ppid != 2 && pid != 2) { print pid, ppid, name } }' /proc/[0-9]*/status 2>/dev/null || true`,
+      "echo '---LD_PRELOAD---'",
+      `(test -e /etc/ld.so.preload && ${resolvePlatformBinary('stat', profile)} -c '%s %a %U:%G' /etc/ld.so.preload 2>/dev/null || echo 'NONE')`,
+      "echo '---TMP_EXEC---'",
+      `(find /tmp /var/tmp /dev/shm -maxdepth 3 -type f -executable 2>/dev/null | head -n 30 || true)`,
+      "echo '---UPLOADS_PHP---'",
+      `(find /home/*/web/*/public_html/wp-content/uploads -maxdepth 4 -type f -name '*.php' 2>/dev/null | head -n 50 || true)`,
+      "echo '---PERSISTENCE_48H---'",
+      `(find /etc/cron.d /etc/systemd/system -maxdepth 2 -mtime -2 -type f 2>/dev/null | head -n 30 || true)`,
+    ].join('; '),
     needsSudo: true,
     label: 'Metadata-only threat hunt snapshot',
   },
   mail_deliverability_host: {
     command: (execMode, profile) => {
       const statBin = privCmd(execMode, 'stat', profile);
+      const unprivStatBin = resolvePlatformBinary('stat', profile);
       const exim4Bin = privCmd(execMode, 'exim4', profile);
       const eximBin = privCmd(execMode, 'exim', profile);
       return [
@@ -393,7 +403,7 @@ const STATIC_HEALTH_CHECKS: Readonly<Record<StaticHealthCheckId, StaticHealthChe
         "echo '---EXIM_QUEUE---'",
         `(${exim4Bin} -bpc 2>/dev/null || ${eximBin} -bpc 2>/dev/null || echo 0)`,
         "echo '---CLAMAV_MTIME---'",
-        `clam=$(${statBin} -c '%Y' /var/lib/clamav/daily.cld /var/lib/clamav/daily.cvd 2>/dev/null | head -n 1); echo "\${clam:-0}"`,
+        `clam=$(${unprivStatBin} -c '%Y' /var/lib/clamav/daily.cld /var/lib/clamav/daily.cvd 2>/dev/null | head -n 1); echo "\${clam:-0}"`,
         "echo '---HOST_IPS---'",
         'hostname -I 2>/dev/null || true',
       ].join('; ');
@@ -418,9 +428,10 @@ const STATIC_HEALTH_CHECKS: Readonly<Record<StaticHealthCheckId, StaticHealthChe
     command: (execMode, profile, binDir) => {
       const prefix = sudoPrefix(execMode);
       const cscli = privCmd(execMode, 'cscli', profile);
+      const quotedBinDir = posixQuote((binDir ?? DEFAULT_HESTIA_BIN_DIR).replace(/\/+$/, '') || DEFAULT_HESTIA_BIN_DIR);
       return [
         "echo '---VERSION---'",
-        buildHestiaVersionReadCommand(execMode, binDir),
+        buildHestiaVersionReadCommand(execMode, binDir, 'grep', true),
         "echo '---RESOURCES---'",
         '(df -P / 2>/dev/null | tail -n 1 || true)',
         "echo '---MEMORY---'",
@@ -458,9 +469,9 @@ const STATIC_HEALTH_CHECKS: Readonly<Record<StaticHealthCheckId, StaticHealthChe
         "echo '---MARIADB---'",
         `(${privCmd(execMode, 'mariadb-admin', profile)} ping 2>/dev/null || ${privCmd(execMode, 'mysqladmin', profile)} ping 2>/dev/null || true)`,
         "echo '---SERVICES---'",
-        `(${prefix}/usr/local/hestia/bin/v-list-sys-services json 2>/dev/null || true)`,
+        `(${prefix}${quotedBinDir}/v-list-sys-services json 2>/dev/null || true)`,
         "echo '---BANS---'",
-        `(${prefix}/usr/local/hestia/bin/v-list-firewall-ban json 2>/dev/null || true)`,
+        `(${prefix}${quotedBinDir}/v-list-firewall-ban json 2>/dev/null || true)`,
       ].join('; ');
     },
     needsSudo: true,
@@ -471,11 +482,12 @@ const STATIC_HEALTH_CHECKS: Readonly<Record<StaticHealthCheckId, StaticHealthChe
       const prefix = sudoPrefix(execMode);
       const fail2ban = privCmd(execMode, 'fail2ban-client', profile);
       const cscli = privCmd(execMode, 'cscli', profile);
+      const quotedBinDir = posixQuote((binDir ?? DEFAULT_HESTIA_BIN_DIR).replace(/\/+$/, '') || DEFAULT_HESTIA_BIN_DIR);
       return [
         "echo '---VERSION---'",
-        buildHestiaVersionReadCommand(execMode, binDir),
+        buildHestiaVersionReadCommand(execMode, binDir, 'grep', true),
         "echo '---SERVICES---'",
-        `(${prefix}/usr/local/hestia/bin/v-list-sys-services json 2>/dev/null || true)`,
+        `(${prefix}${quotedBinDir}/v-list-sys-services json 2>/dev/null || true)`,
         "echo '---SOCKETS---'",
         `(${privCmd(execMode, 'ss', profile)} -tuln 2>/dev/null || ss -tuln 2>/dev/null || true)`,
         "echo '---SSHD---'",
@@ -497,7 +509,7 @@ const STATIC_HEALTH_CHECKS: Readonly<Record<StaticHealthCheckId, StaticHealthChe
         "echo '---CROWDSEC_BOUNCERS---'",
         `(if [ -x /usr/bin/cscli ] || command -v cscli >/dev/null 2>&1; then ${cscli} bouncers list -o json 2>/dev/null || echo '[]'; else echo 'CROWDSEC_NOT_INSTALLED'; fi)`,
         "echo '---DOMAINS---'",
-        `(users=$(${prefix}/usr/local/hestia/bin/v-list-users plain 2>/dev/null | awk '{print $1}' | head -n 50 || true); for u in $users; do [ -n "$u" ] || continue; printf '__USER__=%s\\n' "$u"; ${prefix}/usr/local/hestia/bin/v-list-web-domains "$u" json 2>/dev/null || echo '{}'; done)`,
+        `(users=$(${prefix}${quotedBinDir}/v-list-users plain 2>/dev/null | awk '{print $1}' | head -n 50 || true); for u in $users; do [ -n "$u" ] || continue; printf '__USER__=%s\\n' "$u"; ${prefix}${quotedBinDir}/v-list-web-domains "$u" json 2>/dev/null || echo '{}'; done)`,
         "echo '---APT---'",
         `(apt_inst=$(apt-get -s upgrade 2>/dev/null | grep -E '^Inst ' || true); printf 'pending=%s\\nsecurity=%s\\n' "$(printf '%s\\n' "$apt_inst" | grep -c '^Inst ' || true)" "$(printf '%s\\n' "$apt_inst" | grep -ci security || true)")`,
         "echo '---REBOOT---'",

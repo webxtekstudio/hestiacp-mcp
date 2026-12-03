@@ -10,7 +10,7 @@
 | `HESTIACP_TOOLSETS=dynamic` | Starter: `core`, `knowledge` (+ `hestia_manage_toolsets`) | Read-only | `34` initial (toggles up to `83`) |
 | `HESTIACP_TOOLSETS=ops` | `core`, `diagnostics`, `forensics`, `serverops`, `host`, `upgrade`, `knowledge` (+ read meta-tools) | Read-only | `71` |
 | Default (`all`) | All toolsets (mutations gated off by default) | Read-only | `82` |
-| Default + `HESTIACP_ALLOW_WRITE=true` | All toolsets | `write` enabled | `104` |
+| Default + `HESTIACP_ALLOW_WRITE=true` | All toolsets | `write` enabled | `103` |
 | Full Opt-In (`all`) | All toolsets | `write` + `destructive` + `system` | `130` |
 
 Note: `overlay` registers up to `3` additional tools (`hestia_list_overlay_commands`, `hestia_run_overlay_command`, `hestia_read_overlay_status`) only when `HESTIACP_OVERLAY_DIR` defines commands or status files. In `dynamic` mode (`HESTIACP_TOOLSETS=dynamic` or `HESTIACP_DYNAMIC_TOOLSETS=true`), `hestia_manage_toolsets` is registered alongside `tools.listChanged: true` and can toggle pre-registered non-mutation toolsets at runtime without ever bypassing policy flags for `mutations`.
@@ -41,9 +41,9 @@ Note: `overlay` registers up to `3` additional tools (`hestia_list_overlay_comma
 - `hestia_run_system` (`allowSystem` + human confirmation): Execute `system`-classified catalog commands.
 
 **Curated Mutations (`26` tools, requires `mutations` toolset + matching policy flag):**
-- **Write (`18`, `allowWrite`):** `hestia_add_web_domain`, `hestia_add_web_domain_alias`, `hestia_add_letsencrypt_domain`, `hestia_rebuild_web_domain`, `hestia_suspend_web_domain`, `hestia_unsuspend_web_domain`, `hestia_change_web_domain_php`, `hestia_change_web_domain_tpl`, `hestia_add_dns_record`, `hestia_change_dns_record`, `hestia_add_mail_domain`, `hestia_add_mail_account`, `hestia_change_mail_account_quota`, `hestia_add_database`, `hestia_add_cron_job`, `hestia_backup_user`, `hestia_backup_user_restic`, `hestia_rebuild_user`
+- **Write (`17`, `allowWrite`):** `hestia_add_web_domain`, `hestia_add_web_domain_alias`, `hestia_add_letsencrypt_domain`, `hestia_rebuild_web_domain`, `hestia_suspend_web_domain`, `hestia_unsuspend_web_domain`, `hestia_change_web_domain_php`, `hestia_change_web_domain_tpl`, `hestia_add_dns_record`, `hestia_change_dns_record`, `hestia_add_mail_domain`, `hestia_add_mail_account`, `hestia_change_mail_account_quota`, `hestia_add_database`, `hestia_backup_user`, `hestia_backup_user_restic`, `hestia_rebuild_user`
 - **Destructive (`3`, `allowDestructive` + confirmation):** `hestia_delete_web_domain`, `hestia_delete_dns_record`, `hestia_delete_database`
-- **System (`5`, `allowSystem` + confirmation):** `hestia_restart_service`, `hestia_delete_firewall_ban`, `hestia_add_firewall_ban`, `hestia_update_firewall`, `hestia_update_letsencrypt_ssl`
+- **System (`6`, `allowSystem` + confirmation):** `hestia_restart_service`, `hestia_delete_firewall_ban`, `hestia_add_firewall_ban`, `hestia_add_cron_job`, `hestia_update_firewall`, `hestia_update_letsencrypt_ssl`
 
 ---
 

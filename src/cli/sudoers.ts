@@ -1,14 +1,12 @@
 import {
   createDefaultPlatformProfile,
   getPlatformCompatibility,
+  isSafeAbsoluteBinaryPath,
   resolvePlatformBinary,
   type PlatformProfile,
 } from '../platform/profile.js';
 import { DEFAULT_HESTIA_BIN_DIR } from '../security/posix-quote.js';
-import {
-  ALLOWED_TOOLKIT_SCRIPTS,
-  FIXED_DIAGNOSTIC_LOG_PATHS,
-} from '../transport/ssh/command-builders.js';
+import { FIXED_DIAGNOSTIC_LOG_PATHS } from '../transport/ssh/command-builders.js';
 import {
   HOST_RELOADABLE_UNITS,
   HOST_STOP_FORBIDDEN_UNITS,
@@ -22,35 +20,82 @@ const SUDOERS_USER_REGEX = /^[a-zA-Z_][a-zA-Z0-9._-]{0,31}$/;
 const JOURNAL_LINE_BUCKETS = [50, 100, 200] as const;
 const TAIL_LINE_BUCKETS = [50, 100, 200, 500] as const;
 
-const CORE_HESTIA_READ_COMMANDS: readonly { readonly name: string; readonly hasArgs: boolean }[] = [
-  { name: 'v-list-sys-info', hasArgs: true },
-  { name: 'v-list-sys-services', hasArgs: true },
-  { name: 'v-list-sys-config', hasArgs: true },
-  { name: 'v-list-sys-ips', hasArgs: true },
-  { name: 'v-list-sys-php', hasArgs: true },
-  { name: 'v-list-sys-db-status', hasArgs: false },
-  { name: 'v-list-firewall', hasArgs: true },
-  { name: 'v-list-firewall-ban', hasArgs: true },
-  { name: 'v-list-users', hasArgs: true },
-  { name: 'v-list-user', hasArgs: true },
-  { name: 'v-list-user-packages', hasArgs: true },
-  { name: 'v-list-user-stats', hasArgs: true },
-  { name: 'v-list-web-domains', hasArgs: true },
-  { name: 'v-list-web-domain', hasArgs: true },
-  { name: 'v-list-web-domain-ssl', hasArgs: true },
-  { name: 'v-list-web-templates', hasArgs: true },
-  { name: 'v-list-web-templates-backend', hasArgs: true },
-  { name: 'v-list-dns-domains', hasArgs: true },
-  { name: 'v-list-dns-records', hasArgs: true },
-  { name: 'v-list-mail-domains', hasArgs: true },
-  { name: 'v-list-mail-accounts', hasArgs: true },
-  { name: 'v-list-mail-account', hasArgs: true },
-  { name: 'v-list-mail-domain-ssl', hasArgs: true },
-  { name: 'v-list-databases', hasArgs: true },
-  { name: 'v-list-cron-jobs', hasArgs: true },
-  { name: 'v-list-user-backups', hasArgs: true },
-  { name: 'v-list-user-backups-restic', hasArgs: true },
-  { name: 'v-list-user-backup-exclusions', hasArgs: true },
+type ReadCommandArgsMode = 'none' | 'json' | 'json_and_plain' | 'wildcard';
+
+const CORE_HESTIA_READ_COMMANDS: readonly {
+  readonly name: string;
+  readonly argsMode: ReadCommandArgsMode;
+}[] = [
+  { name: 'v-list-sys-info', argsMode: 'json' },
+  { name: 'v-list-sys-services', argsMode: 'json' },
+  { name: 'v-list-sys-config', argsMode: 'json' },
+  { name: 'v-list-sys-ips', argsMode: 'json' },
+  { name: 'v-list-sys-php', argsMode: 'json' },
+  { name: 'v-list-sys-db-status', argsMode: 'none' },
+  { name: 'v-list-firewall', argsMode: 'json' },
+  { name: 'v-list-firewall-ban', argsMode: 'json' },
+  { name: 'v-list-users', argsMode: 'json_and_plain' },
+  { name: 'v-list-user', argsMode: 'wildcard' },
+  { name: 'v-list-user-packages', argsMode: 'json' },
+  { name: 'v-list-user-stats', argsMode: 'wildcard' },
+  { name: 'v-list-web-domains', argsMode: 'wildcard' },
+  { name: 'v-list-web-domain', argsMode: 'wildcard' },
+  { name: 'v-list-web-domain-ssl', argsMode: 'wildcard' },
+  { name: 'v-list-web-templates', argsMode: 'json' },
+  { name: 'v-list-web-templates-backend', argsMode: 'json' },
+  { name: 'v-list-dns-domains', argsMode: 'wildcard' },
+  { name: 'v-list-dns-records', argsMode: 'wildcard' },
+  { name: 'v-list-mail-domains', argsMode: 'wildcard' },
+  { name: 'v-list-mail-accounts', argsMode: 'wildcard' },
+  { name: 'v-list-mail-account', argsMode: 'wildcard' },
+  { name: 'v-list-mail-domain-ssl', argsMode: 'wildcard' },
+  { name: 'v-list-databases', argsMode: 'wildcard' },
+  { name: 'v-list-cron-jobs', argsMode: 'wildcard' },
+  { name: 'v-list-user-backups', argsMode: 'wildcard' },
+  { name: 'v-list-user-backups-restic', argsMode: 'wildcard' },
+  { name: 'v-list-user-backup-exclusions', argsMode: 'wildcard' },
+];
+
+const READONLY_TOOLKIT_LITERALS: readonly string[] = [
+  'v-verify-backups',
+  'v-verify-backups --quiet',
+  'v-security-audit --system --json',
+  'v-security-audit --system --json --quiet',
+  'v-security-audit --system --json --verbose',
+  'v-security-audit --system --json --skip-ssl',
+  'v-security-audit --system --json --skip-malware',
+  'v-security-audit --backend --json',
+  'v-security-audit --backend --json --quiet',
+  'v-system-report',
+  'v-mail-forward-policy --status',
+  'v-mail-forward-policy --audit --json',
+  'v-optimize-fail2ban --status',
+  'v-restic-manager --status',
+  'v-harden-server --status',
+  'v-prune-backups --dry-run',
+];
+
+const OPT_IN_TOOLKIT_MUTATION_LITERALS: readonly string[] = [
+  'v-restic-manager --run-daily',
+  'v-harden-server --cron-heal',
+  'v-harden-server --apply',
+  'v-harden-server --apply --dry-run',
+  'v-harden-server --crowdsec',
+  'v-harden-server --crowdsec --dry-run',
+  'v-harden-server --all',
+  'v-harden-server --all --dry-run',
+  'v-optimize-fail2ban',
+  'v-optimize-fail2ban --dry-run',
+  'v-optimize-logrotate',
+  'v-optimize-logrotate --dry-run',
+  'v-optimize-logrotate --no-force',
+  'v-optimize-logrotate --dry-run --no-force',
+  'v-patch-nginx-txt-nocache',
+  'v-github-mirror',
+  'v-clean-garbage',
+  'v-clean-garbage --force-notification',
+  'v-add-exim-limit',
+  'v-prune-backups --apply',
 ];
 
 const SYSCTL_ALLOWLIST_KEYS = [
@@ -66,13 +111,21 @@ const SYSCTL_ALLOWLIST_KEYS = [
 ] as const;
 
 const COMMON_FAIL2BAN_JAILS = [
+  'ssh-iptables',
   'sshd',
   'recidive',
   'exim-iptables',
   'dovecot-iptables',
   'vsftpd-iptables',
+  'proftpd-iptables',
   'hestia-iptables',
+  'phpmyadmin-auth',
+  'roundcube-auth',
+  'wordpress-xmlrpc',
+  'wordpress-auth',
   'mysqld-auth',
+  'nginx-http-auth',
+  'apache-auth',
 ] as const;
 
 export interface GenerateLiteralSudoersOptions {
@@ -172,6 +225,9 @@ export function generateLiteralSudoers(options: GenerateLiteralSudoersOptions = 
   const profile = options.profile ?? createDefaultPlatformProfile();
   const compat = getPlatformCompatibility(profile);
   const binDir = (options.binDir ?? DEFAULT_HESTIA_BIN_DIR).replace(/\/+$/, '') || DEFAULT_HESTIA_BIN_DIR;
+  if (!isSafeAbsoluteBinaryPath(binDir)) {
+    throw new Error(`Invalid sudoers HestiaCP binDir: "${binDir}"`);
+  }
   const includeMutations = options.includeSystemMutations === true;
 
   const sudoDesc =
@@ -228,17 +284,26 @@ export function generateLiteralSudoers(options: GenerateLiteralSudoersOptions = 
   ];
 
   for (const cmd of CORE_HESTIA_READ_COMMANDS) {
-    lines.push(ruleLine(user, cmd.hasArgs ? `${binDir}/${cmd.name} *` : `${binDir}/${cmd.name}`));
+    if (cmd.argsMode === 'none') {
+      lines.push(ruleLine(user, `${binDir}/${cmd.name}`));
+    } else if (cmd.argsMode === 'json') {
+      lines.push(ruleLine(user, `${binDir}/${cmd.name} json`));
+    } else if (cmd.argsMode === 'json_and_plain') {
+      lines.push(ruleLine(user, `${binDir}/${cmd.name} json`));
+      lines.push(ruleLine(user, `${binDir}/${cmd.name} plain`));
+    } else {
+      lines.push(ruleLine(user, `${binDir}/${cmd.name} *`));
+    }
   }
 
   lines.push(
     '',
     profile.toolkit.installed
-      ? '# Companion hestiacp-toolkit scripts (detected on host)'
-      : '# Optional: uncomment only if companion hestiacp-toolkit scripts are installed',
+      ? '# Companion hestiacp-toolkit read-only literals (detected on host; zero wildcards)'
+      : '# Optional: uncomment only if companion hestiacp-toolkit read-only scripts are installed',
   );
-  for (const scriptName of ALLOWED_TOOLKIT_SCRIPTS) {
-    lines.push(ruleLine(user, `${binDir}/${scriptName} *`, !profile.toolkit.installed));
+  for (const spec of READONLY_TOOLKIT_LITERALS) {
+    lines.push(ruleLine(user, `${binDir}/${spec}`, !profile.toolkit.installed));
   }
 
   lines.push(
@@ -425,7 +490,14 @@ export function generateLiteralSudoers(options: GenerateLiteralSudoersOptions = 
   lines.push(
     ruleLine(user, `${aptGetBin} update`, !includeMutations),
     ruleLine(user, `${aptGetBin} clean`, !includeMutations),
+    '',
+    '# --- Optional Opt-In Companion Toolkit Mutations (100% literal; zero wildcards or key-recovery flags) ---',
+    '# Parameterized toolkit scripts (e.g., per-user permission fixes or TAR exports) are omitted to avoid wildcards.',
   );
+
+  for (const spec of OPT_IN_TOOLKIT_MUTATION_LITERALS) {
+    lines.push(ruleLine(user, `${binDir}/${spec}`, !(includeMutations && profile.toolkit.installed)));
+  }
 
   return `${lines.join('\n')}\n`;
 }

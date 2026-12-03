@@ -479,6 +479,8 @@ export function classifyRisk(name: string): RiskClass {
     name === 'v-add-cron-letsencrypt-job' ||
     name === 'v-add-cron-restart-job' ||
     name === 'v-add-cron-hestia-autoupdate' ||
+    name === 'v-add-cron-job' ||
+    name === 'v-change-cron-job' ||
     name === 'v-delete-cron-restart-job' ||
     name === 'v-delete-cron-hestia-autoupdate' ||
     name === 'v-add-web-php' ||

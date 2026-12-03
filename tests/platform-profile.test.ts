@@ -517,4 +517,23 @@ describe('platform/profile, probe-registry, line-bucketing, and advisor config',
     expect(sudoCmd).not.toContain('PHPMYADMIN_KEY');
     expect(sudoCmd).not.toContain('SERVER_SMTP_PASSWD');
   });
+
+  it('rejects malicious or relative binary paths in parseBinariesSection', () => {
+    const poisoned = makeProbeStdout({
+      osId: 'debian',
+      versionId: '12',
+      codename: 'bookworm',
+      prettyName: 'Debian GNU/Linux 12 (bookworm)',
+      sudoOutput: 'Sudo version 1.9.13p3',
+      coreutilsOutput: 'ls (GNU coreutils) 9.1',
+    })
+      .replace('stat=/usr/bin/stat', 'stat=/usr/bin/stat;id')
+      .replace('tail=/usr/bin/tail', 'tail=/tmp/../usr/bin/tail')
+      .replace('nginx=/usr/sbin/nginx', 'nginx=/usr/sbin/nginx -c /tmp/evil');
+
+    const parsed = parsePlatformProfile(poisoned);
+    expect(parsed.binaries['stat']).toBeNull();
+    expect(parsed.binaries['tail']).toBeNull();
+    expect(parsed.binaries['nginx']).toBeNull();
+  });
 });

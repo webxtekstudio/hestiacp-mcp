@@ -172,8 +172,8 @@ describe('Stateless Streamable HTTP MCP Transport', () => {
     const srv = await startHttpMcpServer({
       host: '127.0.0.1',
       port: 0,
-      authToken: TEST_AUTH_TOKEN,
-      allowedOrigins: ['https://trusted.example.test'],
+      authToken: `  ${TEST_AUTH_TOKEN}  `,
+      allowedOrigins: ['https://trusted.example.test:8443'],
       createServer: createTestMcpServer,
       logger: (line) => logs.push(line),
     });
@@ -191,9 +191,23 @@ describe('Stateless Streamable HTTP MCP Transport', () => {
     });
     expect(spoofedOriginRes.status).toBe(403);
 
-    const allowedOriginHealth = await fetch(`${srv.url}/healthz`, {
+    const schemeDowngradeRes = await fetch(`${srv.url}/healthz`, {
+      headers: {
+        Origin: 'http://trusted.example.test:8443',
+      },
+    });
+    expect(schemeDowngradeRes.status).toBe(403);
+
+    const wrongPortRes = await fetch(`${srv.url}/healthz`, {
       headers: {
         Origin: 'https://trusted.example.test',
+      },
+    });
+    expect(wrongPortRes.status).toBe(403);
+
+    const allowedOriginHealth = await fetch(`${srv.url}/healthz`, {
+      headers: {
+        Origin: 'https://trusted.example.test:8443',
       },
     });
     expect(allowedOriginHealth.status).toBe(200);
@@ -484,6 +498,7 @@ describe('SEP-1865 MCP Apps UI Resources', () => {
 
       const html = content.text ?? '';
       expect(html).toContain('<!DOCTYPE html>');
+      expect(html).toContain('http-equiv="Content-Security-Policy"');
       expect(html).toContain('ui/initialize');
       expect(html).toContain('ui/notifications/initialized');
       expect(html).toContain('ui/notifications/tool-input');

@@ -134,15 +134,20 @@ export function evaluatePolicy(input: EvaluatePolicyInput): PolicyDecision {
 
   if (
     command.risk !== 'read' &&
-    typeof input.detectedVersion === 'string' &&
-    input.detectedVersion.length > 0 &&
-    input.detectedVersion !== input.target.expectedVersion &&
-    !input.target.policy.allowUnverifiedVersion
+    !input.target.policy.allowUnverifiedVersion &&
+    (input.detectedVersion === null ||
+      (typeof input.detectedVersion === 'string' &&
+        (input.detectedVersion.trim().length === 0 ||
+          input.detectedVersion !== input.target.expectedVersion)))
   ) {
+    const reason =
+      typeof input.detectedVersion === 'string' && input.detectedVersion.trim().length > 0
+        ? `Non-read command "${command.name}" blocked because detected HestiaCP version (${input.detectedVersion}) differs from expected version (${input.target.expectedVersion}).`
+        : `Non-read command "${command.name}" blocked because HestiaCP version could not be verified (expected ${input.target.expectedVersion}).`;
     return {
       allowed: false,
       reasonCode: 'UNVERIFIED_VERSION',
-      reason: `Non-read command "${command.name}" blocked because detected HestiaCP version (${input.detectedVersion}) differs from expected version (${input.target.expectedVersion}).`,
+      reason,
       command,
     };
   }
