@@ -19,7 +19,7 @@ Fail-closed and read-only (`basic` mode) by default: zero shell interpolation, s
 
 ![hestiacp-mcp animated demo](./docs/assets/demo.gif)
 
-> Full HD with audio: [Product Overview (demo.mp4)](./docs/assets/demo.mp4) | [Animated Story: From Panic to Plain English (demo-story.mp4)](./docs/assets/demo-story.mp4)
+> Full HD with audio: [Product Overview (demo.mp4)](./docs/assets/demo.mp4)
 
 ## Quick Start in 30 Seconds
 
