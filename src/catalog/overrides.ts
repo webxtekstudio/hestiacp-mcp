@@ -164,6 +164,7 @@ export const COMMAND_OVERRIDES: Readonly<Record<string, CommandOverride>> = {
     },
   },
   'v-change-user-config-value': {
+    risk: 'system',
     argTypeOverrides: {
       KEY: 'identifier',
     },

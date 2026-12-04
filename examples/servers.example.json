@@ -12,6 +12,7 @@
       "strictHostKeyChecking": "yes",
       "expectedVersion": "1.10.10",
       "policy": {
+        "mode": "basic",
         "allowWrite": false,
         "allowDestructive": false,
         "allowSystem": false,
@@ -29,6 +30,7 @@
       "secretKeyEnv": "STAGING_HESTIA_SECRET_KEY",
       "expectedVersion": "1.10.10",
       "policy": {
+        "mode": "medium",
         "allowWrite": true,
         "allowDestructive": false,
         "allowSystem": false,

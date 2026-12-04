@@ -1483,11 +1483,12 @@ export function registerHostProUltraMutationTools(
 
       const canonicalArgs = [
         selectedProfile,
+        `sync:${syncFirewall !== false}`,
         ...validatedAdminCidrs,
         ...(customSshPort !== undefined ? [`ssh:${customSshPort}`] : []),
         ...(allowRiskyManagementRuleDelete ? ['risky-delete-ok'] : []),
         ...(deleteRuleIds ?? []).map((id) => `del:${id}`),
-        ...validatedAddRules.map((r) => `${r.action}:${r.ip}:${r.port}:${r.protocol}`),
+        ...validatedAddRules.map((r) => `${r.action}:${r.ip}:${r.port}:${r.protocol}:${r.comment}`),
       ];
 
       const precheck = await resolveCompositeTargetAndPolicy({

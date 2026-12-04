@@ -330,6 +330,148 @@ function clampBoundedInt(value: number, min: number, max: number, fallback: numb
   return Math.max(min, Math.min(max, Math.trunc(value)));
 }
 
+function buildSymlinkAndPrivDropHelpers(statBin: string): string[] {
+  return [
+    'assert_no_symlink_ancestors() {',
+    '  _p="$1"',
+    '  while [ "$_p" != "/" ] && [ -n "$_p" ]; do',
+    '    if [ -L "$_p" ]; then',
+    '      echo "SYMLINK_ANCESTOR_REFUSED=$_p" >&2',
+    '      return 1',
+    '    fi',
+    '    _p=${_p%/*}',
+    '    [ -n "$_p" ] || _p="/"',
+    '  done',
+    '}',
+    'resolve_nonroot_uid() {',
+    '  _u="$1"',
+    '  case "$_u" in \'\'|*[!a-zA-Z0-9._-]*|root) return 1 ;; esac',
+    '  _uid=$(id -u "$_u" 2>/dev/null || true)',
+    '  [ -n "$_uid" ] && [ "$_uid" -gt 0 ] 2>/dev/null || return 1',
+    '  printf \'%s\' "$_uid"',
+    '}',
+    'run_as_user_script() {',
+    '  _u="$1"',
+    '  _script="$2"',
+    '  resolve_nonroot_uid "$_u" >/dev/null || { echo "INVALID_TARGET_UID=$_u" >&2; return 1; }',
+    '  if command -v runuser >/dev/null 2>&1; then',
+    '    runuser -u "$_u" -- /bin/sh -c "$_script"',
+    '  elif [ -x /sbin/runuser ]; then',
+    '    /sbin/runuser -u "$_u" -- /bin/sh -c "$_script"',
+    '  elif [ -x /usr/sbin/runuser ]; then',
+    '    /usr/sbin/runuser -u "$_u" -- /bin/sh -c "$_script"',
+    '  else',
+    '    su -s /bin/sh "$_u" -c "$_script"',
+    '  fi',
+    '}',
+    'run_as_user_path_op() {',
+    '  _u="$1"',
+    '  _target="$2"',
+    '  _script="$3"',
+    '  resolve_nonroot_uid "$_u" >/dev/null || return 1',
+    '  case "$_target" in /*) ;; *) return 1 ;; esac',
+    '  case "$_target" in *[!a-zA-Z0-9/._-]*|*..*) return 1 ;; esac',
+    '  if command -v runuser >/dev/null 2>&1; then',
+    '    runuser -u "$_u" -- /bin/sh -c "$_script" _ "$_target"',
+    '  elif [ -x /sbin/runuser ]; then',
+    '    /sbin/runuser -u "$_u" -- /bin/sh -c "$_script" _ "$_target"',
+    '  elif [ -x /usr/sbin/runuser ]; then',
+    '    /usr/sbin/runuser -u "$_u" -- /bin/sh -c "$_script" _ "$_target"',
+    '  else',
+    '    su -s /bin/sh "$_u" -c "set -- \'$_target\'; $_script"',
+    '  fi',
+    '}',
+    'resolve_safe_home_user_path() {',
+    '  _p="$1"',
+    '  [ -d /home ] && [ ! -L /home ] || return 1',
+    '  case "$_p" in /home/*) ;; *) return 1 ;; esac',
+    '  case "$_p" in *[!a-zA-Z0-9/._-]*|*..*) return 1 ;; esac',
+    '  _rest=${_p#/home/}',
+    '  _u=${_rest%%/*}',
+    '  resolve_nonroot_uid "$_u" >/dev/null || return 1',
+    '  assert_no_symlink_ancestors "$_p" || return 1',
+    '  _canon=$(realpath -e -- "$_p" 2>/dev/null || readlink -f -- "$_p" 2>/dev/null || true)',
+    '  if [ -n "$_canon" ] && [ "$_canon" != "$_p" ]; then',
+    '    echo "CANONICAL_PATH_MISMATCH=$_p" >&2',
+    '    return 1',
+    '  fi',
+    '  printf \'%s\' "$_u"',
+    '}',
+    'ensure_user_private_dir() {',
+    '  _u="$1"',
+    '  _pdir="$2"',
+    '  _uid=$(resolve_nonroot_uid "$_u") || { echo "INVALID_TARGET_UID=$_u" >&2; return 1; }',
+    '  assert_no_symlink_ancestors "$_pdir" || return 1',
+    '  _uhome="/home/$_u"',
+    '  [ -d "$_uhome" ] && [ ! -L "$_uhome" ] || { echo "USER_HOME_MISSING=$_uhome" >&2; return 1; }',
+    '  _canon_home=$(realpath -e -- "$_uhome" 2>/dev/null || readlink -f -- "$_uhome" 2>/dev/null || true)',
+    '  if [ -n "$_canon_home" ] && [ "$_canon_home" != "$_uhome" ]; then echo "USER_HOME_SYMLINK_REFUSED" >&2; return 1; fi',
+    '  if [ -L "$_pdir" ]; then echo "PRIVATE_DIR_SYMLINK_REFUSED" >&2; return 1; fi',
+    '  if [ ! -e "$_pdir" ]; then',
+    '    (umask 077 && mkdir -- "$_pdir")',
+    '    chown -h "${_u}:${_u}" -- "$_pdir"',
+    '  elif [ ! -d "$_pdir" ]; then',
+    '    echo "PRIVATE_DIR_NOT_DIR" >&2; return 1',
+    '  fi',
+    `  _owner_uid=$(${statBin} -c '%u' -- "$_pdir" 2>/dev/null || true)`,
+    '  if [ -z "$_owner_uid" ] || [ "$_owner_uid" != "$_uid" ]; then',
+    '    echo "PRIVATE_DIR_OWNER_MISMATCH" >&2; return 1',
+    '  fi',
+    '}',
+  ];
+}
+
+function buildSharedTenantHygieneChunks(options: {
+  readonly bannerPrefix: 'CLEAN_' | 'BULK_';
+  readonly actions: readonly string[];
+  readonly targetUser: string | undefined;
+  readonly homeScope: string;
+  readonly statBin: string;
+}): string[] {
+  const { bannerPrefix, actions, targetUser, homeScope, statBin } = options;
+  const chunks: string[] = [];
+
+  if (actions.includes('stale_backup_tmp')) {
+    chunks.push(`echo "---${bannerPrefix}STALE_BACKUP_TMP---"`);
+    if (!targetUser) {
+      chunks.push(
+        'if [ -d /backup ] && [ ! -L /backup ]; then find /backup -maxdepth 1 -mindepth 1 -type d -name \'tmp.*\' -mtime +0 -print -execdir rm -rf -- {} + 2>/dev/null || true; find /backup -maxdepth 1 -type f -name \'*.log\' -mtime +1 -print -delete 2>/dev/null || true; fi',
+      );
+    }
+    chunks.push(
+      `for bdir in ${homeScope}/backup; do _u=$(resolve_safe_home_user_path "$bdir" || true); [ -n "$_u" ] && [ -d "$bdir" ] || continue; _buid=$(${statBin} -c '%u' -- "$bdir" 2>/dev/null || true); _tuid=$(resolve_nonroot_uid "$_u" || true); if [ -n "$_tuid" ] && [ "$_buid" = "$_tuid" ]; then run_as_user_path_op "$_u" "$bdir" 'find "$1" -maxdepth 1 -mindepth 1 -type d -name "tmp.*" -mtime +0 -print -execdir rm -rf -- {} + 2>/dev/null || true'; elif [ "$_buid" = "0" ]; then find "$bdir" -maxdepth 1 -mindepth 1 -type d -name 'tmp.*' -mtime +0 -print -execdir rm -rf -- {} + 2>/dev/null || true; fi; done`,
+    );
+  }
+
+  if (actions.includes('stale_ssl_tmp')) {
+    chunks.push(`echo "---${bannerPrefix}STALE_SSL_TMP---"`);
+    chunks.push(
+      `for pdir in ${homeScope}/web/*/private; do _u=$(resolve_safe_home_user_path "$pdir" || true); [ -n "$_u" ] && [ -d "$pdir" ] || continue; run_as_user_path_op "$_u" "$pdir" 'find "$1" -maxdepth 1 -mindepth 1 -type d -name "tmp.*" -mtime +6 -print -execdir rm -rf -- {} + 2>/dev/null || true'; done`,
+    );
+  }
+
+  if (actions.includes('stale_php_sessions')) {
+    chunks.push(`echo "---${bannerPrefix}STALE_PHP_SESSIONS---"`);
+    if (!targetUser) {
+      chunks.push(
+        'if [ -d /var/lib/php/sessions ] && [ ! -L /var/lib/php/sessions ]; then find /var/lib/php/sessions -maxdepth 1 -type f -name \'sess_*\' -mmin +1440 -print -delete 2>/dev/null | tail -n 50 || true; fi',
+      );
+    }
+    chunks.push(
+      `for tdir in ${homeScope}/tmp; do _u=$(resolve_safe_home_user_path "$tdir" || true); [ -n "$_u" ] && [ -d "$tdir" ] || continue; run_as_user_path_op "$_u" "$tdir" 'find "$1" -maxdepth 1 -type f -name "sess_*" -mmin +1440 -print -delete 2>/dev/null | tail -n 50 || true'; done`,
+    );
+  }
+
+  if (actions.includes('empty_wp_debug_logs')) {
+    chunks.push(`echo "---${bannerPrefix}EMPTY_WP_DEBUG_LOGS---"`);
+    chunks.push(
+      `for dlog in ${homeScope}/web/*/public_html/wp-content/debug.log; do _u=$(resolve_safe_home_user_path "$dlog" || true); [ -n "$_u" ] && [ -f "$dlog" ] && [ ! -L "$dlog" ] && [ ! -s "$dlog" ] || continue; run_as_user_path_op "$_u" "$dlog" '[ -f "$1" ] && [ ! -L "$1" ] && [ ! -s "$1" ] && rm -f -- "$1" && echo "$1"'; done`,
+    );
+  }
+
+  return chunks;
+}
+
 /**
  * Validates a canonical single IPv4 or IPv6 address (no CIDR, no IPv6 zone ID).
  */
@@ -962,6 +1104,7 @@ export function buildHostMutationCommand(
 
     case 'quarantine_docroot_artifacts': {
       const { user, domain } = validateSafeUserAndDomainForMutation(request.user, request.domain);
+      const statBin = bin('stat', profile);
       const docroot = `/home/${user}/web/${domain}/public_html`;
       const qUser = posixQuote(user);
       const qDocroot = posixQuote(docroot);
@@ -994,48 +1137,51 @@ export function buildHostMutationCommand(
         explicitNames.length > 0
           ? [
               `for fname in ${explicitNames.map((n) => posixQuote(n)).join(' ')}; do`,
-              '  src="$docroot/$fname"',
-              '  if [ -L "$src" ]; then echo "SKIPPED_SYMLINK=$fname"; continue; fi',
-              '  if [ ! -f "$src" ]; then echo "SKIPPED_MISSING=$fname"; continue; fi',
-              '  dst="$qdir/${domain_safe}__$fname"',
-              '  mv -n -- "$src" "$dst"',
-              '  chmod 0600 "$dst"',
-              `  chown ${qUser}:${qUser} "$dst"`,
-              '  echo "QUARANTINED=$src->$dst"',
-              '  moved=$((moved+1))',
+              'src="$docroot/$fname";',
+              'if [ -L "$src" ]; then echo "SKIPPED_SYMLINK=$fname"; continue; fi;',
+              'if [ ! -f "$src" ]; then echo "SKIPPED_MISSING=$fname"; continue; fi;',
+              'dst="$qdir/${domain_safe}__$fname";',
+              'if [ -e "$dst" ] || [ -L "$dst" ]; then echo "SKIPPED_EXISTS=$fname"; continue; fi;',
+              'mv -n -- "$src" "$dst";',
+              'if [ -L "$dst" ] || [ ! -f "$dst" ]; then echo "QUARANTINE_MOVE_FAILED=$fname" >&2; exit 1; fi;',
+              'chmod 0600 -- "$dst";',
+              'echo "QUARANTINED=$src->$dst";',
+              'moved=$((moved+1));',
               'done',
-            ].join('\n')
+            ].join(' ')
           : [
-              'while IFS= read -r -d \'\' src; do',
-              '  [ -n "$src" ] || continue',
-              '  [ -L "$src" ] && continue',
-              '  fname=$(basename -- "$src")',
-              '  dst="$qdir/${domain_safe}__$fname"',
-              '  mv -n -- "$src" "$dst"',
-              '  chmod 0600 "$dst"',
-              `  chown ${qUser}:${qUser} "$dst"`,
-              '  echo "QUARANTINED=$src->$dst"',
-              '  moved=$((moved+1))',
-              'done < <(find "$docroot" -maxdepth 1 -type f \\( -name \'wp-config.php.bak*\' -o -name \'wp-config.php~\' -o -name \'*.sql\' -o -name \'*.sql.gz\' -o -name \'*.bak\' -o -name \'*.old\' -o -name \'*.zip\' -o -name \'*.tar.gz\' \\) -print0 2>/dev/null || true)',
-            ].join('\n');
+              'find "$docroot" -maxdepth 1 -type f \\( -name \'wp-config.php.bak*\' -o -name \'wp-config.php~\' -o -name \'*.sql\' -o -name \'*.sql.gz\' -o -name \'*.bak\' -o -name \'*.old\' -o -name \'*.zip\' -o -name \'*.tar.gz\' \\) -exec sh -c \'qdir="$1"; dom="$2"; shift 2; for src in "$@"; do [ -n "$src" ] || continue; [ -L "$src" ] && continue; fname=$(basename -- "$src"); dst="$qdir/${dom}__$fname"; [ -e "$dst" ] || [ -L "$dst" ] && continue; mv -n -- "$src" "$dst"; [ -L "$dst" ] && exit 1; [ -f "$dst" ] || exit 1; chmod 0600 -- "$dst"; echo "QUARANTINED=$src->$dst"; done\' _ "$qdir" "$domain_safe" {} + 2>/dev/null || true',
+              'moved=$(find "$qdir" -mindepth 1 -maxdepth 1 | wc -l | tr -d \' \')',
+            ].join('; ');
+
+      const innerQuarantineScript = [
+        'set -eu',
+        'set -f',
+        'umask 077',
+        `docroot=${qDocroot}`,
+        `privdir=${qPrivDir}`,
+        `domain_safe=${posixQuote(domain)}`,
+        'chmod 0700 -- "$privdir"',
+        'qdir=$(mktemp -d "$privdir/quarantine-$(date -u +%Y%m%d%H%M%SZ).XXXXXX")',
+        'moved=0',
+        targetLoop,
+        'if [ "$moved" -eq 0 ]; then rmdir "$qdir" 2>/dev/null || true; echo "QUARANTINE_DIR=none"; else echo "QUARANTINE_DIR=$qdir"; fi',
+        'echo "QUARANTINED_COUNT=$moved"',
+      ].join('; ');
 
       const preview = `${execMode === 'direct' ? '' : 'sudo -n '}quarantine exposed top-level docroot artifacts in ${docroot} to /home/${user}/private_backups/quarantine-<UTC>/`;
       const command = [
         'set -euo pipefail',
         'set -f',
+        ...buildSymlinkAndPrivDropHelpers(statBin),
         `docroot=${qDocroot}`,
         `privdir=${qPrivDir}`,
-        `domain_safe=${posixQuote(domain)}`,
+        'assert_no_symlink_ancestors "$docroot"',
         'if [ -L "$docroot" ] || [ ! -d "$docroot" ]; then echo \'DOCROOT_MISSING\' >&2; exit 1; fi',
-        'if [ -L "$privdir" ]; then echo \'PRIVATE_DIR_SYMLINK_REFUSED\' >&2; exit 1; fi',
-        'qdir="$privdir/quarantine-$(date -u +%Y%m%d%H%M%SZ)"',
-        'mkdir -p "$privdir" "$qdir"',
-        'chmod 0700 "$privdir" "$qdir"',
-        `chown ${qUser}:${qUser} "$privdir" "$qdir"`,
-        'moved=0',
-        targetLoop,
-        'if [ "$moved" -eq 0 ]; then rmdir "$qdir" 2>/dev/null || true; echo "QUARANTINE_DIR=none"; else echo "QUARANTINE_DIR=$qdir"; fi',
-        'echo "QUARANTINED_COUNT=$moved"',
+        'real_docroot=$(realpath -e -- "$docroot" 2>/dev/null || readlink -f -- "$docroot" 2>/dev/null || true)',
+        'if [ -n "$real_docroot" ] && [ "$real_docroot" != "$docroot" ]; then echo \'DOCROOT_SYMLINK_REFUSED\' >&2; exit 1; fi',
+        `ensure_user_private_dir ${qUser} "$privdir"`,
+        `run_as_user_script ${qUser} ${posixQuote(innerQuarantineScript)}`,
         'set +f',
       ].join('\n');
 
@@ -1069,51 +1215,24 @@ export function buildHostMutationCommand(
         }
       }
 
+      const statBin = bin('stat', profile);
       const homeScope = targetUser ? posixQuote(`/home/${targetUser}`) : '/home/*';
-      const chunks: string[] = ['set -euo pipefail'];
-
-      if (actions.includes('stale_backup_tmp')) {
-        chunks.push('echo "---CLEAN_STALE_BACKUP_TMP---"');
-        if (!targetUser) {
-          chunks.push(
-            'if [ -d /backup ] && [ ! -L /backup ]; then find /backup -maxdepth 1 -mindepth 1 -type d -name \'tmp.*\' -mtime +0 -print -exec rm -rf -- {} + 2>/dev/null || true; find /backup -maxdepth 1 -type f -name \'*.log\' -mtime +1 -print -delete 2>/dev/null || true; fi',
-          );
-        }
-        chunks.push(
-          `for bdir in ${homeScope}/backup; do [ -d "$bdir" ] && [ ! -L "$bdir" ] || continue; find "$bdir" -maxdepth 1 -mindepth 1 -type d -name 'tmp.*' -mtime +0 -print -exec rm -rf -- {} + 2>/dev/null || true; done`,
-        );
-      }
-
-      if (actions.includes('stale_ssl_tmp')) {
-        chunks.push('echo "---CLEAN_STALE_SSL_TMP---"');
-        chunks.push(
-          `for pdir in ${homeScope}/web/*/private; do [ -d "$pdir" ] && [ ! -L "$pdir" ] || continue; find "$pdir" -maxdepth 1 -mindepth 1 -type d -name 'tmp.*' -mtime +6 -print -exec rm -rf -- {} + 2>/dev/null || true; done`,
-        );
-      }
-
-      if (actions.includes('stale_php_sessions')) {
-        chunks.push('echo "---CLEAN_STALE_PHP_SESSIONS---"');
-        if (!targetUser) {
-          chunks.push(
-            'if [ -d /var/lib/php/sessions ] && [ ! -L /var/lib/php/sessions ]; then find /var/lib/php/sessions -maxdepth 1 -type f -name \'sess_*\' -mmin +1440 -print -delete 2>/dev/null | tail -n 50 || true; fi',
-          );
-        }
-        chunks.push(
-          `for tdir in ${homeScope}/tmp; do [ -d "$tdir" ] && [ ! -L "$tdir" ] || continue; find "$tdir" -maxdepth 1 -type f -name 'sess_*' -mmin +1440 -print -delete 2>/dev/null | tail -n 50 || true; done`,
-        );
-      }
-
-      if (actions.includes('empty_wp_debug_logs')) {
-        chunks.push('echo "---CLEAN_EMPTY_WP_DEBUG_LOGS---"');
-        chunks.push(
-          `for dlog in ${homeScope}/web/*/public_html/wp-content/debug.log; do [ -f "$dlog" ] && [ ! -L "$dlog" ] && [ ! -s "$dlog" ] || continue; rm -f -- "$dlog" && echo "$dlog"; done`,
-        );
-      }
+      const chunks: string[] = [
+        'set -euo pipefail',
+        ...buildSymlinkAndPrivDropHelpers(statBin),
+        ...buildSharedTenantHygieneChunks({
+          bannerPrefix: 'CLEAN_',
+          actions,
+          targetUser,
+          homeScope,
+          statBin,
+        }),
+      ];
 
       if (actions.includes('clamp_public_logs')) {
         chunks.push('echo "---CLAMP_PUBLIC_LOGS---"');
         chunks.push(
-          `for pubdir in ${homeScope}/web/*/public_html; do [ -d "$pubdir" ] && [ ! -L "$pubdir" ] || continue; find "$pubdir" -maxdepth 3 -type f -name '*.log' -perm -0004 -print -exec chmod 0640 -- {} + 2>/dev/null | tail -n 50 || true; done`,
+          `for pubdir in ${homeScope}/web/*/public_html; do _u=$(resolve_safe_home_user_path "$pubdir" || true); [ -n "$_u" ] && [ -d "$pubdir" ] || continue; run_as_user_path_op "$_u" "$pubdir" 'find "$1" -maxdepth 3 -type f -name "*.log" -perm -0004 -print -execdir chmod 0640 -- {} + 2>/dev/null | tail -n 50 || true'; done`,
         );
       }
 
@@ -1277,35 +1396,69 @@ export function buildHostMutationCommand(
         'echo "ROTATED_KEYS=$count\\n";',
       ].join(' ');
 
+      const backupInnerScript = [
+        'set -eu',
+        'umask 077',
+        `chmod 0700 -- ${qBackupDir}`,
+        `if [ -L ${qCfg} ] || [ ! -f ${qCfg} ]; then echo 'WP_CONFIG_MISSING' >&2; exit 1; fi`,
+        `bak_file=$(mktemp ${posixQuote(`${backupDir}/wp-config.php.bak.`)}XXXXXX)`,
+        `cp -p -- ${qCfg} "$bak_file"`,
+        'chmod 0600 -- "$bak_file"',
+        'printf \'%s\' "$bak_file"',
+      ].join('; ');
+
+      const readInnerScript = [
+        'set -eu',
+        `if [ -L ${qCfg} ] || [ ! -f ${qCfg} ]; then echo 'WP_CONFIG_MISSING' >&2; exit 1; fi`,
+        `cat -- ${qCfg}`,
+      ].join('; ');
+
+      const installBodyScript = [
+        'set -eu',
+        'umask 077',
+        `if [ -L ${qCfg} ] || [ ! -f ${qCfg} ]; then echo 'WP_CONFIG_MISSING' >&2; exit 1; fi`,
+        `inst=$(mktemp ${posixQuote(`${backupDir}/wp-config.php.install.XXXXXX`)})`,
+        'cleanup_inst() { rm -f -- "$inst"; }',
+        'trap cleanup_inst EXIT',
+        'cat > "$inst"',
+        'chmod "$mode" -- "$inst"',
+        `mv -f -- "$inst" ${qCfg}`,
+      ].join('; ');
+
       const preview = `${execMode === 'direct' ? '' : 'sudo -n '}backup wp-config.php to ${backupDir}/ & rotate 8 WordPress salts in ${cfgPath} + php -l`;
       const command = [
         'set -euo pipefail',
         'set -f',
+        ...buildSymlinkAndPrivDropHelpers(statBin),
         'php_bin=$(command -v php 2>/dev/null || true)',
         'if [ -z "$php_bin" ] && [ -x /usr/bin/php ]; then php_bin=/usr/bin/php; fi',
         'if [ -z "$php_bin" ]; then echo \'PHP_CLI_REQUIRED\' >&2; exit 1; fi',
+        `assert_no_symlink_ancestors ${qDocroot}`,
+        `assert_no_symlink_ancestors ${qCfg}`,
         `if [ -L ${qDocroot} ] || [ ! -d ${qDocroot} ]; then echo 'DOCROOT_MISSING' >&2; exit 1; fi`,
         `if [ -L ${qCfg} ] || [ ! -f ${qCfg} ]; then echo 'WP_CONFIG_MISSING' >&2; exit 1; fi`,
-        `if [ -L ${qBackupDir} ]; then echo 'BACKUP_DIR_SYMLINK_REFUSED' >&2; exit 1; fi`,
-        `mkdir -p ${qBackupDir}`,
-        `chmod 0700 ${qBackupDir}`,
-        `chown ${qUser}:${qUser} ${qBackupDir}`,
+        `real_cfg=$(realpath -e -- ${qCfg} 2>/dev/null || readlink -f -- ${qCfg} 2>/dev/null || true)`,
+        `if [ -n "$real_cfg" ] && [ "$real_cfg" != ${qCfg} ]; then echo 'WP_CONFIG_SYMLINK_REFUSED' >&2; exit 1; fi`,
+        `ensure_user_private_dir ${qUser} ${qBackupDir}`,
+        `target_uid=$(resolve_nonroot_uid ${qUser})`,
         `orig_mode=$(${statBin} -c '%a' -- ${qCfg})`,
-        `orig_owner=$(${statBin} -c '%U:%G' -- ${qCfg})`,
-        `bak_file=${qBackupDir}/wp-config.php.bak.$(date +%Y%m%d%H%M%S)`,
-        `cp -p ${qCfg} "$bak_file"`,
-        'chmod 0600 "$bak_file"',
-        `chown ${qUser}:${qUser} "$bak_file"`,
-        `tmpcfg=$(umask 077 && mktemp ${posixQuote(`${backupDir}/wp-config.php.mcp.XXXXXX`)})`,
-        'cleanup() { rm -f "$tmpcfg"; }',
+        `orig_uid=$(${statBin} -c '%u' -- ${qCfg})`,
+        'if [ -z "$orig_uid" ] || [ "$orig_uid" != "$target_uid" ]; then echo \'WP_CONFIG_OWNER_MISMATCH\' >&2; exit 1; fi',
+        'case "$orig_mode" in [0-7][0-7][0-7]|[0-7][0-7][0-7][0-7]) ;; *) echo \'INVALID_ORIG_MODE\' >&2; exit 1 ;; esac',
+        'stage_base=/run',
+        'if [ ! -d "$stage_base" ] || [ ! -w "$stage_base" ]; then stage_base=/tmp; fi',
+        'stage_dir=$(umask 077 && mktemp -d "${stage_base}/hestia-mcp-salts.XXXXXX")',
+        'cleanup() { rm -rf -- "$stage_dir"; }',
         'trap cleanup EXIT',
+        'chmod 0700 -- "$stage_dir"',
+        'tmpcfg=$(umask 077 && mktemp "${stage_dir}/wp-config.php.mcp.XXXXXX")',
         'chmod 0600 "$tmpcfg"',
-        `cat ${qCfg} > "$tmpcfg"`,
+        `bak_file=$(run_as_user_script ${qUser} ${posixQuote(backupInnerScript)})`,
+        `run_as_user_script ${qUser} ${posixQuote(readInnerScript)} > "$tmpcfg"`,
         `"$php_bin" -r ${posixQuote(phpRotateCode)} -- "$tmpcfg"`,
         '"$php_bin" -l "$tmpcfg" >/dev/null',
-        'chmod "$orig_mode" "$tmpcfg"',
-        'chown "$orig_owner" "$tmpcfg"',
-        `mv -f "$tmpcfg" ${qCfg}`,
+        `install_script=$(printf 'mode=%s; %s' "$orig_mode" ${posixQuote(installBodyScript)})`,
+        `run_as_user_script ${qUser} "$install_script" < "$tmpcfg"`,
         'echo "BACKUP_PATH=$bak_file"',
         'set +f',
       ].join('\n');
@@ -1553,8 +1706,9 @@ export function buildHostMutationCommand(
         throw new Error('Invalid vacuumTime (expected 1d, 3d, 7d, 14d, or 30d).');
       }
       const hstBackupsKeep = clampBoundedInt(request.hstBackupsKeep ?? 3, 1, 20, 3);
+      const statBin = bin('stat', profile);
       const homeScope = targetUser ? posixQuote(`/home/${targetUser}`) : '/home/*';
-      const chunks: string[] = ['set -euo pipefail'];
+      const chunks: string[] = ['set -euo pipefail', ...buildSymlinkAndPrivDropHelpers(statBin)];
 
       if (actions.includes('apt_clean')) {
         chunks.push('echo "---BULK_APT_CLEAN---"');
@@ -1573,43 +1727,15 @@ export function buildHostMutationCommand(
         chunks.push(`${withSudo(execMode, journalctlBin)} --vacuum-time=${vacuumTime}`);
       }
 
-      if (actions.includes('stale_backup_tmp')) {
-        chunks.push('echo "---BULK_STALE_BACKUP_TMP---"');
-        if (!targetUser) {
-          chunks.push(
-            'if [ -d /backup ] && [ ! -L /backup ]; then find /backup -maxdepth 1 -mindepth 1 -type d -name \'tmp.*\' -mtime +0 -print -exec rm -rf -- {} + 2>/dev/null || true; fi',
-          );
-        }
-        chunks.push(
-          `for bdir in ${homeScope}/backup; do [ -d "$bdir" ] && [ ! -L "$bdir" ] || continue; find "$bdir" -maxdepth 1 -mindepth 1 -type d -name 'tmp.*' -mtime +0 -print -exec rm -rf -- {} + 2>/dev/null || true; done`,
-        );
-      }
-
-      if (actions.includes('stale_ssl_tmp')) {
-        chunks.push('echo "---BULK_STALE_SSL_TMP---"');
-        chunks.push(
-          `for pdir in ${homeScope}/web/*/private; do [ -d "$pdir" ] && [ ! -L "$pdir" ] || continue; find "$pdir" -maxdepth 1 -mindepth 1 -type d -name 'tmp.*' -mtime +6 -print -exec rm -rf -- {} + 2>/dev/null || true; done`,
-        );
-      }
-
-      if (actions.includes('stale_php_sessions')) {
-        chunks.push('echo "---BULK_STALE_PHP_SESSIONS---"');
-        if (!targetUser) {
-          chunks.push(
-            'if [ -d /var/lib/php/sessions ] && [ ! -L /var/lib/php/sessions ]; then find /var/lib/php/sessions -maxdepth 1 -type f -name \'sess_*\' -mmin +1440 -print -delete 2>/dev/null | tail -n 50 || true; fi',
-          );
-        }
-        chunks.push(
-          `for tdir in ${homeScope}/tmp; do [ -d "$tdir" ] && [ ! -L "$tdir" ] || continue; find "$tdir" -maxdepth 1 -type f -name 'sess_*' -mmin +1440 -print -delete 2>/dev/null | tail -n 50 || true; done`,
-        );
-      }
-
-      if (actions.includes('empty_wp_debug_logs')) {
-        chunks.push('echo "---BULK_EMPTY_WP_DEBUG_LOGS---"');
-        chunks.push(
-          `for dlog in ${homeScope}/web/*/public_html/wp-content/debug.log; do [ -f "$dlog" ] && [ ! -L "$dlog" ] && [ ! -s "$dlog" ] || continue; rm -f -- "$dlog" && echo "$dlog"; done`,
-        );
-      }
+      chunks.push(
+        ...buildSharedTenantHygieneChunks({
+          bannerPrefix: 'BULK_',
+          actions,
+          targetUser,
+          homeScope,
+          statBin,
+        }),
+      );
 
       if (actions.includes('hst_backups_retention')) {
         chunks.push('echo "---BULK_HST_BACKUPS_RETENTION---"');

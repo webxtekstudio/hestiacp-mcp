@@ -1135,6 +1135,15 @@ describe('HestiaCP MCP server and tools', () => {
     expect(fullSurface.readOnlySurfaceOnly).toBe(false);
 
     // Dynamic starter mode (core + knowledge + hestia_manage_toolsets = 42) and live toggle
+    // Also verify TargetRegistry.fromEnv({}) defaults read-only basic to dynamic (42 starter tools)
+    const defaultBasicEnvRegistry = TargetRegistry.fromEnv({});
+    expect(defaultBasicEnvRegistry.isDynamicToolsetsEnabled()).toBe(true);
+    expect([...defaultBasicEnvRegistry.getEnabledToolsets()]).toEqual(['core', 'knowledge']);
+
+    const explicitAllBasicEnvRegistry = TargetRegistry.fromEnv({ HESTIACP_TOOLSETS: 'all' });
+    expect(explicitAllBasicEnvRegistry.isDynamicToolsetsEnabled()).toBe(false);
+    expect(explicitAllBasicEnvRegistry.getEnabledToolsets().size).toBe(11);
+
     const dynamicRegistry = new TargetRegistry(base.policy, [base], {
       env: { HESTIACP_TOOLSETS: 'dynamic' },
     });

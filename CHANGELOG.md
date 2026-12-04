@@ -2,11 +2,25 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.2.4] - 2026-12-04
+
+### Added & Changed
+- **Glama Quality & Context-Budget Default (`src/config/toolsets.ts`, `src/config/env.ts`, `src/config/target-registry.ts`):**
+  - Defaulted unset `HESTIACP_TOOLSETS` in read-only `basic` mode (`allowWrite=false && allowSystem=false && allowDestructive=false`) to `'dynamic'` (`42` starter tools: `core`, `knowledge`, and `hestia_manage_toolsets`) via `loadEnvConfig` / `TargetRegistry.fromEnv`, while keeping `'all'` as the default for `medium`/`pro`/`ultra` and preserving explicit `HESTIACP_TOOLSETS` values (`all`, `ops`, `minimal`, `dynamic`).
+  - Sharpened tool descriptions with clear purpose, `'Use when...; prefer X for...'` disambiguation, and return shape summaries on `hestia_system_report`, `hestia_mail_forward_audit`, `hestia_restic_status`, `hestia_deep_host_diagnostics`, and overlapping core read tools (list vs get, classic vs Restic backups).
+- **Evergreen Versionless SVGs (`docs/assets/architecture-flow.svg`, `modes-flow.svg`, `security-flow.svg`):**
+  - Removed hardcoded `V1.2.x` package patch versions from diagram SVGs and updated `tests/docs-version-parity.test.ts` to assert SVGs remain versionless and em-dash-free while tracking live tool counts (`42` starter / `101` `all` in `basic`, `151` `medium`, `190` `pro`, `214` `ultra`).
+- **Release, Docker, CI & Documentation Hardening (`Dockerfile`, `.dockerignore`, `.github/workflows/*.yml`, `README.md`, `examples/`):**
+  - Removed `COPY docs` from `Dockerfile`, added `docs` to `.dockerignore` (trimming ~41.5 MB of unused media from OCI images), and switched `Dockerfile` `npm ci` to `npm ci --ignore-scripts`.
+  - Updated `.github/workflows/release.yml` to enforce tag/manifest version parity (`GITHUB_REF_NAME === v+package.json === v+server.json`), pin `npm@11`, extend npm propagation polling to `60 * 10s` (`600s`) with `--connect-timeout 5 --max-time 15 -H 'Cache-Control: no-cache'` and `dist.tarball` HTTP 200 verification, and check the Official MCP Registry idempotently before publishing.
+  - Added top-level `permissions: contents: read` to `.github/workflows/ci.yml` and `.github/workflows/platform-compat.yml`.
+  - Converted relative `./` links in `README.md` to canonical `https://github.com/webxtekstudio/hestiacp-mcp/blob/main/...` URLs and updated `examples/README.md` (`:1.2.4`) and `examples/*.json` (`HESTIACP_MODE` / `policy.mode`).
+
 ## [1.2.3] - 2026-12-04
 
 ### Added & Changed
 - **npm & Glama Asset Compatibility (`README.md`):** Switched top-level logo, animated `demo.gif`, and architecture/modes/security SVG diagram links in `README.md` to absolute `raw.githubusercontent.com` URLs so visuals render reliably on `npmjs.com`, Glama, and GitHub.
-- **GitHub Inline Full HD Video Player (`README.md`):** Embedded a collapsible `<details>` inline video player (`user-attachments`) inside `README.md` featuring full English voiceover and audio, while keeping direct links to `docs/assets/demo.mp4` and `docs/assets/demo-no-voice.mp4`.
+- **GitHub Inline Full HD Video Player (`README.md`):** Embedded a collapsible `<details>` inline video player (`user-attachments`) inside `README.md` featuring full English voiceover and audio, while keeping direct links to `docs/assets/demo.mp4`.
 - **Lean npm Tarball (`package.json`):** Excluded `docs/assets/*.mp4` and `docs/assets/*.gif` from `package.json` `"files"` so `npx` and registry installs stay lightweight without bundling ~42 MB of promo media.
 
 ## [1.2.2] - 2026-12-04

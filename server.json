@@ -3,7 +3,7 @@
   "name": "io.github.webxtekstudio/hestiacp-mcp",
   "title": "HestiaCP MCP",
   "description": "Fail-closed TypeScript MCP server for HestiaCP and Linux host administration.",
-  "version": "1.2.3",
+  "version": "1.2.4",
   "repository": {
     "url": "https://github.com/webxtekstudio/hestiacp-mcp",
     "source": "github"
@@ -12,7 +12,7 @@
     {
       "registryType": "npm",
       "identifier": "@webxtekstudio/hestiacp-mcp",
-      "version": "1.2.3",
+      "version": "1.2.4",
       "transport": {
         "type": "stdio"
       },
@@ -79,7 +79,7 @@
         },
         {
           "name": "HESTIACP_TOOLSETS",
-          "description": "Context budget preset ('all', 'ops', 'minimal', 'dynamic') or comma-separated toolsets.",
+          "description": "Context budget preset ('dynamic' default in basic, 'all' default in medium+, 'ops', 'minimal') or comma-separated toolsets.",
           "isRequired": false,
           "isSecret": false
         },
@@ -129,7 +129,7 @@
     },
     {
       "registryType": "oci",
-      "identifier": "ghcr.io/webxtekstudio/hestiacp-mcp:1.2.3",
+      "identifier": "ghcr.io/webxtekstudio/hestiacp-mcp:1.2.4",
       "transport": {
         "type": "stdio"
       },
@@ -196,7 +196,7 @@
         },
         {
           "name": "HESTIACP_TOOLSETS",
-          "description": "Context budget preset ('all', 'ops', 'minimal', 'dynamic') or comma-separated toolsets.",
+          "description": "Context budget preset ('dynamic' default in basic, 'all' default in medium+, 'ops', 'minimal') or comma-separated toolsets.",
           "isRequired": false,
           "isSecret": false
         },

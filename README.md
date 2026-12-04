@@ -11,9 +11,9 @@
 [![Glama MCP Directory](https://img.shields.io/badge/glama-mcp%20directory-5cf6ff?style=flat-square&labelColor=080c09)](https://glama.ai/mcp/servers/webxtekstudio/hestiacp-mcp)
 [![hestiacp-mcp MCP server – quality and maintenance score on Glama](https://glama.ai/mcp/servers/webxtekstudio/hestiacp-mcp/badges/score.svg)](https://glama.ai/mcp/servers/webxtekstudio/hestiacp-mcp)
 [![Node.js >= 22](https://img.shields.io/badge/node-%3E%3D22-54ff8a?style=flat-square&labelColor=080c09&logo=node.js&logoColor=54ff8a)](https://nodejs.org/)
-[![License: MIT](https://img.shields.io/badge/license-MIT-ffd24a?style=flat-square&labelColor=080c09)](./LICENSE)
+[![License: MIT](https://img.shields.io/badge/license-MIT-ffd24a?style=flat-square&labelColor=080c09)](https://github.com/webxtekstudio/hestiacp-mcp/blob/main/LICENSE)
 
-Clean-room TypeScript MCP (Model Context Protocol) server (`v1.2.3`) for **HestiaCP** (`1.10.10`) and **Linux host administration** over `stdio` (plus optional stateless Streamable HTTP via `--http`).
+Clean-room TypeScript MCP (Model Context Protocol) server (`v1.2.4`) for **HestiaCP** (`1.10.10`) and **Linux host administration** over `stdio` (plus optional stateless Streamable HTTP via `--http`).
 
 Fail-closed and read-only (`basic` mode) by default: zero shell interpolation, strict Zod validation, automatic secret redaction, human-in-the-loop confirmation for system/destructive actions, and multi-distro host intelligence across Debian and Ubuntu.
 
@@ -21,6 +21,8 @@ Fail-closed and read-only (`basic` mode) by default: zero shell interpolation, s
 
 <details>
 <summary><strong>Watch Full HD Product Overview with voiceover and audio (inline player on GitHub)</strong></summary>
+
+GitHub renders the inline player below; on npm or Glama, use the direct `demo.mp4` link.
 
 https://github.com/user-attachments/assets/b4456321-277a-4663-9d5d-572689b5b28e
 
@@ -30,7 +32,7 @@ Direct file: [demo.mp4 (Full HD with voiceover)](https://github.com/webxtekstudi
 
 ## Quick Start in 30 Seconds
 
-**Requirements:** Node.js `>= 22.0.0` (or `ghcr.io/webxtekstudio/hestiacp-mcp:1.2.3`), plus OpenSSH (`ssh`) with key auth or HestiaCP REST API credentials.
+**Requirements:** Node.js `>= 22.0.0` (or `ghcr.io/webxtekstudio/hestiacp-mcp:1.2.4`), plus OpenSSH (`ssh`) with key auth or HestiaCP REST API credentials.
 
 ```bash
 npm install && npm run build
@@ -49,15 +51,15 @@ node dist/index.js doctor --security --json
 
 Omitting `--mode` in `hestiacp-mcp init` launches an interactive numbered TTY picker (`basic`, `medium`, `pro`, `ultra`) when running in a terminal, and fails closed with exit status `1` (printing the 4-mode table) in non-TTY, `--json`, or `--non-interactive` invocations. Registry installs via `server.json` mark `HESTIACP_MODE` as required (`isRequired: true`) with explicit mode choices.
 
-Distributed on npm (`@webxtekstudio/hestiacp-mcp`), GHCR (`ghcr.io/webxtekstudio/hestiacp-mcp:1.2.3`), the Official MCP Registry (`server.json`, `io.github.webxtekstudio/hestiacp-mcp`), and indexed on [Glama](https://glama.ai/mcp/servers/webxtekstudio/hestiacp-mcp).
+Distributed on npm (`@webxtekstudio/hestiacp-mcp`), GHCR (`ghcr.io/webxtekstudio/hestiacp-mcp:1.2.4`), the Official MCP Registry (`server.json`, `io.github.webxtekstudio/hestiacp-mcp`), and indexed on [Glama](https://glama.ai/mcp/servers/webxtekstudio/hestiacp-mcp).
 
 [![hestiacp-mcp MCP server – quality and maintenance score on Glama](https://glama.ai/mcp/servers/webxtekstudio/hestiacp-mcp/badges/card.svg)](https://glama.ai/mcp/servers/webxtekstudio/hestiacp-mcp)
 
 ### Choose an Access Mode (`HESTIACP_MODE`)
 
-| Mode | Tools (`all`) | Policy Flags | Capabilities & Boundaries |
+| Mode | Tools | Policy Flags | Capabilities & Boundaries |
 | :--- | :--- | :--- | :--- |
-| `basic` **(safest default)** | `101` | Read-only (`allowWrite=false`, `allowSystem=false`, `allowDestructive=false`) | Auditing, SRE diagnostics, port exposure, upgrade impact plan, guided hardening advisor; zero mutations |
+| `basic` **(safest default)** | `42` starter (`dynamic` default) / `101` (`all`) | Read-only (`allowWrite=false`, `allowSystem=false`, `allowDestructive=false`) | Auditing, SRE diagnostics, port exposure, upgrade impact plan, guided hardening advisor; zero mutations |
 | `medium` | `151` | `allowWrite=true` | `basic` + safe daily hosting writes (web, mail, DNS, DB, FastCGI cache, quarantine, SSL, backups); excludes system & permanent deletions |
 | `pro` **(recommended for sysadmins)** | `190` | `allowWrite=true`, `allowSystem=true` | `medium` + SRE system control, guided hardening apply, profile firewall with anti-lockout, sysctl hardening, and toolkit lifecycle with human confirmation; excludes irreversible `delete_*` & Ultra OS ops |
 | `ultra` | `214` | `allowWrite=true`, `allowSystem=true`, `allowDestructive=true` | Full unrestricted lifecycle including permanent account/domain/mail/DB/backup deletions (`hestia_backup_retention_apply`), safe non-interactive APT security upgrades, and bounded bulk cleanup, guarded by Zod, `dry_run`, and confirmation |
@@ -66,12 +68,12 @@ Distributed on npm (`@webxtekstudio/hestiacp-mcp`), GHCR (`ghcr.io/webxtekstudio
 
 | Preset | Tools (Read-Only / `basic`) | Best For |
 | :--- | :--- | :--- |
-| `ops` **(recommended)** | `89` | Everyday SRE, diagnostics, forensics, ServerOps, host intelligence, upgrades, guides |
-| `minimal` | `41` | Lean LLM context budgets (`core` HestiaCP read tools, `knowledge`, and 4 meta-tools) |
-| `dynamic` | `41` + `hestia_manage_toolsets` (`42` total) | Starts lean (`core`, `knowledge`) and toggles non-mutation toolsets at runtime |
-| `all` (default) | `101` (`151` `medium`, `190` `pro`, `214` `ultra`) | Full surface including companion `toolkit` wrappers (`webxtekstudio/hestiacp-toolkit`) & `wordpress` addon |
+| `dynamic` **(default in `basic`)** | `41` + `hestia_manage_toolsets` (`42` total) | Lean starter context (`core`, `knowledge`) that toggles non-mutation toolsets at runtime |
+| `ops` **(recommended static preset)** | `89` | Everyday SRE, diagnostics, forensics, ServerOps, host intelligence, upgrades, guides |
+| `minimal` | `41` | Static lean LLM context budgets (`core` HestiaCP read tools, `knowledge`, and 4 meta-tools) |
+| `all` **(default in `medium`+)** | `101` (`151` `medium`, `190` `pro`, `214` `ultra`) | Full surface including companion `toolkit` wrappers (`webxtekstudio/hestiacp-toolkit`) & `wordpress` addon |
 
-Set `HESTIACP_TOOLSETS=ops`, `minimal`, or `dynamic` in your MCP client config to keep LLM token usage lean.
+When `HESTIACP_TOOLSETS` is unset, `basic` defaults to `dynamic` (`42` starter tools) and `medium`/`pro`/`ultra` default to `all`. Set `HESTIACP_TOOLSETS=all`, `ops`, or `minimal` explicitly to override the default preset.
 
 ## Compatible MCP Clients
 
@@ -87,7 +89,7 @@ Any client implementing the Model Context Protocol over `stdio` or stateless Str
 
 ## What You Get
 
-- **Multi-Server Fleet Control (`HESTIACP_SERVERS_FILE`):** Manage up to `64` isolated SSH and REST API targets from a single MCP connection, with independent per-target `policy.mode` (`basic`/`medium`/`pro`/`ultra`), SSH keys, `advisor.acceptedChecks`, and fleet-wide `hestia_fleet_health_matrix` auditing (see [Multi-Server Profiles](./docs/multi-server-and-overlays.md#multi-server-profiles-hestiacp_servers_file)).
+- **Multi-Server Fleet Control (`HESTIACP_SERVERS_FILE`):** Manage up to `64` isolated SSH and REST API targets from a single MCP connection, with independent per-target `policy.mode` (`basic`/`medium`/`pro`/`ultra`), SSH keys, `advisor.acceptedChecks`, and fleet-wide `hestia_fleet_health_matrix` auditing (see [Multi-Server Profiles](https://github.com/webxtekstudio/hestiacp-mcp/blob/main/docs/multi-server-and-overlays.md#multi-server-profiles-hestiacp_servers_file)).
 - **526-Command Catalog + Curated Tools (`core` + meta-tools):** 36 curated read-only tools and 81 full-lifecycle mutation wrappers across users, web, PHP versions (`hestia_manage_web_php`, `hestia_change_sys_php`), webmail clients (`hestia_manage_webmail_client`, `hestia_set_pma_sso`), panel upgrades (`hestia_update_sys_hestia_all`), FastCGI cache, FTP, SFTP jail, SSH keys, SSL, DNS, mail (forwards/autoreply/catchall/DKIM), databases, cron, and classic/Restic backups, plus `hestia_search_commands`, `hestia_describe_command`, `hestia_run_read`, `hestia_get_capabilities`, and `hestia_manage_toolsets` (`dynamic` mode).
 - **Host Intelligence & Guided Hardening (`host`, `diagnostics`, `forensics`):** Probes target OS (`Debian 12/13`, `Ubuntu 22.04/24.04/26.04`), `sudo` vs `sudo-rs`, GNU vs `uutils` coreutils, mail/DB stack, and 39 binaries once per session. Includes `hestia_guided_hardening_plan` (3-phase profile-driven plan for `public_hosting`, `cloudflare_origin`, `wordpress_agency`, `web_only_no_mail`, `private_panel`), `hestia_host_hardening_advisor` (`HX-*` risk scoring including `HX-WEB-007`, `acceptedChecks`, 2-way remediations), `hestia_host_access_inventory`, `hestia_host_tuning_advisor`, `hestia_host_hygiene_audit`, `hestia_docroot_exposure_scan`, `hestia_backup_freshness`, `hestia_backup_archive_inspect`, `hestia_web_template_audit`, `hestia_php_error_digest`, and `systemd-analyze security`.
 - **Linux Host Control Plane (`host`):** 11 read-only SSH inspection/advisor tools plus 11 opt-in control tools (`service_control`, `ids_ban_control`, `exim_queue_control`, `maintenance_cleanup`, `quarantine_docroot_artifacts`, `host_hygiene_cleanup`, `guided_hardening_apply`, `apply_profile_firewall`, `host_sysctl_apply`, plus Ultra-only `ultra_apt_security_upgrade` and `ultra_bulk_cleanup`).
@@ -162,7 +164,7 @@ docker run --rm -i \
   -e HESTIACP_TRANSPORT=ssh -e HESTIACP_SSH_HOST=203.0.113.10 -e HESTIACP_SSH_USER=hestia-mcp \
   -e HESTIACP_SSH_EXEC_MODE=sudo -e HESTIACP_SSH_PRIVATE_KEY_PATH=/keys/id_ed25519 \
   -e HESTIACP_SSH_KNOWN_HOSTS_PATH=/keys/known_hosts \
-  -v /etc/hestiacp-mcp/keys:/keys:ro ghcr.io/webxtekstudio/hestiacp-mcp:1.2.3
+  -v /etc/hestiacp-mcp/keys:/keys:ro ghcr.io/webxtekstudio/hestiacp-mcp:1.2.4
 ```
 
 ## Security Posture (Fail-Closed by Default)
@@ -173,11 +175,11 @@ docker run --rm -i \
 
 ## Documentation
 
-- [Tools, Resources & Prompts Reference](./docs/tools-reference.md): Full tool inventory, protocol v1.0, MCP Apps, and surface counts (`41` / `42` / `89` / `101` / `151` / `190` / `214`).
-- [Platform Compatibility Matrix](./docs/platform-compatibility.md): HestiaCP `1.10.10` 5-distro matrix (`Debian 12/13`, `Ubuntu 22.04/24.04/26.04`), `sudo-rs`, `uutils`, Postfix, PostgreSQL.
-- [Security & Least-Privilege Sudoers Guide](./docs/security-and-sudoers.md): Access modes, policy gates, Streamable HTTP auth, MCP Apps CSP, `doctor --print-sudoers --mode`, literal sudoers.
-- [Multi-Server Profiles & Overlays](./docs/multi-server-and-overlays.md): Environment variables (`HESTIACP_MODE`, `HESTIACP_REQUIRE_MODE`), `HESTIACP_SERVERS_FILE`, `advisor.acceptedChecks`, `HESTIACP_OVERLAY_DIR`.
-- [Security Policy](./SECURITY.md) and [Configuration Examples](./examples/README.md).
+- [Tools, Resources & Prompts Reference](https://github.com/webxtekstudio/hestiacp-mcp/blob/main/docs/tools-reference.md): Full tool inventory, protocol v1.0, MCP Apps, and surface counts (`41` / `42` / `89` / `101` / `151` / `190` / `214`).
+- [Platform Compatibility Matrix](https://github.com/webxtekstudio/hestiacp-mcp/blob/main/docs/platform-compatibility.md): HestiaCP `1.10.10` 5-distro matrix (`Debian 12/13`, `Ubuntu 22.04/24.04/26.04`), `sudo-rs`, `uutils`, Postfix, PostgreSQL.
+- [Security & Least-Privilege Sudoers Guide](https://github.com/webxtekstudio/hestiacp-mcp/blob/main/docs/security-and-sudoers.md): Access modes, policy gates, Streamable HTTP auth, MCP Apps CSP, `doctor --print-sudoers --mode`, literal sudoers.
+- [Multi-Server Profiles & Overlays](https://github.com/webxtekstudio/hestiacp-mcp/blob/main/docs/multi-server-and-overlays.md): Environment variables (`HESTIACP_MODE`, `HESTIACP_REQUIRE_MODE`), `HESTIACP_SERVERS_FILE`, `advisor.acceptedChecks`, `HESTIACP_OVERLAY_DIR`.
+- [Security Policy](https://github.com/webxtekstudio/hestiacp-mcp/blob/main/SECURITY.md) and [Configuration Examples](https://github.com/webxtekstudio/hestiacp-mcp/blob/main/examples/README.md).
 
 ## Development & Verification
 

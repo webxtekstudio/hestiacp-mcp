@@ -415,7 +415,8 @@ export function registerUsefulTools(
     'hestia_system_report',
     {
       title: 'Run System Report (Toolkit)',
-      description: 'Run v-system-report (zero-flag diagnostic summary) if installed on the target.',
+      description:
+        'Run the companion toolkit v-system-report script over SSH for a broad single-shot host and panel summary (if webxtekstudio/hestiacp-toolkit is installed). Use when you want the toolkit native full-host text report; prefer hestia_get_system_overview for basic panel metadata without the toolkit, or hestia_deep_host_diagnostics for structured kernel, PSI, inode, and OOM telemetry. Returns { ok, targetId, transport, command, exitCode, rawOutput, truncated, durationMs }.',
       inputSchema: z.object({
         targetId: targetIdField,
       }),
@@ -436,7 +437,7 @@ export function registerUsefulTools(
     {
       title: 'Mail Forward Policy Check/Audit (Toolkit)',
       description:
-        'Run read-only v-mail-forward-policy (--status, --audit --json, or --check <user> <email>) if installed.',
+        'Run the companion toolkit v-mail-forward-policy script over SSH in read-only mode ("status", "audit", or "check" for a user/email forward pair) to enforce external mail forwarding policy. Use when auditing or checking toolkit-managed outbound mail forward rules; prefer hestia_list_mail_accounts or hestia_get_mail_account to inspect HestiaCP mailbox aliases, or hestia_mail_deliverability_audit for SPF/DKIM/DMARC/DNSBL checks. Returns { ok, targetId, exitCode, policyOutcome ("no_external_forwards" | "external_forwards_found" | "allowed" | "blocked" | "healthy"), data (when mode="audit") or rawOutput }.',
       inputSchema: z.object({
         mode: z.enum(['status', 'audit', 'check']).optional().describe('Inspection mode (default "audit").'),
         user: z.string().max(64).optional().describe('Required when mode="check": HestiaCP username.'),
@@ -520,7 +521,8 @@ export function registerUsefulTools(
     'hestia_restic_status',
     {
       title: 'Restic Manager Status (Toolkit)',
-      description: 'Run v-restic-manager --status (read-only) if installed.',
+      description:
+        'Run the companion toolkit v-restic-manager --status script over SSH to inspect Restic repository configuration, lock state, and recent snapshot summary (if webxtekstudio/hestiacp-toolkit is installed). Use when checking toolkit-managed Restic repository health; prefer hestia_list_restic_backups for HestiaCP per-user Restic snapshots, hestia_list_backups for classic tar archives, or hestia_backup_freshness for cross-backend backup age auditing without the toolkit. Returns { ok, targetId, transport, command, exitCode, rawOutput, truncated, durationMs }.',
       inputSchema: z.object({
         targetId: targetIdField,
       }),

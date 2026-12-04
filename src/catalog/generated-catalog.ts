@@ -4266,7 +4266,7 @@ export const GENERATED_CATALOG: CommandCatalog = {
     {
       "name": "v-change-user-config-value",
       "domain": "users",
-      "risk": "write",
+      "risk": "system",
       "summary": "changes user configuration value",
       "rawOptions": "USER KEY VALUE",
       "args": [

@@ -18,9 +18,9 @@ function readPackageVersion(): string {
   try {
     const pkgPath = new URL('../package.json', import.meta.url);
     const parsed = JSON.parse(readFileSync(pkgPath, 'utf8')) as { version?: unknown };
-    return typeof parsed.version === 'string' && parsed.version.length > 0 ? parsed.version : '1.2.3';
+    return typeof parsed.version === 'string' && parsed.version.length > 0 ? parsed.version : '1.2.4';
   } catch {
-    return '1.2.3';
+    return '1.2.4';
   }
 }
 
@@ -67,7 +67,7 @@ function formatHelpText(serverVersion: string): string {
     '  HESTIACP_REQUIRE_MODE            "true" to require explicit HESTIACP_MODE at startup',
     '  HESTIACP_TRANSPORT               "api" or "ssh"',
     '  HESTIACP_SERVERS_FILE            Multi-target JSON config path (0600/0400 on POSIX)',
-    '  HESTIACP_TOOLSETS                "all" (default), "minimal", "ops", "dynamic", or comma-separated toolsets',
+    '  HESTIACP_TOOLSETS                "dynamic" (default in basic), "all" (default in medium+), "minimal", "ops", or comma-separated toolsets',
     '  HESTIACP_DYNAMIC_TOOLSETS        "true" to enable runtime toolset toggling via hestia_manage_toolsets',
     '  HESTIACP_HTTP_ENABLED            "true" to start Streamable HTTP transport instead of stdio',
     '  HESTIACP_HTTP_HOST               HTTP bind host (default: 127.0.0.1)',

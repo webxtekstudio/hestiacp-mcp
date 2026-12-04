@@ -7,14 +7,16 @@ const DNS_TOOLS: readonly CuratedToolDefinition[] = [
     kind: 'user',
     name: 'hestia_list_dns_domains',
     title: 'List DNS Zones',
-    description: 'List DNS zones managed by a HestiaCP user via v-list-dns-domains.',
+    description:
+      'List DNS zones managed by a HestiaCP user with SOA, NS, template, and serial metadata via v-list-dns-domains. Use when discovering DNS zones for a user; prefer hestia_list_dns_records to inspect records inside a specific zone or hestia_dns_alignment_audit (serverops) to compare live public DNS against local zones. Returns { ok, targetId, command, data (map keyed by DNS domain) }.',
     commandName: 'v-list-dns-domains',
   },
   {
     kind: 'userDomain',
     name: 'hestia_list_dns_records',
     title: 'List DNS Records',
-    description: 'List DNS records inside a specific DNS zone owned by a HestiaCP user via v-list-dns-records.',
+    description:
+      'List DNS resource records (A, AAAA, MX, TXT, CNAME, SRV) inside a specific DNS zone owned by a HestiaCP user via v-list-dns-records. Use when inspecting records for a known zone; prefer hestia_list_dns_domains to list all zones owned by the user. Returns { ok, targetId, command, data (map keyed by record ID) }.',
     commandName: 'v-list-dns-records',
   },
 ];

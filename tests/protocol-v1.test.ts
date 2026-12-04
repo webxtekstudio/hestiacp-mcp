@@ -125,8 +125,17 @@ describe('protocol-v1: dynamic toolsets, logging, tasks, and output schemas', ()
 
     it('parses HESTIACP_DYNAMIC_TOOLSETS and HESTIACP_HTTP_* in loadEnvConfig', () => {
       const base = loadEnvConfig({});
-      expect(base.dynamicToolsets).toBe(false);
+      expect(base.dynamicToolsets).toBe(true);
+      expect([...base.enabledToolsets]).toEqual(['core', 'knowledge']);
       expect(base.http).toBeUndefined();
+
+      const explicitAllBasic = loadEnvConfig({ HESTIACP_TOOLSETS: 'all' });
+      expect(explicitAllBasic.dynamicToolsets).toBe(false);
+      expect([...explicitAllBasic.enabledToolsets]).toEqual([...TOOLSET_NAMES]);
+
+      const mediumDefault = loadEnvConfig({ HESTIACP_MODE: 'medium' });
+      expect(mediumDefault.dynamicToolsets).toBe(false);
+      expect([...mediumDefault.enabledToolsets]).toEqual([...TOOLSET_NAMES]);
 
       const dynamicPreset = loadEnvConfig({ HESTIACP_TOOLSETS: 'dynamic' });
       expect(dynamicPreset.dynamicToolsets).toBe(true);

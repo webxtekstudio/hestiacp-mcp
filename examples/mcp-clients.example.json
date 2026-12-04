@@ -4,6 +4,7 @@
       "command": "npx",
       "args": ["-y", "@webxtekstudio/hestiacp-mcp"],
       "env": {
+        "HESTIACP_MODE": "basic",
         "HESTIACP_TRANSPORT": "ssh",
         "HESTIACP_SSH_HOST": "203.0.113.10",
         "HESTIACP_SSH_PORT": "22",
@@ -20,6 +21,7 @@
       "command": "npx",
       "args": ["-y", "@webxtekstudio/hestiacp-mcp"],
       "env": {
+        "HESTIACP_MODE": "basic",
         "HESTIACP_TRANSPORT": "api",
         "HESTIACP_API_URL": "https://panel.example.com:8083",
         "HESTIACP_ACCESS_KEY": "REPLACE_WITH_ACCESS_KEY",
@@ -31,6 +33,7 @@
       "command": "node",
       "args": ["/opt/hestiacp-mcp/dist/index.js"],
       "env": {
+        "HESTIACP_MODE": "basic",
         "HESTIACP_SERVERS_FILE": "/etc/hestiacp-mcp/servers.json",
         "HESTIACP_OVERLAY_DIR": "/etc/hestiacp-mcp/overlay",
         "HESTIACP_TOOLSETS": "all",

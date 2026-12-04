@@ -469,6 +469,7 @@ function buildWpCliInspectCommand(
 
   const docroot = `/home/${params.user}/web/${params.domain}/public_html`;
   const confDir = `/home/${params.user}/conf/web/${params.domain}`;
+  const qUser = posixQuote(params.user);
   const qDocroot = posixQuote(docroot);
   const qWpCfg = posixQuote(`${docroot}/wp-config.php`);
   const qWpVer = posixQuote(`${docroot}/wp-includes/version.php`);
@@ -476,22 +477,58 @@ function buildWpCliInspectCommand(
   const qPlainXml = posixQuote(`${confDir}/nginx.conf_xmlrpc`);
   const qNonce = posixQuote(params.nonce);
 
+  const ancestorChecks = [
+    posixQuote('/home'),
+    posixQuote(`/home/${params.user}`),
+    posixQuote(`/home/${params.user}/web`),
+    posixQuote(`/home/${params.user}/web/${params.domain}`),
+    qDocroot,
+  ]
+    .map((p) => `[ -L ${p} ]`)
+    .join(' || ');
+
   const wpCliChecks =
     context.execMode === 'direct'
       ? [
-          'if [ -n "$wp_bin" ]; then echo "WP_CLI_MODE=direct-wp-cli"',
-          'echo "CORE_VER=$("$wp_bin" --path="$docroot" --allow-root --skip-plugins --skip-themes core version 2>/dev/null | head -n 1 || true)"',
-          'echo "SITEURL=$("$wp_bin" --path="$docroot" --allow-root --skip-plugins --skip-themes option get siteurl 2>/dev/null | head -n 1 || true)"',
-          'echo "HOMEURL=$("$wp_bin" --path="$docroot" --allow-root --skip-plugins --skip-themes option get home 2>/dev/null | head -n 1 || true)"',
-          'echo "WHL_PAGE=$("$wp_bin" --path="$docroot" --allow-root --skip-plugins --skip-themes option get whl_page 2>/dev/null | head -n 1 || true)"',
+          `wp_user=${qUser}`,
+          'wp_uid=$(id -u "$wp_user" 2>/dev/null || true)',
+          'cur_uid=$(id -u 2>/dev/null || true)',
+          'wp_runuser=$(command -v runuser 2>/dev/null || true)',
+          'if [ -z "$wp_runuser" ] && [ -x /sbin/runuser ]; then wp_runuser=/sbin/runuser; fi',
+          'if [ -z "$wp_runuser" ] && [ -x /usr/sbin/runuser ]; then wp_runuser=/usr/sbin/runuser; fi',
+          'wp_su=$(command -v su 2>/dev/null || true)',
+          'if [ -z "$wp_su" ] && [ -x /bin/su ]; then wp_su=/bin/su; fi',
+          'if [ -z "$wp_su" ] && [ -x /usr/bin/su ]; then wp_su=/usr/bin/su; fi',
+          'case "$wp_bin" in /*) ;; *) wp_bin=\'\' ;; esac',
+          'case "$wp_bin" in *[!a-zA-Z0-9._+/=-]*) wp_bin=\'\' ;; esac',
+          'wp_can_drop=no',
+          'if [ -n "$wp_bin" ] && [ -n "$wp_uid" ] && [ "$wp_uid" -gt 0 ] 2>/dev/null; then ' +
+            'if [ -n "$cur_uid" ] && [ "$cur_uid" -eq "$wp_uid" ] 2>/dev/null; then wp_can_drop=self; ' +
+            'elif [ -n "$cur_uid" ] && [ "$cur_uid" -eq 0 ] 2>/dev/null && [ -n "$wp_runuser" ]; then wp_can_drop=runuser; ' +
+            'elif [ -n "$cur_uid" ] && [ "$cur_uid" -eq 0 ] 2>/dev/null && [ -n "$wp_su" ]; then wp_can_drop=su; ' +
+            'fi; fi',
+          'run_wp_safe() { ' +
+            'case "$wp_can_drop" in ' +
+            'self) "$wp_bin" --path="$docroot" --skip-plugins --skip-themes "$@" ;; ' +
+            'runuser) "$wp_runuser" -u "$wp_user" -- "$wp_bin" --path="$docroot" --skip-plugins --skip-themes "$@" ;; ' +
+            'su) "$wp_su" -s /bin/sh "$wp_user" -c "\'$wp_bin\' --path=\'$docroot\' --skip-plugins --skip-themes $*" ;; ' +
+            '*) return 1 ;; ' +
+            'esac; }',
+          'if [ -z "$wp_bin" ]; then echo "WP_CLI_MODE=wp-cli-absent"',
+          'elif [ "$wp_can_drop" = "no" ]; then echo "WP_CLI_MODE=sudo-metadata-only"',
+          'else echo "WP_CLI_MODE=direct-wp-cli"',
+          'echo "CORE_VER=$(run_wp_safe core version 2>/dev/null | head -n 1 || true)"',
+          'echo "SITEURL=$(run_wp_safe option get siteurl 2>/dev/null | head -n 1 || true)"',
+          'echo "HOMEURL=$(run_wp_safe option get home 2>/dev/null | head -n 1 || true)"',
+          'echo "WHL_PAGE=$(run_wp_safe option get whl_page 2>/dev/null | head -n 1 || true)"',
           ...(params.includePlugins
             ? [
                 `printf '%s\\n' "---WP_PLUGINS:${params.nonce}---"`,
-                '"$wp_bin" --path="$docroot" --allow-root --skip-plugins --skip-themes plugin list --format=json --fields=name,status,update,version 2>/dev/null | ' +
+                'run_wp_safe plugin list --format=json --fields=name,status,update,version 2>/dev/null | ' +
                   `${headBin} -c 32768 || echo "[]"`,
               ]
             : []),
-          'else echo "WP_CLI_MODE=wp-cli-absent"; fi',
+          'fi',
         ].join('; ')
       : 'if [ -n "$wp_bin" ]; then echo "WP_CLI_MODE=sudo-metadata-only"; else echo "WP_CLI_MODE=wp-cli-absent"; fi';
 
@@ -499,7 +536,7 @@ function buildWpCliInspectCommand(
     'set -f',
     `docroot=${qDocroot}`,
     `printf '%s\\n' "---WP_INSPECT:${params.nonce}---"`,
-    `if [ -L "$docroot" ] || [ ! -d "$docroot" ]; then echo "DOCROOT_OK=no"; printf '%s\\n' "---WP_INSPECT_END:${params.nonce}---"; exit 0; fi`,
+    `if ${ancestorChecks} || [ ! -d "$docroot" ]; then echo "DOCROOT_OK=no"; printf '%s\\n' "---WP_INSPECT_END:${params.nonce}---"; exit 0; fi`,
     'echo "DOCROOT_OK=yes"',
     `if [ -e ${qWpCfg} ] && [ ! -L ${qWpCfg} ]; then echo "WP_DETECTED=yes"; echo "WP_CFG_STAT=$(${statBin} -c '%a|%U:%G' -- ${qWpCfg} 2>/dev/null || echo 'unknown|unknown')"; else echo "WP_DETECTED=no"; fi`,
     `if [ -r ${qWpVer} ] && [ ! -L ${qWpVer} ]; then echo "WP_VER_FILE=$(${grepBin} -E "^\\$wp_version\\s*=" ${qWpVer} 2>/dev/null | ${headBin} -n 1 | cut -d"'" -f2 || true)"; fi`,

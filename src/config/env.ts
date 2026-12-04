@@ -464,7 +464,11 @@ export function loadEnvConfig(env: NodeJS.ProcessEnv = process.env): LoadedEnvCo
 
   const expectedVersion = raw.HESTIACP_EXPECTED_VERSION ?? VERIFIED_HESTIA_VERSION;
   const targetId = raw.HESTIACP_TARGET_ID ?? 'default';
-  const toolsetConfig = parseToolsetConfig(raw.HESTIACP_TOOLSETS, raw.HESTIACP_DYNAMIC_TOOLSETS);
+  const isReadOnlyBasic =
+    !policy.allowWrite && !policy.allowSystem && !policy.allowDestructive;
+  const toolsetConfig = parseToolsetConfig(raw.HESTIACP_TOOLSETS, raw.HESTIACP_DYNAMIC_TOOLSETS, {
+    defaultToDynamicWhenUnset: isReadOnlyBasic,
+  });
   const enabledToolsets = toolsetConfig.enabledToolsets;
   const dynamicToolsets = toolsetConfig.dynamicMode;
   const auditLogPath = raw.HESTIACP_AUDIT_LOG

@@ -89,9 +89,15 @@ export class TargetRegistry {
       options.env?.HESTIACP_DYNAMIC_TOOLSETS,
       'HESTIACP_DYNAMIC_TOOLSETS',
     );
+    const isReadOnlyBasicWithEnv =
+      options.env !== undefined &&
+      !defaultPolicy.allowWrite &&
+      !defaultPolicy.allowSystem &&
+      !defaultPolicy.allowDestructive;
     const parsedToolsetConfig = parseToolsetConfig(
       rawToolsets,
       options.dynamicToolsets ?? envDynamic,
+      { defaultToDynamicWhenUnset: isReadOnlyBasicWithEnv },
     );
     this.enabledToolsets = options.enabledToolsets
       ? new Set<ToolsetName>(options.enabledToolsets)
@@ -136,11 +142,22 @@ export class TargetRegistry {
         defaultExpectedVersion: loaded.expectedVersion,
         env,
       });
+      const rawToolsets = env.HESTIACP_TOOLSETS?.trim();
+      const rawDynamic = env.HESTIACP_DYNAMIC_TOOLSETS?.trim();
+      const policies = [loaded.defaultPolicy, ...serversFile.targets.map((t) => t.policy)];
+      const isReadOnlyBasicSurface = !policies.some(
+        (policy) => policy.allowWrite || policy.allowSystem || policy.allowDestructive,
+      );
+      const serversToolsetConfig = parseToolsetConfig(
+        rawToolsets,
+        rawDynamic ? loaded.dynamicToolsets : undefined,
+        { defaultToDynamicWhenUnset: isReadOnlyBasicSurface },
+      );
       return new TargetRegistry(loaded.defaultPolicy, serversFile.targets, {
         defaultTargetId: serversFile.defaultTargetId,
         overlay,
-        enabledToolsets: loaded.enabledToolsets,
-        dynamicToolsets: loaded.dynamicToolsets,
+        enabledToolsets: serversToolsetConfig.enabledToolsets,
+        dynamicToolsets: serversToolsetConfig.dynamicMode,
         http: loaded.http,
         auditLogPath: loaded.auditLogPath,
         accessModeExplicit: loaded.accessModeExplicit,

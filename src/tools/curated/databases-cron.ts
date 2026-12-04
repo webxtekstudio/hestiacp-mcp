@@ -19,21 +19,24 @@ const DATABASE_CRON_TOOLS: readonly CuratedToolDefinition[] = [
     kind: 'user',
     name: 'hestia_list_databases',
     title: 'List Databases',
-    description: 'List databases owned by a HestiaCP user via v-list-databases.',
+    description:
+      'List databases owned by a HestiaCP user with engine type, host, charset, and disk usage via v-list-databases. Use when enumerating a user databases; prefer hestia_list_database_hosts for configured DB servers, hestia_get_db_status for live DB process status, or hestia_db_size_breakdown (serverops) for per-table size/fragmentation analysis over SSH. Returns { ok, targetId, command, data (map keyed by database name) }.',
     commandName: 'v-list-databases',
   },
   {
     kind: 'user',
     name: 'hestia_list_cron_jobs',
     title: 'List Cron Jobs',
-    description: 'List scheduled cron jobs for a HestiaCP user via v-list-cron-jobs.',
+    description:
+      'List scheduled cron jobs for a HestiaCP user via v-list-cron-jobs. Use when reviewing user-level HestiaCP cron tasks; prefer hestia_host_cron_inspect (host) for system-wide /etc/cron.* metadata over SSH. Returns { ok, targetId, command, data (map keyed by job ID) }.',
     commandName: 'v-list-cron-jobs',
   },
   {
     kind: 'none',
     name: 'hestia_list_database_hosts',
     title: 'List Database Hosts',
-    description: 'List configured MariaDB/MySQL/PostgreSQL database hosts tracked by HestiaCP via v-list-database-hosts.',
+    description:
+      'List configured MariaDB/MySQL/PostgreSQL database hosts tracked by HestiaCP via v-list-database-hosts. Use when checking which DB servers HestiaCP provisions onto; prefer hestia_list_databases for a user databases or hestia_get_db_status for live engine process state. Returns { ok, targetId, command, data (map keyed by DB host) }.',
     commandName: 'v-list-database-hosts',
   },
 ];
@@ -48,7 +51,8 @@ export function registerDatabaseCronCuratedTools(server: McpServer, executor: He
     'hestia_get_db_status',
     {
       title: 'Get Database Server Status',
-      description: 'Read database engine status and active process information via v-list-sys-db-status.',
+      description:
+        'Read live database engine status and active process output via v-list-sys-db-status. Use when checking active database queries or panel-reported DB status; prefer hestia_mariadb_health or hestia_postgres_health (serverops) for structured SRE connection/crash telemetry over SSH, or hestia_list_database_hosts for configured DB hosts. Returns { ok, targetId, command, rawOutput }.',
       inputSchema: z.object({
         targetId: targetIdField,
       }),

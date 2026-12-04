@@ -177,7 +177,7 @@ export function registerServerOpsTools(
     toolName: 'hestia_deep_host_diagnostics',
     title: 'Deep Host Diagnostics',
     description:
-      'Run a read-only deep SRE host diagnostic over SSH covering inode usage, mount options (ro detection), Linux PSI pressure, NTP sync, reboot-required state, 24h OOM kills, and /var/log disk usage.',
+      'Run a read-only deep SRE host diagnostic over SSH covering filesystem inodes, mount options (read-only mount detection), Linux PSI CPU/memory/IO pressure, NTP clock sync, reboot-required state, 24h OOM kills, and /var/log disk usage. Use when diagnosing host-level resource saturation, filesystem errors, or OOM events; prefer hestia_get_system_overview for quick HestiaCP panel uptime/load or hestia_host_scorecard for an overall weighted health grade. Returns { ok, targetId, inodes, mounts, readOnlyMountsCount, psi, ntpSynchronized, timezone, rebootRequired, rebootPackages, oomKills24hCount, oomKills, varLogSizeMb, warnings, truncated }.',
     checkId: 'deep_host_diagnostics',
     sshRequiredMessage: 'Deep host diagnostics require an SSH target transport.',
     maxOutputBytes: (targetMaxBytes) => Math.min(targetMaxBytes, 65_536),

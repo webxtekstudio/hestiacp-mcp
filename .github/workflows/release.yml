@@ -18,6 +18,15 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - name: Enforce tag and manifest version parity
+        shell: bash
+        run: |
+          set -euo pipefail
+          PKG_VERSION="$(node -p "require('./package.json').version")"
+          SERVER_VERSION="$(node -p "require('./server.json').version")"
+          echo "Tag: ${GITHUB_REF_NAME}, package.json: v${PKG_VERSION}, server.json: v${SERVER_VERSION}"
+          test "${GITHUB_REF_NAME}" = "v${PKG_VERSION}"
+          test "${GITHUB_REF_NAME}" = "v${SERVER_VERSION}"
       - run: npm run typecheck
       - run: npm run lint
       - run: npm test
@@ -74,7 +83,7 @@ jobs:
 
       - name: Upgrade npm CLI for OIDC Trusted Publishing
         run: |
-          npm install -g npm@latest
+          npm install -g npm@11
           node -v
           npm -v
 
@@ -107,14 +116,29 @@ jobs:
         run: |
           PKG_NAME="$(node -p "require('./package.json').name")"
           PKG_VERSION="$(node -p "require('./package.json').version")"
+          MCP_NAME="$(node -p "require('./server.json').name")"
+          MCP_VERSION="$(node -p "require('./server.json').version")"
           ENCODED_NAME="$(node -e "console.log(encodeURIComponent(process.argv[1]))" "${PKG_NAME}")"
+          ENCODED_MCP_NAME="$(node -e "console.log(encodeURIComponent(process.argv[1]))" "${MCP_NAME}")"
+          EXISTING_JSON="$(curl -fsS --connect-timeout 5 --max-time 15 "https://registry.modelcontextprotocol.io/v0/servers?search=${ENCODED_MCP_NAME}" 2>/dev/null || true)"
+          if [ -n "${EXISTING_JSON}" ] && node -e "const d = JSON.parse(process.argv[1]); const found = Array.isArray(d.servers) && d.servers.some((entry) => entry?.server?.name === process.argv[2] && entry?.server?.version === process.argv[3]); process.exit(found ? 0 : 1);" "${EXISTING_JSON}" "${MCP_NAME}" "${MCP_VERSION}"; then
+            echo "${MCP_NAME}@${MCP_VERSION} is already published on the Official MCP Registry; skipping publish."
+            exit 0
+          fi
           echo "Waiting for npm registry propagation for ${PKG_NAME}@${PKG_VERSION}..."
           propagated=false
-          for attempt in $(seq 1 24); do
-            if curl -fsS "https://registry.npmjs.org/${ENCODED_NAME}/${PKG_VERSION}" >/dev/null 2>&1; then
-              echo "npm registry propagated on attempt ${attempt}."
-              propagated=true
-              break
+          for attempt in $(seq 1 60); do
+            PACKUMENT_JSON="$(curl -fsS --connect-timeout 5 --max-time 15 -H 'Cache-Control: no-cache' "https://registry.npmjs.org/${ENCODED_NAME}/${PKG_VERSION}" 2>/dev/null || true)"
+            if [ -n "${PACKUMENT_JSON}" ]; then
+              TARBALL_URL="$(node -e "try { const d = JSON.parse(process.argv[1]); console.log(d.dist?.tarball ?? ''); } catch {}" "${PACKUMENT_JSON}")"
+              if [ -n "${TARBALL_URL}" ]; then
+                TARBALL_STATUS="$(curl -sSIL -o /dev/null -w '%{http_code}' --connect-timeout 5 --max-time 15 -H 'Cache-Control: no-cache' "${TARBALL_URL}" || echo 000)"
+                if [ "${TARBALL_STATUS}" = "200" ]; then
+                  echo "npm registry and tarball propagated on attempt ${attempt}."
+                  propagated=true
+                  break
+                fi
+              fi
             fi
             sleep 10
           done

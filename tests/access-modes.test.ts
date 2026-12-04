@@ -243,6 +243,8 @@ describe('access modes (basic, medium, pro, ultra)', () => {
       const unsetLoaded = loadEnvConfig(baseApiEnv());
       expect(unsetLoaded.accessMode).toBe('basic');
       expect(unsetLoaded.accessModeExplicit).toBe(false);
+      expect(unsetLoaded.dynamicToolsets).toBe(true);
+      expect([...unsetLoaded.enabledToolsets]).toEqual(['core', 'knowledge']);
       expect(unsetLoaded.defaultPolicy.allowWrite).toBe(false);
       expect(unsetLoaded.defaultPolicy.allowSystem).toBe(false);
       expect(unsetLoaded.defaultPolicy.allowDestructive).toBe(false);

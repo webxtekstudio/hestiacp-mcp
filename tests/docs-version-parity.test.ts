@@ -71,13 +71,17 @@ describe('docs, SVGs, and manifest version/count parity', () => {
     }
   });
 
-  async function countToolsForMode(mode: AccessMode): Promise<number> {
+  async function countToolsForMode(
+    mode: AccessMode,
+    toolsets?: string,
+  ): Promise<number> {
     const registry = TargetRegistry.fromEnv({
       HESTIACP_TRANSPORT: 'ssh',
       HESTIACP_SSH_HOST: '203.0.113.50',
       HESTIACP_SSH_USER: 'root',
       HESTIACP_SSH_EXEC_MODE: 'direct',
       HESTIACP_MODE: mode,
+      ...(toolsets !== undefined ? { HESTIACP_TOOLSETS: toolsets } : {}),
     });
     const server = createHestiaMcpServer({
       registry,
@@ -97,7 +101,7 @@ describe('docs, SVGs, and manifest version/count parity', () => {
     return listed.tools.length;
   }
 
-  it('keeps package.json, server.json, SECURITY.md, and all diagram SVGs on the same version', () => {
+  it('keeps package.json, server.json, and SECURITY.md on the same version while keeping SVGs versionless', () => {
     const pkg = JSON.parse(readUtf8('package.json')) as PackageJsonShape;
     const version = pkg.version;
     expect(version).toMatch(/^\d+\.\d+\.\d+$/);
@@ -122,16 +126,18 @@ describe('docs, SVGs, and manifest version/count parity', () => {
     const diagramSvgs = ['architecture-flow.svg', 'modes-flow.svg', 'security-flow.svg'];
     for (const fileName of diagramSvgs) {
       const svgContent = readUtf8(path.join('docs', 'assets', fileName));
-      expect(svgContent, `${fileName} must display V${version}`).toContain(`V${version}`);
+      expect(svgContent, `${fileName} must not contain hardcoded package version V${version}`).not.toContain(
+        `V${version}`,
+      );
 
-      const semverMatches = [...svgContent.matchAll(/\b[vV](\d+\.\d+\.\d+)\b/g)].map(
+      const semverMatches = [...svgContent.matchAll(/(?<!\d\.)\b[vV]?(\d+\.\d+\.\d+)\b(?!\.\d)/g)].map(
         (match) => match[1],
       );
       for (const foundVersion of semverMatches) {
         if (foundVersion === VERIFIED_HESTIA_VERSION) {
           continue;
         }
-        expect(foundVersion, `${fileName} contains stale version V${foundVersion}`).toBe(version);
+        expect.fail(`${fileName} must not contain hardcoded package patch version (${foundVersion})`);
       }
     }
   });
@@ -143,7 +149,10 @@ describe('docs, SVGs, and manifest version/count parity', () => {
       pro: await countToolsForMode('pro'),
       ultra: await countToolsForMode('ultra'),
     };
+    const basicAllCount = await countToolsForMode('basic', 'all');
 
+    expect(counts.basic).toBe(42);
+    expect(basicAllCount).toBe(101);
     for (const mode of ACCESS_MODES) {
       expect(counts[mode]).toBeGreaterThan(0);
     }
@@ -164,6 +173,10 @@ describe('docs, SVGs, and manifest version/count parity', () => {
           `${relPath} must reflect live ${mode} count (${String(counts[mode])})`,
         ).toContain(String(counts[mode]));
       }
+      expect(
+        content,
+        `${relPath} must reflect full basic (all) count (${String(basicAllCount)})`,
+      ).toContain(String(basicAllCount));
     }
 
     const archSvg = readUtf8('docs/assets/architecture-flow.svg');

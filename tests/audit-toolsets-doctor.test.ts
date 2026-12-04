@@ -317,6 +317,18 @@ describe('audit-log, toolsets, executor wiring, and CLI doctor', () => {
       });
       expect(envDynamicFlag.isDynamicToolsetsEnabled()).toBe(true);
       expect(envDynamicFlag.isToolsetEnabled('serverops')).toBe(true);
+
+      const defaultBasicFromTargetsEnv = TargetRegistry.fromTargets(makePolicy(), [makeApiTarget()], {
+        env: {},
+      });
+      expect(defaultBasicFromTargetsEnv.isDynamicToolsetsEnabled()).toBe(true);
+      expect([...defaultBasicFromTargetsEnv.getEnabledToolsets()]).toEqual(['core', 'knowledge']);
+
+      const explicitAllFromTargetsEnv = TargetRegistry.fromTargets(makePolicy(), [makeApiTarget()], {
+        env: { HESTIACP_TOOLSETS: 'all' },
+      });
+      expect(explicitAllFromTargetsEnv.isDynamicToolsetsEnabled()).toBe(false);
+      expect(explicitAllFromTargetsEnv.getEnabledToolsets().size).toBe(TOOLSET_NAMES.length);
     });
   });
 

@@ -392,10 +392,12 @@ describe('wordpress optional addon toolset', () => {
     const rotateCmd = executedCmds.find((c) => c.includes('private_backups')) ?? '';
     expect(rotateCmd).toContain('random_bytes');
     expect(rotateCmd).toContain('umask 077');
-    expect(rotateCmd).toContain('/home/wpuser/private_backups/wp-config.php.mcp.XXXXXX');
+    expect(rotateCmd).toContain('${stage_dir}/wp-config.php.mcp.XXXXXX');
+    expect(rotateCmd).not.toContain('/home/wpuser/private_backups/wp-config.php.mcp.XXXXXX');
     expect(rotateCmd).toContain('chmod 0600 "$tmpcfg"');
     expect(rotateCmd).not.toContain('public_html/wp-config.php.mcp.XXXXXX');
     expect(rotateCmd).toContain('"$php_bin" -l "$tmpcfg"');
+    expect(rotateCmd).toContain('run_as_user_script');
     expect(JSON.stringify(rotatedRes)).not.toContain('AUTH_KEY');
   });
 });

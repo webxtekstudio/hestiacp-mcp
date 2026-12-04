@@ -83,12 +83,22 @@ export function parseToolsets(raw?: string): ReadonlySet<ToolsetName> {
   return selected;
 }
 
+export interface ParseToolsetConfigOptions {
+  readonly defaultToDynamicWhenUnset?: boolean;
+}
+
 /**
  * Parses both enabled toolsets and whether dynamic runtime toolset toggling is active.
  */
-export function parseToolsetConfig(raw?: string, dynamicEnv?: boolean): ParsedToolsetConfig {
+export function parseToolsetConfig(
+  raw?: string,
+  dynamicEnv?: boolean,
+  options: ParseToolsetConfigOptions = {},
+): ParsedToolsetConfig {
+  const isUnset = raw === undefined || raw.trim().length === 0;
+  const effectiveRaw = isUnset && options.defaultToDynamicWhenUnset ? 'dynamic' : raw;
   return {
-    enabledToolsets: parseToolsets(raw),
-    dynamicMode: isDynamicToolsetMode(raw, dynamicEnv),
+    enabledToolsets: parseToolsets(effectiveRaw),
+    dynamicMode: isDynamicToolsetMode(effectiveRaw, dynamicEnv),
   };
 }

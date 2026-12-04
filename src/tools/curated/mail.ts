@@ -20,7 +20,8 @@ const MAIL_TOOLS: readonly CuratedToolDefinition[] = [
     kind: 'user',
     name: 'hestia_list_mail_domains',
     title: 'List Mail Domains',
-    description: 'List mail domains owned by a HestiaCP user via v-list-mail-domains.',
+    description:
+      'List all mail domains owned by a HestiaCP user with antispam, antivirus, DKIM, and catchall flags via v-list-mail-domains. Use when discovering mail domains for a user; prefer hestia_list_mail_accounts to list mailboxes under one domain or hestia_get_mail_domain_dkim_dns for DKIM DNS records. Returns { ok, targetId, command, data (map keyed by mail domain) }.',
     commandName: 'v-list-mail-domains',
   },
   {
@@ -28,7 +29,7 @@ const MAIL_TOOLS: readonly CuratedToolDefinition[] = [
     name: 'hestia_list_mail_accounts',
     title: 'List Mail Accounts',
     description:
-      'List mail accounts for a specific mail domain owned by a HestiaCP user via v-list-mail-accounts. Mailbox password hashes (MD5) are automatically redacted.',
+      'List all mailboxes in a HestiaCP mail domain with quotas, forward/autoreply flags, and status via v-list-mail-accounts (MD5 password hashes are automatically redacted). Use when browsing all accounts on a mail domain; prefer hestia_get_mail_account for full alias/quota/forward details of one mailbox or hestia_mail_forward_audit (toolkit) for forward policy compliance. Returns { ok, targetId, command, data (map keyed by mailbox name) }.',
     commandName: 'v-list-mail-accounts',
   },
   {
@@ -36,7 +37,7 @@ const MAIL_TOOLS: readonly CuratedToolDefinition[] = [
     name: 'hestia_get_mail_domain_ssl',
     title: 'Get Mail Domain SSL Details',
     description:
-      'Read SSL certificate metadata for a specific mail domain via v-list-mail-domain-ssl. Private keys (KEY) are automatically redacted.',
+      'Read SSL/TLS certificate metadata for a specific mail domain via v-list-mail-domain-ssl with private keys (KEY) automatically redacted. Use when inspecting mail-domain TLS metadata stored in HestiaCP; prefer hestia_get_web_domain_ssl for web vhost certificates or hestia_ssl_expiry_audit (diagnostics) for live endpoint expiry checks. Returns { ok, targetId, command, data (redacted SSL certificate record) }.',
     commandName: 'v-list-mail-domain-ssl',
     redactPrivateKeys: true,
   },
@@ -45,7 +46,7 @@ const MAIL_TOOLS: readonly CuratedToolDefinition[] = [
     name: 'hestia_get_mail_domain_dkim_dns',
     title: 'Get Mail Domain DKIM DNS Records',
     description:
-      'Read DKIM public DNS TXT records for a specific mail domain via v-list-mail-domain-dkim-dns.',
+      'Read DKIM public DNS TXT records configured in HestiaCP for a specific mail domain via v-list-mail-domain-dkim-dns. Use when verifying or copying expected DKIM DNS keys; prefer hestia_mail_deliverability_audit (serverops) for live DNS SPF/DKIM/DMARC/DNSBL checks. Returns { ok, targetId, command, data (DKIM selector and TXT record) }.',
     commandName: 'v-list-mail-domain-dkim-dns',
   },
 ];
@@ -61,7 +62,7 @@ export function registerMailCuratedTools(server: McpServer, executor: HestiaExec
     {
       title: 'Get Mail Account Details',
       description:
-        'Read detailed configuration, aliases, and quota metadata for a specific mailbox via v-list-mail-account. Mailbox password hashes (MD5) are automatically redacted.',
+        'Read detailed configuration, aliases, forwarders, autoreply state, and quota usage for one specific mailbox via v-list-mail-account (MD5 password hashes are automatically redacted). Use when inspecting a single known mailbox; prefer hestia_list_mail_accounts to enumerate all mailboxes on the domain or hestia_mail_forward_audit (toolkit) for forward policy compliance. Returns { ok, targetId, command, data (single mailbox record) }.',
       inputSchema: z.object({
         user: ARG_VALIDATORS.user.describe('HestiaCP account username.'),
         domain: ARG_VALIDATORS.domain.describe('Mail domain name owned by the user.'),

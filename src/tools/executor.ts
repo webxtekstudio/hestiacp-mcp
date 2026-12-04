@@ -187,10 +187,15 @@ export interface HestiaExecutor {
 const FORCE_JSON_SENSITIVE_COMMANDS = new Set<string>([
   'v-list-sys-config',
   'v-list-user',
+  'v-list-users',
   'v-list-mail-account',
   'v-list-mail-accounts',
   'v-list-web-domain-ssl',
   'v-list-mail-domain-ssl',
+  'v-list-database-host',
+  'v-list-database-hosts',
+  'v-list-backup-host',
+  'v-list-backup-host-restic',
 ]);
 
 const SSL_PRIVATE_KEY_COMMANDS = new Set<string>([
