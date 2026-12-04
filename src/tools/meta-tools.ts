@@ -19,6 +19,7 @@ import {
 } from '../platform/profile.js';
 import { TOOL_OUTPUT_SCHEMAS } from '../protocol/output-schemas.js';
 import type { DynamicToolsetManager } from '../protocol/toolset-manager.js';
+import { PROMPT_COUNT } from '../prompts/register-prompts.js';
 import { MCP_APP_RESOURCE_COUNT } from '../ui/mcp-apps.js';
 import { countCuratedMutationTools, CURATED_TOOL_COUNT } from './curated/index.js';
 import { DIAGNOSTIC_TOOL_COUNT } from './diagnostics.js';
@@ -26,6 +27,7 @@ import type { HestiaExecutor } from './executor.js';
 import { FORENSICS_TOOL_COUNT } from './forensics.js';
 import { GUIDE_TOOL_COUNT } from './guide-tool.js';
 import { HOST_ACCESS_TOOL_COUNT } from './host/access-inventory.js';
+import { GUIDED_HARDENING_TOOL_COUNT } from './host/guided-hardening.js';
 import {
   countHostHygieneMutationTools,
   HOST_HYGIENE_READ_TOOL_COUNT,
@@ -408,6 +410,8 @@ export function registerMetaTools(
       const effectiveCaps = registry.getEffectiveSurfaceCapabilities();
       const overlay = registry.getOverlay();
       const dynamicToolsets = registry.isDynamicToolsetsEnabled();
+      const accessMode = registry.getAccessMode();
+      const accessModeExplicit = registry.isAccessModeExplicit();
       const toolsetManager = options?.toolsetManager;
 
       let coreEnabled: boolean;
@@ -474,7 +478,8 @@ export function registerMetaTools(
           ADVISOR_TOOL_COUNT +
           HOST_ACCESS_TOOL_COUNT +
           HOST_TUNING_TOOL_COUNT +
-          HOST_HYGIENE_READ_TOOL_COUNT
+          HOST_HYGIENE_READ_TOOL_COUNT +
+          GUIDED_HARDENING_TOOL_COUNT
         : 0;
       const hostMutationTools = hostMutationsActive
         ? countHostMutationTools(effectiveCaps) + countHostHygieneMutationTools(effectiveCaps)
@@ -568,6 +573,8 @@ export function registerMetaTools(
           guideCount: overlay.guides.length,
         },
         surface: {
+          accessMode,
+          accessModeExplicit,
           enabledToolsets,
           curatedTools: curatedReadTools + curatedMutationTools,
           curatedReadTools,
@@ -588,6 +595,7 @@ export function registerMetaTools(
           wordpressMutationTools,
           wordpressTools,
           overlayTools,
+          prompts: PROMPT_COUNT,
           totalTools,
           readOnlySurfaceOnly,
           elicitationSupportedByClient,
@@ -616,6 +624,7 @@ export function registerMetaTools(
 
       const text = [
         `HestiaCP Catalog: ${catalog.total} commands (verified ${catalog.verifiedHestiaVersion})`,
+        `Access Mode: ${accessMode} (explicit=${accessModeExplicit}) | Prompts: ${PROMPT_COUNT}`,
         `Surface: ${totalTools} total tools (${curatedReadTools} curated read, ${curatedMutationTools} curated mutation, ${diagnosticTools} diagnostics, ${forensicsTools} forensics, ${serverOpsTools} serverops, ${hostReadTools} host read, ${hostMutationTools} host mutation, ${metaTools} meta, ${toolkitReadTools + toolkitMutationTools} toolkit, ${upgradeTools} upgrade, ${guideTools} guide, ${wordpressTools} wordpress, ${overlayTools} overlay)`,
         `Enabled Toolsets: ${enabledToolsets.join(', ')}`,
         `Default Target: ${registry.getDefaultTargetId()} | Default Policy: write=${defaultPolicy.allowWrite}, destructive=${defaultPolicy.allowDestructive}, system=${defaultPolicy.allowSystem}, nonInteractiveConfirm=${defaultPolicy.allowNonInteractiveConfirm}, unverifiedVersion=${defaultPolicy.allowUnverifiedVersion}`,

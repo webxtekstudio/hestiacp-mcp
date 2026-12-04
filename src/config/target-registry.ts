@@ -7,6 +7,7 @@ import {
   type HttpServerEnvConfig,
   type TargetConfig,
 } from './env.js';
+import { deriveAccessModeFromPolicy, type DerivedAccessMode } from './modes.js';
 import { EMPTY_OVERLAY_CONFIG, loadOverlayDir, type OverlayConfig } from './overlay.js';
 import { loadServersFile } from './servers-file.js';
 import {
@@ -38,6 +39,7 @@ export interface TargetRegistryOptions {
   readonly dynamicToolsets?: boolean;
   readonly http?: HttpServerEnvConfig;
   readonly auditLogPath?: string;
+  readonly accessModeExplicit?: boolean;
   readonly env?: NodeJS.ProcessEnv;
 }
 
@@ -58,6 +60,7 @@ export class TargetRegistry {
   private readonly dynamicToolsets: boolean;
   private readonly http?: HttpServerEnvConfig;
   private readonly auditLogPath?: string;
+  private readonly accessModeExplicitValue: boolean;
 
   constructor(
     defaultPolicy: TargetPolicy,
@@ -65,6 +68,10 @@ export class TargetRegistry {
     options: TargetRegistryOptions = {},
   ) {
     this.defaultPolicy = defaultPolicy;
+    this.accessModeExplicitValue =
+      options.accessModeExplicit ??
+      (defaultPolicy.mode !== undefined ||
+        (options.env?.HESTIACP_MODE !== undefined && options.env.HESTIACP_MODE.trim() !== ''));
     this.overlay = options.overlay ?? EMPTY_OVERLAY_CONFIG;
     const rawToolsets = options.env?.HESTIACP_TOOLSETS;
     const envDynamic = parseEnvBooleanFlag(options.env?.HESTIACP_DYNAMIC_TOOLSETS);
@@ -117,6 +124,7 @@ export class TargetRegistry {
         dynamicToolsets: loaded.dynamicToolsets,
         http: loaded.http,
         auditLogPath: loaded.auditLogPath,
+        accessModeExplicit: loaded.accessModeExplicit,
       });
     }
 
@@ -128,6 +136,7 @@ export class TargetRegistry {
       dynamicToolsets: loaded.dynamicToolsets,
       http: loaded.http,
       auditLogPath: loaded.auditLogPath,
+      accessModeExplicit: loaded.accessModeExplicit,
     });
   }
 
@@ -179,6 +188,22 @@ export class TargetRegistry {
 
   getDefaultPolicy(): TargetPolicy {
     return this.defaultPolicy;
+  }
+
+  get accessMode(): DerivedAccessMode {
+    return deriveAccessModeFromPolicy(this.getEffectiveSurfaceCapabilities());
+  }
+
+  get accessModeExplicit(): boolean {
+    return this.accessModeExplicitValue;
+  }
+
+  getAccessMode(): DerivedAccessMode {
+    return this.accessMode;
+  }
+
+  isAccessModeExplicit(): boolean {
+    return this.accessModeExplicitValue;
   }
 
   getEnabledToolsets(): ReadonlySet<ToolsetName> {

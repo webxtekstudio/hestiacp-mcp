@@ -41,9 +41,10 @@ function formatHelpText(serverVersion: string): string {
     '  hestiacp-mcp --help | -h         Print this help text and exit',
     '',
     'Init options:',
+    '  --mode <mode>                    REQUIRED: basic | medium | pro | ultra',
     '  --client <name>                  claude | cursor | vscode | codex | generic (default: generic)',
     '  --transport <kind>               ssh | api (default: ssh)',
-    '  --toolsets <value>               minimal | ops | all | dynamic | comma-separated list (default: ops)',
+    '  --toolsets <value>               minimal | ops | all | dynamic | comma-separated list (default: ops/all)',
     '  --target <id>                    Target identifier (default: default)',
     '  --json                           Emit machine-readable JSON output',
     '',
@@ -52,6 +53,7 @@ function formatHelpText(serverVersion: string): string {
     '  --probe                          Run strictly read-only target version and platform probes',
     '  --security                       Run offline security posture audit (permissions, keys, flags)',
     '  --print-sudoers                  Print 100% literal sudoers rules for SSH sudo mode',
+    '  --mode <mode>                    Access mode preset for --print-sudoers (basic | medium | pro | ultra)',
     '  --target <id>                    Target identifier for --print-sudoers (with --probe)',
     '  --user <name>                    Service username for --print-sudoers (default: hestia-mcp)',
     '  --include-mutations              Uncomment opt-in system mutation rules in --print-sudoers',
@@ -60,6 +62,8 @@ function formatHelpText(serverVersion: string): string {
     '  --include-overlay                Uncomment HESTIACP_OVERLAY_DIR literal rules in --print-sudoers',
     '',
     'Key environment variables:',
+    '  HESTIACP_MODE                    "basic" | "medium" | "pro" | "ultra" (default: basic, read-only)',
+    '  HESTIACP_REQUIRE_MODE            "true" to require explicit HESTIACP_MODE at startup',
     '  HESTIACP_TRANSPORT               "api" or "ssh"',
     '  HESTIACP_SERVERS_FILE            Multi-target JSON config path (0600/0400 on POSIX)',
     '  HESTIACP_TOOLSETS                "all" (default), "minimal", "ops", "dynamic", or comma-separated toolsets',
@@ -111,6 +115,14 @@ async function main(): Promise<void> {
   }
 
   const registry = TargetRegistry.fromEnv(process.env);
+  const quietStartup =
+    process.argv.slice(2).includes('--quiet') ||
+    process.env.HESTIACP_QUIET?.trim().toLowerCase() === 'true';
+  if (!registry.accessModeExplicit && !quietStartup) {
+    logStderr(
+      `Warning: HESTIACP_MODE is unset; defaulting to "${registry.accessMode}" posture. Set HESTIACP_MODE=basic|medium|pro|ultra (or run hestiacp-mcp init --mode <mode>).`,
+    );
+  }
   const httpFlag = process.argv.slice(2).includes('--http');
   const httpConfig = registry.getHttpConfig();
   const httpEnabled = httpFlag || Boolean(httpConfig?.enabled);

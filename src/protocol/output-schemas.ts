@@ -369,6 +369,54 @@ export const TOOL_OUTPUT_SCHEMAS = {
     findings: z.array(z.record(z.string(), z.unknown())).optional(),
     warnings: z.array(z.string()).optional(),
   }),
+
+  hestia_port_exposure_audit: makeStructuredOutputSchema({
+    transport: z.enum(['api', 'ssh']).optional(),
+    profile: z.string().optional(),
+    exposureScore: z.number().min(0).max(100).optional(),
+    grade: z.enum(['secure', 'needs_review', 'exposed']).optional(),
+    listeningPorts: z.array(z.record(z.string(), z.unknown())).optional(),
+    findings: z.array(z.record(z.string(), z.unknown())).optional(),
+    recommendations: z
+      .array(z.union([z.string(), z.record(z.string(), z.unknown())]))
+      .optional(),
+  }),
+
+  hestia_guided_hardening_plan: makeStructuredOutputSchema({
+    transport: z.enum(['api', 'ssh']).optional(),
+    profile: z.string().optional(),
+    toolkitInstalled: z.boolean().optional(),
+    score: z.number().min(0).max(100).optional(),
+    phases: z
+      .union([
+        z.array(z.record(z.string(), z.unknown())),
+        z.record(z.string(), z.unknown()),
+      ])
+      .optional(),
+    workflow: z
+      .union([
+        z.array(z.unknown()),
+        z.record(z.string(), z.unknown()),
+      ])
+      .optional(),
+  }),
+
+  hestia_upgrade_impact_plan: makeStructuredOutputSchema({
+    transport: z.enum(['api', 'ssh']).optional(),
+    overallRisk: z.string().optional(),
+    summary: z.record(z.string(), z.unknown()).optional(),
+    packages: z.array(z.record(z.string(), z.unknown())).optional(),
+    hestiaUpdates: z
+      .union([z.record(z.string(), z.unknown()), z.array(z.unknown())])
+      .optional(),
+    phpVersions: z
+      .union([z.record(z.string(), z.unknown()), z.array(z.unknown())])
+      .optional(),
+    preflightWarnings: z.array(z.string()).optional(),
+    checklist: z
+      .array(z.union([z.string(), z.record(z.string(), z.unknown())]))
+      .optional(),
+  }),
 } as const;
 
 export type StructuredOutputToolName = keyof typeof TOOL_OUTPUT_SCHEMAS;

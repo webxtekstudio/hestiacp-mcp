@@ -274,7 +274,7 @@ describe('Wave 4A ServerOps versatility extensions', () => {
   it('updates tool counts (+1 each) and exposes all 3 new read-only tools', async () => {
     expect(DIAGNOSTIC_TOOL_COUNT).toBe(6);
     expect(FORENSICS_TOOL_COUNT).toBe(11);
-    expect(SERVEROPS_TOOL_COUNT).toBe(16);
+    expect(SERVEROPS_TOOL_COUNT).toBe(17);
 
     const { client } = await setupFullSshTools({
       handler: () => ({ exitCode: 0, stdout: '', stderr: '' }),
@@ -284,6 +284,7 @@ describe('Wave 4A ServerOps versatility extensions', () => {
     expect(names).toContain('hestia_backup_archive_inspect');
     expect(names).toContain('hestia_web_template_audit');
     expect(names).toContain('hestia_postgres_health');
+    expect(names).toContain('hestia_port_exposure_audit');
 
     for (const toolName of [
       'hestia_backup_archive_inspect',

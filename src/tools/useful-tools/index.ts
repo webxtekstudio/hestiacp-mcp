@@ -21,3 +21,7 @@ export {
   registerUpgradeAssistantTools,
   UPGRADE_ASSISTANT_TOOL_COUNT,
 } from './upgrade-assistant.js';
+export {
+  registerUpgradeImpactTool,
+  UPGRADE_IMPACT_TOOL_COUNT,
+} from './upgrade-impact.js';

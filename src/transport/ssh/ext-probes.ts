@@ -24,6 +24,8 @@ export const EXT_PROBE_IDS = {
   httpSecurityAudit: 'ext.http_security_audit',
   mariadbSizeBreakdown: 'ext.mariadb_size_breakdown',
   phpFpmPoolConfig: 'ext.php_fpm_pool_config',
+  portExposureAudit: 'ext.port_exposure_audit',
+  upgradeImpactProbe: 'ext.upgrade_impact_probe',
 } as const;
 
 const NONCE_REGEX = /^[0-9a-f]{8,32}$/;
@@ -82,6 +84,14 @@ export interface MariadbSizeBreakdownParams {
 }
 
 export interface PhpFpmPoolConfigParams {
+  readonly nonce: string;
+}
+
+export interface PortExposureAuditParams {
+  readonly nonce: string;
+}
+
+export interface UpgradeImpactProbeParams {
   readonly nonce: string;
 }
 
@@ -688,6 +698,65 @@ function buildPhpFpmPoolConfigCommand(
   ].join('; ');
 }
 
+function buildPortExposureAuditCommand(
+  params: PortExposureAuditParams,
+  profile: PlatformProfile,
+  context: SshProbeBuildContext,
+): string {
+  const ssBin = resolveProbeBinary(profile, 'ss');
+  const ipBin = resolveProbeBinary(profile, 'ip');
+  const ip6tablesBin = resolveProbeBinary(profile, 'ip6tables');
+  const nftBin = resolveProbeBinary(profile, 'nft');
+  const headBin = resolveProbeBinary(profile, 'head');
+  const qNonce = posixQuote(params.nonce);
+
+  // Only ip6tables -S INPUT and nft list tables ip6 are listed in literal sudoers;
+  // all other reads run unprivileged with 2>/dev/null || true to avoid denied sudo emails.
+  const ip6tablesCmd = formatProbePrivilegeCommand(context.execMode, `${ip6tablesBin} -S INPUT`);
+  const nftIp6Cmd = formatProbePrivilegeCommand(context.execMode, `${nftBin} list tables ip6`);
+
+  return [
+    `printf '%s\\n' "---PORT_EXPOSURE_META:${params.nonce}---"`,
+    `echo "EXEC_MODE=${context.execMode}"`,
+    `printf '%s\\n' "---PORT_EXPOSURE_SOCKETS:${params.nonce}---"`,
+    `(${ssBin} -tuln 2>/dev/null || true) | ${headBin} -n 250`,
+    `printf '%s\\n' "---PORT_EXPOSURE_IPV6_ADDR:${params.nonce}---"`,
+    `(${ipBin} -6 -o addr show scope global 2>/dev/null | ${headBin} -n 20 || true)`,
+    `printf '%s\\n' "---PORT_EXPOSURE_IPV6_GUARD:${params.nonce}---"`,
+    `(${ip6tablesCmd} 2>/dev/null | ${headBin} -n 40 || true); (${nftIp6Cmd} 2>/dev/null | ${headBin} -n 20 || true); (${nftBin} list tables inet 2>/dev/null | ${headBin} -n 20 || true)`,
+    `printf 'PORT_EXPOSURE_NONCE=%s\\n' ${qNonce}`,
+  ].join('; ');
+}
+
+function buildUpgradeImpactProbeCommand(
+  params: UpgradeImpactProbeParams,
+  profile: PlatformProfile,
+): string {
+  const aptGetBin = resolveProbeBinary(profile, 'apt-get');
+  const aptMarkBin = resolveProbeBinary(profile, 'apt-mark');
+  const grepBin = resolveProbeBinary(profile, 'grep');
+  const headBin = resolveProbeBinary(profile, 'head');
+  const dfBin = resolveProbeBinary(profile, 'df');
+  const qNonce = posixQuote(params.nonce);
+
+  // Zero sudo -n calls and no set -f so /etc/apt/apt.conf.d/ reads work unprivileged.
+  return [
+    `printf '%s\\n' "---UPGRADE_APT_SIM:${params.nonce}---"`,
+    `if [ -x ${posixQuote(aptGetBin)} ] || command -v apt-get >/dev/null 2>&1; then echo "APT_AVAILABLE=yes"; (${aptGetBin} -s upgrade 2>/dev/null | ${grepBin} -E '^(Inst |[0-9]+ upgraded)' | ${headBin} -n 300 || true); else echo "APT_AVAILABLE=no"; fi`,
+    `printf '%s\\n' "---UPGRADE_HOLDS:${params.nonce}---"`,
+    `(${aptMarkBin} showhold 2>/dev/null | ${headBin} -n 100 || true)`,
+    `printf '%s\\n' "---UPGRADE_DPKG_AUDIT:${params.nonce}---"`,
+    `(dpkg --audit 2>&1 | ${headBin} -n 50 || true)`,
+    `printf '%s\\n' "---UPGRADE_APT_CONF:${params.nonce}---"`,
+    `if [ -f /etc/apt/apt.conf.d/99-keep-custom-configs ] && [ ! -L /etc/apt/apt.conf.d/99-keep-custom-configs ]; then echo "KEEP_CUSTOM_FILE=yes"; else echo "KEEP_CUSTOM_FILE=no"; fi; (${grepBin} -rlE 'force-confold' /etc/apt/apt.conf.d/ 2>/dev/null | ${headBin} -n 20 || true)`,
+    `printf '%s\\n' "---UPGRADE_DISK_DF:${params.nonce}---"`,
+    `(${dfBin} -Pm / /boot 2>/dev/null || ${dfBin} -Pm / 2>/dev/null || true)`,
+    `printf '%s\\n' "---UPGRADE_REBOOT:${params.nonce}---"`,
+    `([ -f /var/run/reboot-required ] && echo "REBOOT_REQUIRED=yes" || echo "REBOOT_REQUIRED=no"); if [ -r /var/run/reboot-required.pkgs ] && [ ! -L /var/run/reboot-required.pkgs ]; then ${headBin} -n 50 /var/run/reboot-required.pkgs 2>/dev/null || true; fi`,
+    `printf 'UPGRADE_IMPACT_NONCE=%s\\n' ${qNonce}`,
+  ].join('; ');
+}
+
 let registered = false;
 
 /**
@@ -797,6 +866,24 @@ export function registerExtProbes(): void {
     allowRetry: true,
     parseParams: parseNonceOnlyParams,
     buildCommand: buildPhpFpmPoolConfigCommand,
+  });
+
+  registerSshProbe<PortExposureAuditParams>({
+    id: EXT_PROBE_IDS.portExposureAudit,
+    description: 'Inspect listening sockets (ss -tuln), global IPv6 addresses, and directly readable nft/ip6tables IPv6 firewall state',
+    readOnly: true,
+    allowRetry: true,
+    parseParams: parseNonceOnlyParams,
+    buildCommand: buildPortExposureAuditCommand,
+  });
+
+  registerSshProbe<UpgradeImpactProbeParams>({
+    id: EXT_PROBE_IDS.upgradeImpactProbe,
+    description: 'Simulate APT upgrades, inspect dpkg audit, package holds, force-confold guards, /boot disk space, and reboot-required state',
+    readOnly: true,
+    allowRetry: true,
+    parseParams: parseNonceOnlyParams,
+    buildCommand: buildUpgradeImpactProbeCommand,
   });
 }
 

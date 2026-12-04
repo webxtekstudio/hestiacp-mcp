@@ -13,6 +13,7 @@ import { createHestiaExecutor, type TransportFactory } from './tools/executor.js
 import { registerForensicsTools } from './tools/forensics.js';
 import { registerGuideTool } from './tools/guide-tool.js';
 import { registerHostAccessInventoryTool } from './tools/host/access-inventory.js';
+import { registerGuidedHardeningTool } from './tools/host/guided-hardening.js';
 import {
   registerHostHygieneMutationTools,
   registerHostHygieneReadTools,
@@ -117,6 +118,7 @@ export function createHestiaMcpServer(options: CreateHestiaMcpServerOptions): Mc
     registerHostAccessInventoryTool(hostServer, executor);
     registerHostTuningAdvisorTool(hostServer, executor);
     registerHostHygieneReadTools(hostServer, executor);
+    registerGuidedHardeningTool(hostServer, executor);
 
     registerUsefulTools(toolsetManager.forToolset(taskAwareServer, 'toolkit'), executor);
     registerUpgradeAssistantTools(toolsetManager.forToolset(taskAwareServer, 'upgrade'), executor);
@@ -178,6 +180,7 @@ export function createHestiaMcpServer(options: CreateHestiaMcpServerOptions): Mc
       registerHostAccessInventoryTool(taskAwareServer, executor);
       registerHostTuningAdvisorTool(taskAwareServer, executor);
       registerHostHygieneReadTools(taskAwareServer, executor);
+      registerGuidedHardeningTool(taskAwareServer, executor);
     }
     if (options.registry.isToolsetEnabled('host') && mutationsToolsetEnabled) {
       registerHostHygieneMutationTools(taskAwareServer, options.registry, executor);

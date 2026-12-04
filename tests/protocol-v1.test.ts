@@ -541,6 +541,11 @@ describe('protocol-v1: dynamic toolsets, logging, tasks, and output schemas', ()
       const { client } = await connectClientServer(server);
       const listed = await client.listTools();
 
+      expect(LONG_RUNNING_TASK_TOOLS.size).toBe(23);
+      expect(LONG_RUNNING_TASK_TOOLS.has('hestia_manage_web_php')).toBe(true);
+      expect(LONG_RUNNING_TASK_TOOLS.has('hestia_manage_webmail_client')).toBe(true);
+      expect(LONG_RUNNING_TASK_TOOLS.has('hestia_update_sys_hestia_all')).toBe(true);
+
       for (const toolName of LONG_RUNNING_TASK_TOOLS) {
         const listedTool = listed.tools.find((t) => t.name === toolName);
         if (listedTool) {
@@ -1115,6 +1120,7 @@ describe('protocol-v1: dynamic toolsets, logging, tasks, and output schemas', ()
     it('advertises valid outputSchema on McpServer and passes projectCallToolResult on ok=true and ok=false without stripping', async () => {
       const expectedTools = [
         'hestia_get_capabilities',
+        'hestia_guided_hardening_plan',
         'hestia_host_scorecard',
         'hestia_host_hardening_advisor',
         'hestia_ops_snapshot',
@@ -1141,8 +1147,11 @@ describe('protocol-v1: dynamic toolsets, logging, tasks, and output schemas', ()
         'hestia_http_security_audit',
         'hestia_db_size_breakdown',
         'hestia_php_fpm_pool_config',
+        'hestia_port_exposure_audit',
+        'hestia_upgrade_impact_plan',
       ] as const;
 
+      expect(expectedTools).toHaveLength(30);
       expect(Object.keys(TOOL_OUTPUT_SCHEMAS).sort()).toEqual([...expectedTools].sort());
 
       const server = new McpServer({ name: 'hestiacp-mcp-schemas', version: '1.0.0' });

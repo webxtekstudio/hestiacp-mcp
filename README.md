@@ -12,50 +12,65 @@
 [![Node.js >= 22](https://img.shields.io/badge/node-%3E%3D22-54ff8a?style=flat-square&labelColor=080c09&logo=node.js&logoColor=54ff8a)](https://nodejs.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-ffd24a?style=flat-square&labelColor=080c09)](./LICENSE)
 
-Clean-room TypeScript MCP (Model Context Protocol) server (`v1.1.2`) for **HestiaCP** (`1.10.10`) and **Linux host administration** over `stdio` (plus optional stateless Streamable HTTP via `--http`).
+Clean-room TypeScript MCP (Model Context Protocol) server (`v1.2.1`) for **HestiaCP** (`1.10.10`) and **Linux host administration** over `stdio` (plus optional stateless Streamable HTTP via `--http`).
 
-Fail-closed and read-only by default: zero shell interpolation, strict Zod validation, automatic secret redaction, human-in-the-loop confirmation for destructive/system actions, and multi-distro host intelligence across Debian and Ubuntu.
+Fail-closed and read-only (`basic` mode) by default: zero shell interpolation, strict Zod validation, automatic secret redaction, human-in-the-loop confirmation for system/destructive actions, and multi-distro host intelligence across Debian and Ubuntu.
 
 ## Quick Start in 30 Seconds
 
-**Requirements:** Node.js `>= 22.0.0` (or `ghcr.io/webxtekstudio/hestiacp-mcp:1.1.2`), plus OpenSSH (`ssh`) with key auth or HestiaCP REST API credentials.
+**Requirements:** Node.js `>= 22.0.0` (or `ghcr.io/webxtekstudio/hestiacp-mcp:1.2.1`), plus OpenSSH (`ssh`) with key auth or HestiaCP REST API credentials.
 
 ```bash
 npm install && npm run build
 
-# Generate a ready-to-paste client snippet (stdout-only, never reads secrets or writes disk)
-node dist/index.js init --client claude --transport ssh --toolsets ops
+# Mandatory --mode selection during onboarding (stdout-only, zero secrets read or disk writes)
+node dist/index.js init --mode basic --client claude --transport ssh --toolsets ops
 
-# Generate a 100% literal sudoers drop-in tailored to your SSH target
-node dist/index.js doctor --print-sudoers --probe
+# Generate a 100% literal sudoers drop-in tailored to your SSH target and mode
+node dist/index.js doctor --print-sudoers --probe --mode basic
 
-# Verify config, catalog, knowledge guides, and security posture
+# Verify config, mode posture, catalog, knowledge guides, and security checks
 node dist/index.js doctor --security --json
 ```
 
-Distributed on npm (`@webxtekstudio/hestiacp-mcp`), GHCR (`ghcr.io/webxtekstudio/hestiacp-mcp:1.1.2`), the Official MCP Registry (`server.json`, `io.github.webxtekstudio/hestiacp-mcp`), and indexed on [Glama](https://glama.ai/mcp/servers/josuetrindade/hestiacp-mcp).
+Omitting `--mode` in `hestiacp-mcp init` exits with status `1` and prints the 4-mode permission table (`basic`, `medium`, `pro`, `ultra`) so operators explicitly choose an access tier before generating client configs.
+
+Distributed on npm (`@webxtekstudio/hestiacp-mcp`), GHCR (`ghcr.io/webxtekstudio/hestiacp-mcp:1.2.1`), the Official MCP Registry (`server.json`, `io.github.webxtekstudio/hestiacp-mcp`), and indexed on [Glama](https://glama.ai/mcp/servers/josuetrindade/hestiacp-mcp).
+
+### Choose an Access Mode (`HESTIACP_MODE`)
+
+| Mode | Tools (`all`) | Policy Flags | Capabilities & Boundaries |
+| :--- | :--- | :--- | :--- |
+| `basic` **(default)** | `101` | Read-only (`allowWrite=false`, `allowSystem=false`, `allowDestructive=false`) | Auditing, SRE diagnostics, port exposure, upgrade impact plan, guided hardening advisor; zero mutations |
+| `medium` | `152` | `allowWrite=true` | `basic` + safe daily operations (web, mail, DNS, DB, FastCGI cache, quarantine, SSL, backups); excludes system & permanent deletions |
+| `pro` | `187` | `allowWrite=true`, `allowSystem=true` | `medium` + system SRE control plane (services, firewall, Fail2Ban, CrowdSec, PHP/webmail lifecycle, hardening apply) with human confirmation; excludes irreversible `delete_*` |
+| `ultra` | `208` | `allowWrite=true`, `allowSystem=true`, `allowDestructive=true` | Full lifecycle including permanent account/domain/mail/DB/backup deletions, guarded by Zod, confirmation tokens/elicitation, and 15 blocked helpers |
 
 ### Choose a Context Budget (`HESTIACP_TOOLSETS`)
 
-| Preset | Tools (Read-Only) | Best For |
+| Preset | Tools (Read-Only / `basic`) | Best For |
 | :--- | :--- | :--- |
-| `ops` **(recommended)** | `86` | Everyday SRE, diagnostics, forensics, ServerOps, host intelligence, upgrades, guides |
+| `ops` **(recommended)** | `89` | Everyday SRE, diagnostics, forensics, ServerOps, host intelligence, upgrades, guides |
 | `minimal` | `41` | Lean LLM context budgets (`core` HestiaCP read tools, `knowledge`, and 4 meta-tools) |
 | `dynamic` | `41` + `hestia_manage_toolsets` (`42` total) | Starts lean (`core`, `knowledge`) and toggles non-mutation toolsets at runtime |
-| `all` (default) | `98` (`149` `allowWrite`, `200` full opt-in) | Full surface including companion `toolkit` wrappers (`webxtekstudio/hestiacp-toolkit`) & `wordpress` addon |
+| `all` (default) | `101` (`152` `medium`, `187` `pro`, `208` `ultra`) | Full surface including companion `toolkit` wrappers (`webxtekstudio/hestiacp-toolkit`) & `wordpress` addon |
 
 Set `HESTIACP_TOOLSETS=ops`, `minimal`, or `dynamic` in your MCP client config to keep LLM token usage lean.
 
 ## What You Get
 
-- **526-Command Catalog + Curated Tools (`core` + meta-tools):** 36 curated read-only tools and 76 full-lifecycle mutation wrappers across users, web, FastCGI cache, FTP, SFTP jail, SSH keys, SSL, DNS, mail (forwards/autoreply/catchall/DKIM), databases, cron, and classic/Restic backups, plus `hestia_search_commands`, `hestia_describe_command`, `hestia_run_read`, `hestia_get_capabilities`, and `hestia_manage_toolsets` (`dynamic` mode).
-- **Host Intelligence & Hygiene (`host`, `diagnostics`, `forensics`):** Probes target OS (`Debian 12/13`, `Ubuntu 22.04/24.04/26.04`), `sudo` vs `sudo-rs`, GNU vs `uutils` coreutils, mail/DB stack, and 39 binaries once per session. Includes `hestia_host_hardening_advisor` (`HX-*` risk scoring including `HX-WEB-007` proxy real-IP hygiene, `acceptedChecks`, 2-way remediations), `hestia_host_access_inventory`, `hestia_host_tuning_advisor`, `hestia_host_hygiene_audit` (zombie processes, orphan docroots/vhosts, stale staging folders, empty debug logs, world-readable public logs), `hestia_docroot_exposure_scan`, `hestia_backup_freshness`, `hestia_backup_archive_inspect` (non-extracting `tar -tf` / Restic), `hestia_web_template_audit`, `hestia_php_error_digest`, and `systemd-analyze security`.
-- **Linux Host Control Plane (`host`):** 10 read-only SSH inspection/advisor tools (`systemd`, `journalctl`, `resources`, `network`, `schedule/apt`, `tls`, hardening advisor, access inventory, tuning advisor, hygiene audit) plus 6 opt-in control tools (`service_control`, `ids_ban_control`, `exim_queue_control`, `maintenance_cleanup`, `quarantine_docroot_artifacts`, `host_hygiene_cleanup`).
-- **Diagnostics, Forensics & SRE (`diagnostics`, `forensics`, `serverops`):** 33 read-only tools for bucketed (`50|100|200|500`) log tailing/fixed-string search, cross-log correlation, Exim4 & Postfix mail queues, CrowdSec/Fail2Ban, PHP-FPM/MariaDB/PostgreSQL health (`hestia_postgres_health`, `hestia_db_size_breakdown`, `hestia_php_fpm_pool_config`), metadata-only threat hunting and WordPress audits (`duplicateSalts`), `hestia_http_security_audit`, `hestia_vhost_http_probe`, `hestia_disk_usage_breakdown`, `hestia_dns_alignment_audit`, `hestia_host_scorecard`, `hestia_ops_snapshot` (v2), `hestia_ops_diff`, and `hestia_fleet_health_matrix`.
-- **Protocol v1.0, MCP Apps UI & Knowledge:** 27 typed `outputSchema` definitions, MCP Tasks (`tasks/create`, `tasks/get`, `tasks/list`, `tasks/result`, `tasks/cancel` with `execution.taskSupport: "optional"` on 20 long-running tools), RFC 5424 Logging (`logging/setLevel`), 3 sandboxed SEP-1865 `ui://` MCP Apps (Scorecard, Hardening Advisor, Fleet Matrix), `hestia_get_guide`, 22 static MCP Resources (`19` core/guides + `3` MCP Apps) + `hestia://knowledge/{topic}` template with `completion/complete`, `notifications/progress`, and 12 Prompts.
-- **Optional Addons (`toolkit`, `wordpress`, `upgrade`, `overlay`):** Auto-detects [webxtekstudio/hestiacp-toolkit](https://github.com/webxtekstudio/hestiacp-toolkit) over SSH, adds WordPress site inspection/xmlrpc/salt rotation (`wordpress`), checks upgrades (`upgrade`), and mounts private scripts/status files (`HESTIACP_OVERLAY_DIR`).
+- **526-Command Catalog + Curated Tools (`core` + meta-tools):** 36 curated read-only tools and 81 full-lifecycle mutation wrappers across users, web, PHP versions (`hestia_manage_web_php`, `hestia_change_sys_php`), webmail clients (`hestia_manage_webmail_client`, `hestia_set_pma_sso`), panel upgrades (`hestia_update_sys_hestia_all`), FastCGI cache, FTP, SFTP jail, SSH keys, SSL, DNS, mail (forwards/autoreply/catchall/DKIM), databases, cron, and classic/Restic backups, plus `hestia_search_commands`, `hestia_describe_command`, `hestia_run_read`, `hestia_get_capabilities`, and `hestia_manage_toolsets` (`dynamic` mode).
+- **Host Intelligence & Guided Hardening (`host`, `diagnostics`, `forensics`):** Probes target OS (`Debian 12/13`, `Ubuntu 22.04/24.04/26.04`), `sudo` vs `sudo-rs`, GNU vs `uutils` coreutils, mail/DB stack, and 39 binaries once per session. Includes `hestia_guided_hardening_plan` (3-phase profile-driven plan for `public_hosting`, `cloudflare_origin`, `wordpress_agency`, `web_only_no_mail`, `private_panel`), `hestia_host_hardening_advisor` (`HX-*` risk scoring including `HX-WEB-007`, `acceptedChecks`, 2-way remediations), `hestia_host_access_inventory`, `hestia_host_tuning_advisor`, `hestia_host_hygiene_audit`, `hestia_docroot_exposure_scan`, `hestia_backup_freshness`, `hestia_backup_archive_inspect`, `hestia_web_template_audit`, `hestia_php_error_digest`, and `systemd-analyze security`.
+- **Linux Host Control Plane (`host`):** 11 read-only SSH inspection/advisor tools plus 6 opt-in control tools (`service_control`, `ids_ban_control`, `exim_queue_control`, `maintenance_cleanup`, `quarantine_docroot_artifacts`, `host_hygiene_cleanup`).
+- **Diagnostics, Forensics & SRE (`diagnostics`, `forensics`, `serverops`):** 34 read-only tools including `hestia_port_exposure_audit` (live `ss -tuln` + IPv6/nftables vs HestiaCP firewall cross-check by security profile), bucketed (`50|100|200|500`) log tailing/fixed-string search, cross-log correlation, Exim4 & Postfix mail queues, CrowdSec/Fail2Ban, PHP-FPM/MariaDB/PostgreSQL health (`hestia_postgres_health`, `hestia_db_size_breakdown`, `hestia_php_fpm_pool_config`), metadata-only threat hunting and WordPress audits, `hestia_http_security_audit`, `hestia_vhost_http_probe`, `hestia_disk_usage_breakdown`, `hestia_dns_alignment_audit`, `hestia_host_scorecard`, `hestia_ops_snapshot` (v2), `hestia_ops_diff`, and `hestia_fleet_health_matrix`.
+- **Protocol v1.0, MCP Apps UI & Knowledge:** 30 typed `outputSchema` definitions, MCP Tasks (`tasks/create`, `tasks/get`, `tasks/list`, `tasks/result`, `tasks/cancel` with `execution.taskSupport: "optional"` on 23 long-running tools), RFC 5424 Logging (`logging/setLevel`), 3 sandboxed SEP-1865 `ui://` MCP Apps (Scorecard, Hardening Advisor, Fleet Matrix), `hestia_get_guide`, 22 static MCP Resources (`19` core/guides + `3` MCP Apps) + `hestia://knowledge/{topic}` template with `completion/complete`, `notifications/progress`, and 13 Prompts (including `hestia_guided_hardening_wizard`).
+- **Optional Addons (`toolkit`, `wordpress`, `upgrade`, `overlay`):** Auto-detects [webxtekstudio/hestiacp-toolkit](https://github.com/webxtekstudio/hestiacp-toolkit) over SSH, adds WordPress site inspection/xmlrpc/salt rotation (`wordpress`), checks upgrades & pre-upgrade package risk (`upgrade`: `hestia_upgrade_check`, `hestia_upgrade_verify_post`, `hestia_upgrade_impact_plan`), and mounts private scripts/status files (`HESTIACP_OVERLAY_DIR`).
 
-## Architecture & Security Flows
+## Architecture, Modes & Security Flows
+
+### Access Modes & Risk Tiers
+
+![Access Modes Overview](./docs/assets/modes-flow.svg)
 
 ### End-to-End Architecture & Transports
 
@@ -76,6 +91,7 @@ Set `HESTIACP_TOOLSETS=ops`, `minimal`, or `dynamic` in your MCP client config t
       "command": "npx",
       "args": ["-y", "@webxtekstudio/hestiacp-mcp"],
       "env": {
+        "HESTIACP_MODE": "basic",
         "HESTIACP_TRANSPORT": "ssh",
         "HESTIACP_SSH_HOST": "203.0.113.10",
         "HESTIACP_SSH_USER": "hestia-mcp",
@@ -93,6 +109,7 @@ Set `HESTIACP_TOOLSETS=ops`, `minimal`, or `dynamic` in your MCP client config t
 ### Option B: HestiaCP REST API
 
 ```bash
+export HESTIACP_MODE=basic
 export HESTIACP_TRANSPORT=api
 export HESTIACP_API_URL=https://panel.example.com:8083
 export HESTIACP_ACCESS_KEY=your_access_key
@@ -105,30 +122,32 @@ export HESTIACP_TOOLSETS=ops
 Use `--http` (or `HESTIACP_HTTP_ENABLED=true`) for local HTTP clients; requires `HESTIACP_HTTP_AUTH_TOKEN` (`>= 32` chars), binds `127.0.0.1:3100`, validates `Host`/`Origin`, and exposes `GET /healthz`:
 
 ```bash
+export HESTIACP_MODE=basic
 export HESTIACP_HTTP_ENABLED=true
 export HESTIACP_HTTP_AUTH_TOKEN="$(openssl rand -hex 32)"
 node dist/index.js --http
 
 # Or run the OCI image with read-only mounted SSH material
 docker run --rm -i \
+  -e HESTIACP_MODE=basic \
   -e HESTIACP_TRANSPORT=ssh -e HESTIACP_SSH_HOST=203.0.113.10 -e HESTIACP_SSH_USER=hestia-mcp \
   -e HESTIACP_SSH_EXEC_MODE=sudo -e HESTIACP_SSH_PRIVATE_KEY_PATH=/keys/id_ed25519 \
   -e HESTIACP_SSH_KNOWN_HOSTS_PATH=/keys/known_hosts \
-  -v /etc/hestiacp-mcp/keys:/keys:ro ghcr.io/webxtekstudio/hestiacp-mcp:1.1.2
+  -v /etc/hestiacp-mcp/keys:/keys:ro ghcr.io/webxtekstudio/hestiacp-mcp:1.2.1
 ```
 
 ## Security Posture (Fail-Closed by Default)
 
-- **Read-only by default:** `HESTIACP_ALLOW_WRITE`, `HESTIACP_ALLOW_DESTRUCTIVE`, and `HESTIACP_ALLOW_SYSTEM` default to `false` (mutations require `mutations` in `HESTIACP_TOOLSETS`, and `dynamic` mode never enables unapproved mutations).
-- **Human confirmation for high risk:** `destructive` and `system` tools enforce MCP form elicitation (`elicitation/create`) or opt-in 2-step single-use HMAC `confirmationToken` (`HESTIACP_ALLOW_NON_INTERACTIVE_CONFIRM=true`), plus `dryRun` previews and syntax pre-flight checks.
+- **Read-only (`basic` mode) by default:** `HESTIACP_MODE` defaults to `basic` (`allowWrite=false`, `allowSystem=false`, `allowDestructive=false`). Set `HESTIACP_REQUIRE_MODE=true` to reject startups without an explicit mode, and note the fail-closed conflict guard rejects startup whenever `HESTIACP_MODE` conflicts with explicit `HESTIACP_ALLOW_*` flags. Mutations also require `mutations` in `HESTIACP_TOOLSETS`, and `dynamic` mode never enables unapproved mutations.
+- **Human confirmation for high risk:** `system` (`pro`) and `destructive` (`ultra`) tools enforce MCP form elicitation (`elicitation/create`) or opt-in 2-step single-use HMAC `confirmationToken` (`HESTIACP_ALLOW_NON_INTERACTIVE_CONFIRM=true`), plus `dryRun` previews and syntax pre-flight checks.
 - **No shell injection or secret leaks:** SSH uses `execFile(..., { shell: false })` with POSIX single-quoting, 15 auth/raw-fs commands are blocked, SSL private keys and `MD5` hashes are redacted, remote output uses `[UNTRUSTED DATA]` framing, `ui://` MCP Apps enforce empty CSP + zero `innerHTML`, and decisions log to `HESTIACP_AUDIT_LOG` (`O_NOFOLLOW`, `0600`).
 
 ## Documentation
 
-- [Tools, Resources & Prompts Reference](./docs/tools-reference.md): Full tool inventory, protocol v1.0, MCP Apps, and surface counts (`41` / `42` / `86` / `98` / `149` / `200`).
+- [Tools, Resources & Prompts Reference](./docs/tools-reference.md): Full tool inventory, protocol v1.0, MCP Apps, and surface counts (`41` / `42` / `89` / `101` / `152` / `187` / `208`).
 - [Platform Compatibility Matrix](./docs/platform-compatibility.md): HestiaCP `1.10.10` 5-distro matrix (`Debian 12/13`, `Ubuntu 22.04/24.04/26.04`), `sudo-rs`, `uutils`, Postfix, PostgreSQL.
-- [Security & Least-Privilege Sudoers Guide](./docs/security-and-sudoers.md): Policy gates, Streamable HTTP auth, MCP Apps CSP, `doctor --print-sudoers`, literal sudoers.
-- [Multi-Server Profiles & Overlays](./docs/multi-server-and-overlays.md): Environment variables, `HESTIACP_SERVERS_FILE`, `advisor.acceptedChecks`, `HESTIACP_OVERLAY_DIR`.
+- [Security & Least-Privilege Sudoers Guide](./docs/security-and-sudoers.md): Access modes, policy gates, Streamable HTTP auth, MCP Apps CSP, `doctor --print-sudoers --mode`, literal sudoers.
+- [Multi-Server Profiles & Overlays](./docs/multi-server-and-overlays.md): Environment variables (`HESTIACP_MODE`, `HESTIACP_REQUIRE_MODE`), `HESTIACP_SERVERS_FILE`, `advisor.acceptedChecks`, `HESTIACP_OVERLAY_DIR`.
 - [Security Policy](./SECURITY.md) and [Configuration Examples](./examples/README.md).
 
 ## Development & Verification

@@ -20,6 +20,8 @@
 | `HESTIACP_HTTP_PORT` | `3100` | Listening TCP port (`1..65535`) for Streamable HTTP transport |
 | `HESTIACP_HTTP_AUTH_TOKEN` | Unset | Required Bearer token (`>= 32` non-whitespace chars) when HTTP is enabled |
 | `HESTIACP_HTTP_ALLOWED_ORIGINS` | Unset | Comma-separated extra `http://` or `https://` Origin allowlist entries |
+| `HESTIACP_MODE` | `basic` | Access mode preset (`basic`, `medium`, `pro`, `ultra`); conflicts with `HESTIACP_ALLOW_*` reject startup |
+| `HESTIACP_REQUIRE_MODE` | `false` | Require explicit `HESTIACP_MODE` or per-target `policy.mode` on startup (`true` or `false`) |
 | `HESTIACP_ALLOW_WRITE` | `false` | Policy opt-in for `write` risk tools |
 | `HESTIACP_ALLOW_DESTRUCTIVE` | `false` | Policy opt-in for `destructive` risk tools |
 | `HESTIACP_ALLOW_SYSTEM` | `false` | Policy opt-in for `system` risk tools |
@@ -58,6 +60,7 @@ Manage multiple HestiaCP servers with isolated per-target policies, environment-
       "sshExecMode": "sudo",
       "sshControlMaster": true,
       "policy": {
+        "mode": "basic",
         "allowWrite": false,
         "allowDestructive": false,
         "allowSystem": false
@@ -72,6 +75,7 @@ Manage multiple HestiaCP servers with isolated per-target policies, environment-
       "accessKeyEnv": "STAGING_HESTIA_ACCESS_KEY",
       "secretKeyEnv": "STAGING_HESTIA_SECRET_KEY",
       "policy": {
+        "mode": "medium",
         "allowWrite": true
       }
     }

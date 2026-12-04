@@ -52,7 +52,7 @@ describe('MCP Resources, Prompts, and 3-layer hestia_get_guide', () => {
     }
   });
 
-  it('exposes 22 non-overlay resources (19 static/knowledge + 3 ui:// apps), 1 overlay guide, 1 template, hestia_get_guide, and 12 operational prompts', async () => {
+  it('exposes 22 non-overlay resources (19 static/knowledge + 3 ui:// apps), 1 overlay guide, 1 template, hestia_get_guide, and 13 operational prompts', async () => {
     const dir = mkdtempSync(path.join(tmpdir(), 'hestia-res-overlay-'));
     dirs.push(dir);
     mkdirSync(path.join(dir, 'knowledge'));
@@ -185,7 +185,7 @@ describe('MCP Resources, Prompts, and 3-layer hestia_get_guide', () => {
     );
 
     const prompts = await client.listPrompts();
-    expect(prompts.prompts).toHaveLength(12);
+    expect(prompts.prompts).toHaveLength(13);
     expect(prompts.prompts.map((p) => p.name)).toEqual(
       expect.arrayContaining([
         'hestia_diagnose_exim',
@@ -200,6 +200,7 @@ describe('MCP Resources, Prompts, and 3-layer hestia_get_guide', () => {
         'hestia_compromise_triage',
         'hestia_host_triage',
         'hestia_hardening_review',
+        'hestia_guided_hardening_wizard',
       ]),
     );
 

@@ -357,6 +357,8 @@ describe('sudoers generator & doctor --print-sudoers / --probe', () => {
     expect(text).toContain('\nhestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-delete-firewall-ban *\n');
     expect(text).toContain('\nhestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-add-firewall-rule *\n');
     expect(text).toContain('\nhestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-update-letsencrypt-ssl ""\n');
+    expect(text).toContain('\nhestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-add-web-php *\n');
+    expect(text).toContain('\nhestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-update-sys-hestia-all ""\n');
     expect(text).toContain('\nhestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-fix-web-permissions *\n');
     expect(text).toContain('\nhestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-harden-server --unban *\n');
     expect(text).toContain(
@@ -368,5 +370,37 @@ describe('sudoers generator & doctor --print-sudoers / --probe', () => {
     expect(text).toContain(
       '\nhestia-mcp ALL=(root) NOPASSWD: /usr/bin/head -c 16384 -- /var/log/custom-ops/events.log\n',
     );
+  });
+
+  it('maps doctor --print-sudoers --mode across basic, medium, and pro cleanly', async () => {
+    const runMode = async (mode: 'basic' | 'medium' | 'pro') => {
+      let out = '';
+      const code = await runDoctorCli({
+        argv: ['--print-sudoers', '--mode', mode],
+        env: {},
+        serverVersion: '1.2.1',
+        stdout: (s) => {
+          out += s;
+        },
+      });
+      expect(code).toBe(0);
+      assertStrictlyLiteralSudoers(out);
+      return out;
+    };
+
+    const basicText = await runMode('basic');
+    expect(basicText).toContain('# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-add-web-domain *');
+    expect(basicText).toContain('# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-add-web-php *');
+    expect(basicText).toContain('# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-update-sys-hestia-all ""');
+
+    const mediumText = await runMode('medium');
+    expect(mediumText).toContain('\nhestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-add-web-domain *\n');
+    expect(mediumText).toContain('# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-add-web-php *');
+    expect(mediumText).toContain('# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-update-sys-hestia-all ""');
+
+    const proText = await runMode('pro');
+    expect(proText).toContain('\nhestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-add-web-domain *\n');
+    expect(proText).toContain('\nhestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-add-web-php *\n');
+    expect(proText).toContain('\nhestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-update-sys-hestia-all ""\n');
   });
 });

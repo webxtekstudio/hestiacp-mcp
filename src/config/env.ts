@@ -4,6 +4,13 @@ import { validateAuditLogPath } from '../security/audit-log.js';
 import type { TargetPolicy } from '../security/types.js';
 import { validateHestiaApiUrl } from '../transport/api-transport.js';
 import type { TransportKind } from '../transport/types.js';
+import {
+  deriveAccessModeFromPolicy,
+  parseAccessMode,
+  resolveModePolicy,
+  type AccessMode,
+  type DerivedAccessMode,
+} from './modes.js';
 import { parseToolsetConfig, type ToolsetName } from './toolsets.js';
 
 export type SshExecMode = 'direct' | 'sudo';
@@ -58,6 +65,8 @@ export interface HttpServerEnvConfig {
 
 export interface LoadedEnvConfig {
   readonly defaultPolicy: TargetPolicy;
+  readonly accessMode: DerivedAccessMode;
+  readonly accessModeExplicit: boolean;
   readonly expectedVersion: string;
   readonly enabledToolsets: ReadonlySet<ToolsetName>;
   readonly dynamicToolsets: boolean;
@@ -142,6 +151,8 @@ const RawEnvSchema = z.object({
   }, z.enum(['api', 'ssh']).optional()),
   HESTIACP_EXPECTED_VERSION: optionalNonEmptyString(),
 
+  HESTIACP_MODE: optionalNonEmptyString(),
+  HESTIACP_REQUIRE_MODE: envBoolean(false),
   HESTIACP_ALLOW_WRITE: z.unknown().optional(),
   HESTIACP_ALLOW_DESTRUCTIVE: z.unknown().optional(),
   HESTIACP_ALLOW_SYSTEM: z.unknown().optional(),
@@ -321,13 +332,80 @@ function parseHttpServerEnv(raw: z.infer<typeof RawEnvSchema>): HttpServerEnvCon
   };
 }
 
-export function loadEnvConfig(env: NodeJS.ProcessEnv = process.env): LoadedEnvConfig {
-  const raw = RawEnvSchema.parse(env);
+function parseOptionalExplicitBoolean(rawVal: unknown): boolean | undefined {
+  if (rawVal === undefined) {
+    return undefined;
+  }
+  if (typeof rawVal === 'string' && rawVal.trim() === '') {
+    return undefined;
+  }
+  return envBoolean(false).parse(rawVal);
+}
 
-  const policy = TargetPolicySchema.parse({
-    allowWrite: raw.HESTIACP_ALLOW_WRITE,
-    allowDestructive: raw.HESTIACP_ALLOW_DESTRUCTIVE,
-    allowSystem: raw.HESTIACP_ALLOW_SYSTEM,
+function resolveEnvPolicy(raw: z.infer<typeof RawEnvSchema>): {
+  readonly policy: TargetPolicy;
+  readonly accessMode: DerivedAccessMode;
+  readonly accessModeExplicit: boolean;
+} {
+  let configuredMode: AccessMode | undefined;
+  if (raw.HESTIACP_MODE !== undefined) {
+    configuredMode = parseAccessMode(raw.HESTIACP_MODE, 'HESTIACP_MODE');
+  } else if (raw.HESTIACP_REQUIRE_MODE) {
+    throw new Error(
+      'HESTIACP_REQUIRE_MODE=true requires HESTIACP_MODE to be explicitly set (basic, medium, pro, or ultra).',
+    );
+  }
+
+  let allowWriteInput = raw.HESTIACP_ALLOW_WRITE;
+  let allowDestructiveInput = raw.HESTIACP_ALLOW_DESTRUCTIVE;
+  let allowSystemInput = raw.HESTIACP_ALLOW_SYSTEM;
+
+  if (configuredMode !== undefined) {
+    const modeFlags = resolveModePolicy(configuredMode);
+    const explicitChecks: ReadonlyArray<{
+      readonly envName: string;
+      readonly flagName: keyof typeof modeFlags;
+      readonly rawVal: unknown;
+      readonly expected: boolean;
+    }> = [
+      {
+        envName: 'HESTIACP_ALLOW_WRITE',
+        flagName: 'allowWrite',
+        rawVal: raw.HESTIACP_ALLOW_WRITE,
+        expected: modeFlags.allowWrite,
+      },
+      {
+        envName: 'HESTIACP_ALLOW_DESTRUCTIVE',
+        flagName: 'allowDestructive',
+        rawVal: raw.HESTIACP_ALLOW_DESTRUCTIVE,
+        expected: modeFlags.allowDestructive,
+      },
+      {
+        envName: 'HESTIACP_ALLOW_SYSTEM',
+        flagName: 'allowSystem',
+        rawVal: raw.HESTIACP_ALLOW_SYSTEM,
+        expected: modeFlags.allowSystem,
+      },
+    ];
+
+    for (const check of explicitChecks) {
+      const explicitVal = parseOptionalExplicitBoolean(check.rawVal);
+      if (explicitVal !== undefined && explicitVal !== check.expected) {
+        throw new Error(
+          `Configuration conflict: HESTIACP_MODE=${configuredMode} requires ${check.flagName}=${String(check.expected)}, which conflicts with explicit ${check.envName}=${String(explicitVal)}.`,
+        );
+      }
+    }
+
+    allowWriteInput = modeFlags.allowWrite;
+    allowDestructiveInput = modeFlags.allowDestructive;
+    allowSystemInput = modeFlags.allowSystem;
+  }
+
+  const parsedPolicy = TargetPolicySchema.parse({
+    allowWrite: allowWriteInput,
+    allowDestructive: allowDestructiveInput,
+    allowSystem: allowSystemInput,
     allowNonInteractiveConfirm: raw.HESTIACP_ALLOW_NON_INTERACTIVE_CONFIRM,
     allowUnverifiedVersion: raw.HESTIACP_ALLOW_UNVERIFIED_VERSION,
     allowInsecureHttp: raw.HESTIACP_ALLOW_INSECURE_HTTP,
@@ -337,6 +415,21 @@ export function loadEnvConfig(env: NodeJS.ProcessEnv = process.env): LoadedEnvCo
     sshMaxConcurrent: raw.HESTIACP_SSH_MAX_CONCURRENT,
     sshReadRetries: raw.HESTIACP_SSH_READ_RETRIES,
   });
+
+  const policy: TargetPolicy =
+    configuredMode !== undefined ? { mode: configuredMode, ...parsedPolicy } : parsedPolicy;
+
+  return {
+    policy,
+    accessMode: configuredMode ?? deriveAccessModeFromPolicy(policy),
+    accessModeExplicit: configuredMode !== undefined,
+  };
+}
+
+export function loadEnvConfig(env: NodeJS.ProcessEnv = process.env): LoadedEnvConfig {
+  const raw = RawEnvSchema.parse(env);
+
+  const { policy, accessMode, accessModeExplicit } = resolveEnvPolicy(raw);
 
   const expectedVersion = raw.HESTIACP_EXPECTED_VERSION ?? VERIFIED_HESTIA_VERSION;
   const targetId = raw.HESTIACP_TARGET_ID ?? 'default';
@@ -363,6 +456,8 @@ export function loadEnvConfig(env: NodeJS.ProcessEnv = process.env): LoadedEnvCo
 
   const baseConfig: LoadedEnvConfig = {
     defaultPolicy: policy,
+    accessMode,
+    accessModeExplicit,
     expectedVersion,
     enabledToolsets,
     dynamicToolsets,

@@ -123,6 +123,15 @@ const OPT_IN_SYSTEM_HESTIA_LITERALS: readonly string[] = [
   'v-update-letsencrypt-ssl ""',
   'v-change-user-shell *',
   'v-restore-user-restic *',
+  'v-add-web-php *',
+  'v-delete-web-php *',
+  'v-change-sys-php *',
+  'v-add-sys-roundcube *',
+  'v-add-sys-snappymail *',
+  'v-delete-sys-snappymail ""',
+  'v-add-sys-pma-sso *',
+  'v-delete-sys-pma-sso *',
+  'v-update-sys-hestia-all ""',
 ];
 
 const CURATED_WRITE_HESTIA_COMMANDS: readonly string[] = [

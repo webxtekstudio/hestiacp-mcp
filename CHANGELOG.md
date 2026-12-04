@@ -2,6 +2,26 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.2.1] - 2026-12-04
+
+### Added
+- **4-Tier Access Modes & Mandatory Onboarding (`src/config/modes.ts`, `src/config/env.ts`, `src/config/servers-file.ts`, `src/config/target-registry.ts`, `src/cli/init.ts`, `src/cli/doctor.ts`):**
+  - Added `ACCESS_MODES` (`basic`, `medium`, `pro`, `ultra`) with `resolveModePolicy()`, `deriveAccessModeFromPolicy()`, and `formatAccessModesTable()`:
+    - `basic` (`101` tools, default): Read-only auditing, SRE diagnostics, port exposure, upgrade impact plan, guided hardening advisor; zero host mutations.
+    - `medium` (`152` tools): `basic` + `51` non-destructive `write` tools (web, mail, DNS, DB, FastCGI cache, quarantine, SSL, backups); excludes `system` and permanent deletions.
+    - `pro` (`187` tools): `medium` + `35` `system` SRE control tools (services, firewall, Fail2Ban, CrowdSec, PHP/webmail lifecycle, hardening apply) behind human confirmation; excludes irreversible `delete_*` operations.
+    - `ultra` (`208` tools): `pro` + `21` `destructive` tools for full lifecycle deletions, guarded by Zod, confirmation tokens/elicitation, and the 15 blocked internal commands.
+  - Added `HESTIACP_MODE`, `HESTIACP_REQUIRE_MODE`, and per-target `policy.mode` in `servers.json`, with a fail-closed conflict guard that rejects startup if `HESTIACP_MODE` conflicts with explicit `HESTIACP_ALLOW_*` flags, plus `accessMode` / `accessModeExplicit` reporting in `TargetRegistry` and `hestia_get_capabilities`.
+  - Made `--mode <basic|medium|pro|ultra>` mandatory on `hestiacp-mcp init` (exiting `1` with the 4-mode permission table when omitted), added `--mode` support to `doctor --print-sudoers`, and added `security:accessMode` checks to `doctor --security`.
+- **Port Exposure, Guided Hardening & Upgrade Impact Planning (`src/transport/ssh/ext-probes.ts`, `src/tools/serverops/port-exposure-audit.ts`, `src/tools/host/guided-hardening.ts`, `src/tools/useful-tools/upgrade-impact.ts`):**
+  - Added `hestia_port_exposure_audit` (`serverops` read-only, `TOOL_OUTPUT_SCHEMAS`, `ext.port_exposure_audit` probe): cross-checks `ss -tuln`, global IPv6 addresses, and readable nft/ip6tables rules against `v-list-firewall` and `v-list-sys-config` across 5 security profiles (`public_hosting`, `cloudflare_origin`, `wordpress_agency`, `web_only_no_mail`, `private_panel`) with zero unlisted `sudo -n` calls.
+  - Added `hestia_guided_hardening_plan` (`host` read-only, `TOOL_OUTPUT_SCHEMAS`): combines `runHardeningAdvisor`, `evaluatePortExposure`, and companion `hestiacp-toolkit` detection into a 3-phase plan (`phase1_safe`, `phase2_network`, `phase3_lockout_guarded`) with `lockoutRisk` warnings, rollback notes, and toolkit vs manual remediation steps.
+  - Added `hestia_upgrade_impact_plan` (`upgrade` read-only, `TOOL_OUTPUT_SCHEMAS`, `ext.upgrade_impact_probe` probe): combines `apt-get -s upgrade`, `apt-mark showhold`, `dpkg --audit`, `force-confold` guard check, `/boot` space, and `reboot-required` with `v-list-sys-hestia-updates` and `v-list-sys-php` to classify package risk (`high` / `medium` / `low`) and generate a phased upgrade checklist.
+- **Curated HestiaCP PHP, Webmail & Panel Lifecycle Tools (`src/tools/curated/mutations.ts`, `src/cli/sudoers.ts`, `src/protocol/tasks.ts`, `src/protocol/output-schemas.ts`, `src/prompts/register-prompts.ts`):**
+  - Added `5` curated `system`-tier tools (`SYSTEM_CURATED_TOOL_COUNT` `11` -> `16`): `hestia_manage_web_php` (`v-add-web-php` / `v-delete-web-php`), `hestia_change_sys_php` (`v-change-sys-php`), `hestia_manage_webmail_client` (`v-add-sys-roundcube` / `v-add-sys-snappymail` / `v-delete-sys-snappymail`), `hestia_set_pma_sso` (`v-add-sys-pma-sso` / `v-delete-sys-pma-sso`), and `hestia_update_sys_hestia_all` (`v-update-sys-hestia-all`), plus matching literal rules under `OPT_IN_SYSTEM_HESTIA_LITERALS` in `src/cli/sudoers.ts`.
+  - Expanded `TOOL_OUTPUT_SCHEMAS` (`27` -> `30`), `LONG_RUNNING_TASK_TOOLS` (`20` -> `23`, adding `hestia_manage_web_php`, `hestia_manage_webmail_client`, `hestia_update_sys_hestia_all`), and operational prompts (`12` -> `13`, adding `hestia_guided_hardening_wizard`).
+  - Added `docs/assets/modes-flow.svg`, refreshed `docs/assets/security-flow.svg` tool counts (`101` read / `51` write / `56` system+destructive), and updated surface totals to `41` (`minimal`), `42` (`dynamic` initial, toggling up to `102` read-only), `89` (`ops`), `101` (`basic` default read-only), `152` (`medium` write), `187` (`pro` write+system), and `208` (`ultra` full).
+
 ## [1.1.2] - 2026-12-04
 
 ### Added

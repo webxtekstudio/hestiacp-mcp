@@ -8,6 +8,7 @@ import {
   type AdvisorTargetConfig,
   type TargetConfig,
 } from './env.js';
+import { ACCESS_MODES, resolveModePolicy } from './modes.js';
 import { readSafeLocalFile } from './safe-fs.js';
 
 const MAX_SERVERS_FILE_BYTES = 262_144;
@@ -16,6 +17,7 @@ const TARGET_ID_REGEX = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 
 const ProfilePolicyOverridesSchema = z
   .object({
+    mode: z.enum(ACCESS_MODES).optional(),
     allowWrite: z.boolean().optional(),
     allowDestructive: z.boolean().optional(),
     allowSystem: z.boolean().optional(),
@@ -83,13 +85,46 @@ export interface LoadedServersFile {
 
 function buildProfilePolicy(
   basePolicy: TargetPolicy,
-  overrides?: z.infer<typeof ProfilePolicyOverridesSchema>,
+  overrides: z.infer<typeof ProfilePolicyOverridesSchema> | undefined,
+  targetId: string,
 ): TargetPolicy {
   // Always fail-closed for risk opt-ins unless explicitly enabled per profile.
+  let allowWrite = overrides?.allowWrite ?? false;
+  let allowDestructive = overrides?.allowDestructive ?? false;
+  let allowSystem = overrides?.allowSystem ?? false;
+
+  if (overrides?.mode !== undefined) {
+    const modeFlags = resolveModePolicy(overrides.mode);
+    const conflictChecks: ReadonlyArray<{
+      readonly name: 'allowWrite' | 'allowDestructive' | 'allowSystem';
+      readonly explicit: boolean | undefined;
+      readonly expected: boolean;
+    }> = [
+      { name: 'allowWrite', explicit: overrides.allowWrite, expected: modeFlags.allowWrite },
+      {
+        name: 'allowDestructive',
+        explicit: overrides.allowDestructive,
+        expected: modeFlags.allowDestructive,
+      },
+      { name: 'allowSystem', explicit: overrides.allowSystem, expected: modeFlags.allowSystem },
+    ];
+    for (const check of conflictChecks) {
+      if (check.explicit !== undefined && check.explicit !== check.expected) {
+        throw new Error(
+          `Target "${targetId}" policy.mode "${overrides.mode}" requires ${check.name}=${String(check.expected)}, which conflicts with explicit policy.${check.name}=${String(check.explicit)}.`,
+        );
+      }
+    }
+    allowWrite = modeFlags.allowWrite;
+    allowDestructive = modeFlags.allowDestructive;
+    allowSystem = modeFlags.allowSystem;
+  }
+
   return {
-    allowWrite: overrides?.allowWrite ?? false,
-    allowDestructive: overrides?.allowDestructive ?? false,
-    allowSystem: overrides?.allowSystem ?? false,
+    ...(overrides?.mode !== undefined ? { mode: overrides.mode } : {}),
+    allowWrite,
+    allowDestructive,
+    allowSystem,
     allowNonInteractiveConfirm: overrides?.allowNonInteractiveConfirm ?? false,
     allowUnverifiedVersion: overrides?.allowUnverifiedVersion ?? false,
     allowInsecureHttp: overrides?.allowInsecureHttp ?? false,
@@ -158,7 +193,7 @@ export function loadServersFile(
   const targets: TargetConfig[] = [];
 
   for (const [id, profile] of entries) {
-    const policy = buildProfilePolicy(options.basePolicy, profile.policy);
+    const policy = buildProfilePolicy(options.basePolicy, profile.policy, id);
     const expectedVersion = profile.expectedVersion ?? fallbackVersion;
     const advisor: AdvisorTargetConfig | undefined = profile.advisor
       ? {

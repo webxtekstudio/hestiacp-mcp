@@ -666,6 +666,15 @@ hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-is
 # hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-update-letsencrypt-ssl ""
 # hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-change-user-shell *
 # hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-restore-user-restic *
+# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-add-web-php *
+# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-delete-web-php *
+# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-change-sys-php *
+# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-add-sys-roundcube *
+# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-add-sys-snappymail *
+# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-delete-sys-snappymail ""
+# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-add-sys-pma-sso *
+# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-delete-sys-pma-sso *
+# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-update-sys-hestia-all ""
 
 # --- Optional Safe Curated Write-Tier HestiaCP CLI (HESTIACP_ALLOW_WRITE=true / --include-write; excludes cron/destructive/system) ---
 # hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-add-user *

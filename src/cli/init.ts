@@ -1,4 +1,11 @@
 import { VERIFIED_HESTIA_VERSION } from '../catalog/query.js';
+import {
+  ACCESS_MODE_SPECS,
+  formatAccessModesTable,
+  parseAccessMode,
+  resolveModePolicy,
+  type AccessMode,
+} from '../config/modes.js';
 import { parseToolsets, TOOLSET_NAMES, type ToolsetName } from '../config/toolsets.js';
 
 export type InitClient = 'claude' | 'cursor' | 'vscode' | 'codex' | 'generic';
@@ -14,6 +21,7 @@ export interface RunInitCliOptions {
 export interface InitReport {
   readonly ok: true;
   readonly serverVersion: string;
+  readonly mode: AccessMode;
   readonly client: InitClient;
   readonly transport: InitTransport;
   readonly targetId: string;
@@ -30,9 +38,11 @@ const VALID_TRANSPORTS = new Set<InitTransport>(['ssh', 'api']);
 const TARGET_ID_REGEX = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 
 interface ParsedInitArgs {
+  readonly mode?: AccessMode;
   readonly client: InitClient;
   readonly transport: InitTransport;
   readonly toolsetsRaw: string;
+  readonly toolsetsExplicit: boolean;
   readonly enabledToolsets: readonly ToolsetName[];
   readonly targetId: string;
   readonly json: boolean;
@@ -62,9 +72,10 @@ function readFlagValue(
 }
 
 function parseInitArgs(argv: readonly string[]): ParsedInitArgs {
+  let mode: AccessMode | undefined;
   let client: InitClient = 'generic';
   let transport: InitTransport = 'ssh';
-  let toolsetsRaw = 'ops';
+  let toolsetsRaw: string | undefined;
   let targetId = 'default';
   let json = false;
   let help = false;
@@ -77,6 +88,12 @@ function parseInitArgs(argv: readonly string[]): ParsedInitArgs {
     }
     if (arg === '--json') {
       json = true;
+      continue;
+    }
+    if (arg === '--mode' || arg.startsWith('--mode=')) {
+      const { value, nextIndex } = readFlagValue(argv, i, '--mode');
+      mode = parseAccessMode(value, '--mode');
+      i = nextIndex;
       continue;
     }
     if (arg === '--client' || arg.startsWith('--client=')) {
@@ -122,13 +139,18 @@ function parseInitArgs(argv: readonly string[]): ParsedInitArgs {
     throw new Error(`Unknown option "${arg}" for hestiacp-mcp init.`);
   }
 
-  const parsedSet = parseToolsets(toolsetsRaw);
+  const toolsetsExplicit = toolsetsRaw !== undefined;
+  const effectiveToolsetsRaw =
+    toolsetsRaw ?? (mode === undefined || mode === 'basic' ? 'ops' : 'all');
+  const parsedSet = parseToolsets(effectiveToolsetsRaw);
   const enabledToolsets = TOOLSET_NAMES.filter((name) => parsedSet.has(name));
 
   return {
+    mode,
     client,
     transport,
-    toolsetsRaw,
+    toolsetsRaw: effectiveToolsetsRaw,
+    toolsetsExplicit,
     enabledToolsets,
     targetId,
     json,
@@ -137,6 +159,7 @@ function parseInitArgs(argv: readonly string[]): ParsedInitArgs {
 }
 
 function buildEnvPlaceholders(
+  mode: AccessMode,
   transport: InitTransport,
   toolsetsRaw: string,
   targetId: string,
@@ -149,6 +172,7 @@ function buildEnvPlaceholders(
   if (transport === 'ssh') {
     return {
       ...base,
+      HESTIACP_MODE: mode,
       HESTIACP_TRANSPORT: 'ssh',
       HESTIACP_SSH_HOST: '203.0.113.10',
       HESTIACP_SSH_PORT: '22',
@@ -163,6 +187,7 @@ function buildEnvPlaceholders(
 
   return {
     ...base,
+    HESTIACP_MODE: mode,
     HESTIACP_TRANSPORT: 'api',
     HESTIACP_API_URL: 'https://panel.example.com:8083',
     HESTIACP_ACCESS_KEY: '${HESTIACP_ACCESS_KEY}',
@@ -172,13 +197,16 @@ function buildEnvPlaceholders(
 }
 
 function buildServersFileSnippet(
+  mode: AccessMode,
   transport: InitTransport,
   targetId: string,
 ): Record<string, unknown> {
-  const failClosedPolicy = {
-    allowWrite: false,
-    allowDestructive: false,
-    allowSystem: false,
+  const modeFlags = resolveModePolicy(mode);
+  const modePolicy = {
+    mode,
+    allowWrite: modeFlags.allowWrite,
+    allowDestructive: modeFlags.allowDestructive,
+    allowSystem: modeFlags.allowSystem,
     allowNonInteractiveConfirm: false,
     allowUnverifiedVersion: false,
     allowInsecureHttp: false,
@@ -199,7 +227,7 @@ function buildServersFileSnippet(
           sshExecMode: 'sudo',
           strictHostKeyChecking: 'yes',
           expectedVersion: VERIFIED_HESTIA_VERSION,
-          policy: failClosedPolicy,
+          policy: modePolicy,
         }
       : {
           transport: 'api',
@@ -207,7 +235,7 @@ function buildServersFileSnippet(
           accessKeyEnv: 'HESTIACP_ACCESS_KEY',
           secretKeyEnv: 'HESTIACP_SECRET_KEY',
           expectedVersion: VERIFIED_HESTIA_VERSION,
-          policy: failClosedPolicy,
+          policy: modePolicy,
         };
 
   return {
@@ -269,36 +297,60 @@ function buildCodexToml(targetId: string, envPlaceholders: Record<string, string
   ].join('\n');
 }
 
+function formatMissingModeError(): string {
+  return [
+    '[hestiacp-mcp] Missing required --mode <basic|medium|pro|ultra> flag for `hestiacp-mcp init`.',
+    '',
+    formatAccessModesTable(),
+    '',
+    'Re-run with an explicit access mode:',
+    '  hestiacp-mcp init --mode basic',
+    '  hestiacp-mcp init --mode medium',
+    '  hestiacp-mcp init --mode pro',
+    '  hestiacp-mcp init --mode ultra',
+    '',
+    'Run `hestiacp-mcp init --help` for full option details.',
+    '',
+  ].join('\n');
+}
+
 function formatInitHelp(): string {
   return [
     'Usage:',
-    '  hestiacp-mcp init [--client claude|cursor|vscode|codex|generic] [--transport ssh|api] [--toolsets minimal|ops|all|dynamic|<list>] [--target <id>] [--json]',
+    '  hestiacp-mcp init --mode <basic|medium|pro|ultra> [--client claude|cursor|vscode|codex|generic] [--transport ssh|api] [--toolsets minimal|ops|all|dynamic|<list>] [--target <id>] [--json]',
+    '',
+    'Required:',
+    '  --mode <mode>  Access mode: basic | medium | pro | ultra',
     '',
     'Defaults:',
     '  --client     generic',
     '  --transport  ssh',
-    '  --toolsets   ops',
+    '  --toolsets   ops (for basic) | all (for medium, pro, ultra)',
     '  --target     default',
     '',
+    formatAccessModesTable(),
+    '',
     'Toolsets:',
-    '  ops          71 read-only HestiaCP + Linux host intelligence tools (default)',
-    '  minimal      33 core + knowledge tools for lean LLM context budgets',
-    '  dynamic      34 starter tools (core + knowledge + hestia_manage_toolsets) with live toolset toggling',
-    '  all          82 read-only tools (104 with allowWrite, 130 full opt-in when policy flags are set)',
+    '  ops          89 read-only HestiaCP + Linux host intelligence tools (default for --mode basic)',
+    '  minimal      41 core + knowledge tools for lean LLM context budgets',
+    '  dynamic      42 starter tools (core + knowledge + hestia_manage_toolsets) with live toolset toggling',
+    '  all          All 11 toolsets including mutations (default for medium/pro/ultra)',
     '',
     'Notes:',
     '  Emits configuration snippets to stdout only (zero disk writes, never reads local secrets).',
     '  Optional on POSIX SSH: set HESTIACP_SSH_CONTROL_MASTER=true to reuse SSH ControlMaster sockets.',
     '  Optional Streamable HTTP transport: run `hestiacp-mcp --http` (or set HESTIACP_HTTP_ENABLED=true and HESTIACP_HTTP_AUTH_TOKEN>=32 chars).',
-    '  After init, run `hestiacp-mcp doctor --print-sudoers --probe` to generate a literal sudoers file for your host.',
+    '  After init, run `hestiacp-mcp doctor --print-sudoers --mode <mode> --probe` to generate a matching literal sudoers file for your host.',
     '  Per-target accepted hardening check IDs (HX-*-*) can be set via `advisor.acceptedChecks` in servers.json.',
     '',
   ].join('\n');
 }
 
 function formatHumanOutput(report: InitReport): string {
+  const modeSpec = ACCESS_MODE_SPECS[report.mode];
   const lines: string[] = [
-    `hestiacp-mcp init v${report.serverVersion} (client=${report.client}, transport=${report.transport}, target=${report.targetId}, toolsets=${report.toolsetsValue})`,
+    `hestiacp-mcp init v${report.serverVersion} (mode=${report.mode}, client=${report.client}, transport=${report.transport}, target=${report.targetId}, toolsets=${report.toolsetsValue})`,
+    `# Access Mode: ${modeSpec.label} - ${modeSpec.riskSummary}`,
     '',
   ];
 
@@ -321,15 +373,32 @@ function formatHumanOutput(report: InitReport): string {
   lines.push(JSON.stringify(report.serversFileSnippet, null, 2));
   lines.push('');
   lines.push('# Security & tuning reminders:');
+  lines.push(`# - Mode "${report.mode}": ${modeSpec.confirmationNotes}`);
+  if (
+    report.mode !== 'basic' &&
+    !report.toolsets.includes('mutations') &&
+    report.toolsetsValue.toLowerCase() !== 'dynamic'
+  ) {
+    lines.push(
+      `# - Note: mode "${report.mode}" enables mutations, but --toolsets "${report.toolsetsValue}" excludes "mutations". Include "mutations" or use "--toolsets all" to expose mutation tools.`,
+    );
+  }
+  if (report.mode === 'pro' || report.mode === 'ultra') {
+    lines.push(
+      '# - Recommended for pro/ultra: configure HESTIACP_AUDIT_LOG=/var/log/hestiacp-mcp/audit.jsonl for persistent JSONL audit logging.',
+    );
+  }
   if (report.transport === 'ssh') {
     lines.push('# - Keep StrictHostKeyChecking=yes and pin host keys in known_hosts.');
-    lines.push('# - Restrict SSH key permissions (0600) and generate a literal sudoers drop-in with `hestiacp-mcp doctor --print-sudoers --probe`.');
+    lines.push(
+      `# - Restrict SSH key permissions (0600) and generate a matching literal sudoers drop-in with \`hestiacp-mcp doctor --print-sudoers --mode ${report.mode} --probe\`.`,
+    );
     lines.push('# - Optional on POSIX: set HESTIACP_SSH_CONTROL_MASTER=true to reuse SSH control sockets across probes.');
   } else {
     lines.push('# - Never commit plaintext API credentials; supply HESTIACP_ACCESS_KEY and HESTIACP_SECRET_KEY via env or accessKeyEnv/secretKeyEnv.');
   }
   lines.push('# - Optionally add `"advisor": { "acceptedChecks": ["HX-FS-005"] }` per target in servers.json for intentional check waivers.');
-  lines.push('# - For lean LLM context budgets, pass `--toolsets minimal` (33 tools) or `--toolsets dynamic` (34 starter tools) instead of 71 in `ops`.');
+  lines.push('# - For lean LLM context budgets, pass `--toolsets minimal` (41 tools) or `--toolsets dynamic` (42 starter tools) instead of `ops` (89) or `all`.');
   lines.push('# - Optional Streamable HTTP transport: start with `--http` (or HESTIACP_HTTP_ENABLED=true) and a >=32 char HESTIACP_HTTP_AUTH_TOKEN.');
   lines.push('# - Run `hestiacp-mcp doctor --security` after configuring your environment.');
 
@@ -358,13 +427,23 @@ export function runInitCli(options: RunInitCliOptions): number {
     return 0;
   }
 
+  if (!parsed.mode) {
+    writeStderr(formatMissingModeError());
+    return 1;
+  }
+
   const envPlaceholders = buildEnvPlaceholders(
+    parsed.mode,
     parsed.transport,
     parsed.toolsetsRaw,
     parsed.targetId,
   );
   const mcpConfig = buildMcpClientConfig(parsed.client, parsed.targetId, envPlaceholders);
-  const serversFileSnippet = buildServersFileSnippet(parsed.transport, parsed.targetId);
+  const serversFileSnippet = buildServersFileSnippet(
+    parsed.mode,
+    parsed.transport,
+    parsed.targetId,
+  );
   const codexToml =
     parsed.client === 'codex'
       ? buildCodexToml(parsed.targetId, envPlaceholders)
@@ -373,6 +452,7 @@ export function runInitCli(options: RunInitCliOptions): number {
   const report: InitReport = {
     ok: true,
     serverVersion: options.serverVersion,
+    mode: parsed.mode,
     client: parsed.client,
     transport: parsed.transport,
     targetId: parsed.targetId,

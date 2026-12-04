@@ -1439,8 +1439,8 @@ describe('security hardening regressions', () => {
     let initStdout = '';
     try {
       const code = runInitCli({
-        argv: ['--transport', 'api', '--json'],
-        serverVersion: '0.8.0',
+        argv: ['--mode', 'basic', '--transport', 'api', '--json'],
+        serverVersion: '1.2.1',
         stdout: (s) => {
           initStdout += s;
         },

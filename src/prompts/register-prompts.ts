@@ -17,6 +17,21 @@ const PromptFocusSchema = z
   .optional()
   .describe('Optional hardening category focus ("all" or comma-separated SSH, KRN, FW, FS, PATCH, WEB).');
 
+const PromptServerProfileSchema = z
+  .enum([
+    'public_hosting',
+    'cloudflare_origin',
+    'wordpress_agency',
+    'web_only_no_mail',
+    'private_panel',
+  ])
+  .optional()
+  .describe(
+    'Server security profile ("public_hosting", "cloudflare_origin", "wordpress_agency", "web_only_no_mail", or "private_panel").',
+  );
+
+export const PROMPT_COUNT = 13;
+
 const MAX_COMPLETION_ITEMS = 100;
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHAR_REGEX = /[\x00-\x1f\x7f]/;
@@ -501,6 +516,44 @@ export function registerPrompts(server: McpServer, registry?: TargetRegistry): v
                 '3. Prioritize critical and high-risk items (especially correlated IPv6 exposure, SSH lockout checks, and world-reachable docroot or web pool risks), noting any lockoutRisk warnings.',
                 '4. Check hestia_useful_tools_status: if v-harden-server is installed, preview remediation safely using hestia_harden_apply with dryRun=true (or hestia_harden_status); otherwise present the distro-specific manual steps from the advisor output.',
                 '5. Recommend capturing another hestia_ops_snapshot (v2) after operator-approved changes and running hestia_ops_diff to confirm hardeningFixes with zero regressions.',
+              ].join('\n'),
+            },
+          },
+        ],
+      };
+    },
+  );
+
+  server.registerPrompt(
+    'hestia_guided_hardening_wizard',
+    {
+      title: 'Guided Host Hardening & Upgrade Wizard',
+      description:
+        'Guide the operator to choose a server profile, audit port exposure and upgrade impact, build a 3-phase hardening plan, and verify any approved changes via OpsSnapshot and OpsDiff.',
+      argsSchema: {
+        profile: PromptServerProfileSchema,
+        targetId: PromptTargetIdSchema,
+      },
+    },
+    async ({ profile, targetId }) => {
+      const targetNote = targetId ? ` on target "${targetId}"` : '';
+      const profileStep = profile
+        ? `1. Use selected server profile "${profile}".`
+        : '1. Help the operator pick the server profile that best matches this host: "public_hosting", "cloudflare_origin", "wordpress_agency", "web_only_no_mail", or "private_panel". Confirm the chosen profile before proposing network or firewall changes.';
+      const profileArg = profile ? `profile="${profile}"` : 'profile="<chosen_profile>"';
+      return {
+        messages: [
+          {
+            role: 'user',
+            content: {
+              type: 'text',
+              text: [
+                `Run the read-first Guided Host Hardening & Upgrade Wizard${targetNote}:`,
+                profileStep,
+                '2. Capture a pre-change baseline with hestia_ops_snapshot (schemaVersion=2).',
+                `3. Run hestia_guided_hardening_plan (${profileArg}), hestia_port_exposure_audit (${profileArg}), and hestia_upgrade_impact_plan.`,
+                '4. Summarize the 3-phase hardening plan (phase1_safe, phase2_network, phase3_lockout_guarded), listening port exposure findings, and pending package/HestiaCP upgrade preflight warnings, explicitly calling out any lockoutRisk items.',
+                '5. If the operator wants to apply safe toolkit or hardening updates (requires HESTIACP_ALLOW_SYSTEM=true / pro or ultra mode), follow the strict workflow: hestia_ops_snapshot -> dryRun=true preview -> explicit human confirmation / confirm=true + confirmationToken -> apply -> post-change hestia_ops_snapshot -> hestia_ops_diff to verify zero regressions.',
               ].join('\n'),
             },
           },

@@ -946,19 +946,41 @@ describe('audit-log, toolsets, executor wiring, and CLI doctor', () => {
   });
 
   describe('runInitCli', () => {
-    it('emits stdout-only config snippets across clients without disk writes or secret reads', () => {
+    it('exits 1 when --mode is omitted while emitting stdout-only config snippets with --mode across clients', () => {
+      let missingModeOut = '';
+      let missingModeErr = '';
+      const codeMissingMode = runInitCli({
+        argv: [],
+        serverVersion: '1.2.1',
+        stdout: (s) => {
+          missingModeOut += s;
+        },
+        stderr: (s) => {
+          missingModeErr += s;
+        },
+      });
+      expect(codeMissingMode).toBe(1);
+      expect(missingModeOut).toBe('');
+      expect(missingModeErr).toContain('--mode');
+      expect(missingModeErr).toContain('basic');
+      expect(missingModeErr).toContain('medium');
+      expect(missingModeErr).toContain('pro');
+      expect(missingModeErr).toContain('ultra');
+
       let genericOut = '';
       const codeGeneric = runInitCli({
-        argv: [],
-        serverVersion: '0.8.0',
+        argv: ['--mode', 'basic'],
+        serverVersion: '1.2.1',
         stdout: (s) => {
           genericOut += s;
         },
       });
       expect(codeGeneric).toBe(0);
+      expect(genericOut).toContain('hestiacp-mcp init v1.2.1 (mode=basic');
       expect(genericOut).toContain('StrictHostKeyChecking=yes');
+      expect(genericOut).toContain('HESTIACP_MODE');
       expect(genericOut).toContain('HESTIACP_TOOLSETS');
-      expect(genericOut).toContain('doctor --print-sudoers');
+      expect(genericOut).toContain('doctor --print-sudoers --mode basic');
       expect(genericOut).toContain('advisor');
       expect(genericOut).toContain('acceptedChecks');
       expect(genericOut).not.toContain('\u2014');
@@ -966,25 +988,26 @@ describe('audit-log, toolsets, executor wiring, and CLI doctor', () => {
       let helpOut = '';
       const codeHelp = runInitCli({
         argv: ['--help'],
-        serverVersion: '0.8.0',
+        serverVersion: '1.2.1',
         stdout: (s) => {
           helpOut += s;
         },
       });
       expect(codeHelp).toBe(0);
-      expect(helpOut).toContain('71 read-only');
-      expect(helpOut).toContain('34 starter tools');
-      expect(helpOut).toContain('82 read-only');
-      expect(helpOut).toContain('104 with allowWrite, 130 full opt-in');
+      expect(helpOut).toContain('89 read-only');
+      expect(helpOut).toContain('41 core + knowledge');
+      expect(helpOut).toContain('42 starter tools');
+      expect(helpOut).toContain('All 11 toolsets including mutations');
+      expect(helpOut).toContain('--mode <mode>');
       expect(helpOut).toContain('--http');
-      expect(helpOut).toContain('doctor --print-sudoers');
+      expect(helpOut).toContain('doctor --print-sudoers --mode <mode>');
       expect(helpOut).toContain('advisor.acceptedChecks');
       expect(helpOut).not.toContain('\u2014');
 
       let claudeJson = '';
       const codeClaude = runInitCli({
-        argv: ['--client', 'claude', '--transport', 'api', '--toolsets', 'minimal', '--target', 'prod-eu', '--json'],
-        serverVersion: '0.8.0',
+        argv: ['--mode', 'pro', '--client', 'claude', '--transport', 'api', '--toolsets', 'minimal', '--target', 'prod-eu', '--json'],
+        serverVersion: '1.2.1',
         stdout: (s) => {
           claudeJson += s;
         },
@@ -992,10 +1015,13 @@ describe('audit-log, toolsets, executor wiring, and CLI doctor', () => {
       expect(codeClaude).toBe(0);
       const parsed = JSON.parse(claudeJson) as InitReport;
       expect(parsed.ok).toBe(true);
+      expect(parsed.serverVersion).toBe('1.2.1');
+      expect(parsed.mode).toBe('pro');
       expect(parsed.client).toBe('claude');
       expect(parsed.transport).toBe('api');
       expect(parsed.targetId).toBe('prod-eu');
       expect(parsed.toolsets).toEqual(['core', 'knowledge']);
+      expect(parsed.envPlaceholders.HESTIACP_MODE).toBe('pro');
       expect(parsed.envPlaceholders.HESTIACP_ACCESS_KEY).toBe('${HESTIACP_ACCESS_KEY}');
       expect(parsed.envPlaceholders.HESTIACP_SECRET_KEY).toBe('${HESTIACP_SECRET_KEY}');
       expect(JSON.stringify(parsed.serversFileSnippet)).toContain('accessKeyEnv');
@@ -1004,27 +1030,29 @@ describe('audit-log, toolsets, executor wiring, and CLI doctor', () => {
       let vscodeJson = '';
       expect(
         runInitCli({
-          argv: ['--client', 'vscode', '--json'],
-          serverVersion: '0.8.0',
+          argv: ['--mode', 'medium', '--client', 'vscode', '--json'],
+          serverVersion: '1.2.1',
           stdout: (s) => {
             vscodeJson += s;
           },
         }),
       ).toBe(0);
       const vscodeParsed = JSON.parse(vscodeJson) as InitReport;
+      expect(vscodeParsed.mode).toBe('medium');
       expect(vscodeParsed.mcpConfig).toHaveProperty('servers.hestiacp.type', 'stdio');
 
       let codexOut = '';
       expect(
         runInitCli({
-          argv: ['--client', 'codex'],
-          serverVersion: '0.8.0',
+          argv: ['--mode', 'basic', '--client', 'codex'],
+          serverVersion: '1.2.1',
           stdout: (s) => {
             codexOut += s;
           },
         }),
       ).toBe(0);
       expect(codexOut).toContain('[mcp_servers.hestiacp]');
+      expect(codexOut).toContain('HESTIACP_MODE = "basic"');
       expect(codexOut).toContain('HESTIACP_SSH_STRICT_HOST_KEY_CHECKING = "yes"');
     });
 

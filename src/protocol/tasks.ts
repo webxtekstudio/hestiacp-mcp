@@ -37,6 +37,9 @@ const HIGH_RISK_TASK_TOOLS: ReadonlySet<string> = new Set([
   'hestia_delete_user_backup',
   'hestia_update_letsencrypt_ssl',
   'hestia_restic_run_daily',
+  'hestia_manage_web_php',
+  'hestia_manage_webmail_client',
+  'hestia_update_sys_hestia_all',
 ]);
 
 export const LONG_RUNNING_TASK_TOOLS: ReadonlySet<string> = new Set([
@@ -60,6 +63,9 @@ export const LONG_RUNNING_TASK_TOOLS: ReadonlySet<string> = new Set([
   'hestia_disk_usage_breakdown',
   'hestia_dns_alignment_audit',
   'hestia_php_error_digest',
+  'hestia_manage_web_php',
+  'hestia_manage_webmail_client',
+  'hestia_update_sys_hestia_all',
 ]);
 
 const TaskStatusZod = z.enum([

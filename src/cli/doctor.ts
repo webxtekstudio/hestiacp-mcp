@@ -2,6 +2,12 @@ import { accessSync, constants, lstatSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { getCatalogStats } from '../catalog/query.js';
 import { EMPTY_OVERLAY_CONFIG } from '../config/overlay.js';
+import {
+  deriveAccessModeFromPolicy,
+  parseAccessMode,
+  type AccessMode,
+  type DerivedAccessMode,
+} from '../config/modes.js';
 import { readSafeLocalFile } from '../config/safe-fs.js';
 import { TargetRegistry } from '../config/target-registry.js';
 import { parseToolsets, TOOLSET_NAMES, type ToolsetName } from '../config/toolsets.js';
@@ -49,6 +55,7 @@ export interface DoctorTargetProbeResult {
 export interface DoctorSudoersReport {
   readonly ok: boolean;
   readonly user: string;
+  readonly mode?: AccessMode;
   readonly targetId?: string;
   readonly probed: boolean;
   readonly platform: PlatformProfile;
@@ -72,6 +79,8 @@ export interface DoctorReport {
   readonly nodeVersion: string;
   readonly probeRequested: boolean;
   readonly securityRequested?: boolean;
+  readonly accessMode: DerivedAccessMode;
+  readonly accessModeExplicit: boolean;
   readonly enabledToolsets: readonly ToolsetName[];
   readonly auditLogConfigured: boolean;
   readonly checks: readonly DoctorCheckResult[];
@@ -355,6 +364,8 @@ function collectRiskyPolicyFlags(policy: TargetPolicy): string[] {
 function runSecurityPostureAudit(options: {
   readonly env: NodeJS.ProcessEnv;
   readonly registry?: TargetRegistry;
+  readonly accessMode: DerivedAccessMode;
+  readonly accessModeExplicit: boolean;
   readonly auditLogPath?: string;
   readonly auditLogConfigured: boolean;
   readonly platform: NodeJS.Platform;
@@ -663,6 +674,38 @@ function runSecurityPostureAudit(options: {
     });
   }
 
+  if (!options.accessModeExplicit) {
+    results.push({
+      name: 'security:accessMode',
+      status: 'warn',
+      ok: true,
+      detail: `HESTIACP_MODE is unset (effective posture: ${options.accessMode}). Set HESTIACP_MODE=basic|medium|pro|ultra explicitly (or HESTIACP_REQUIRE_MODE=true in strict environments).`,
+    });
+  } else if (options.accessMode === 'ultra') {
+    results.push({
+      name: 'security:accessMode',
+      status: 'warn',
+      ok: true,
+      detail:
+        'HESTIACP_MODE=ultra is active (permits destructive deletions, system mutations, and write operations). Verify human confirmation and HESTIACP_AUDIT_LOG are enabled.',
+    });
+  } else if (options.accessMode === 'custom') {
+    results.push({
+      name: 'security:accessMode',
+      status: 'warn',
+      ok: true,
+      detail:
+        'Effective access posture is "custom" (mixed flags across targets). Prefer an explicit HESTIACP_MODE.',
+    });
+  } else {
+    results.push({
+      name: 'security:accessMode',
+      status: 'ok',
+      ok: true,
+      detail: `Explicit access mode "${options.accessMode}" is configured.`,
+    });
+  }
+
   return results;
 }
 
@@ -670,6 +713,7 @@ function formatHumanReport(report: DoctorReport): string {
   const lines: string[] = [
     `hestiacp-mcp doctor v${report.serverVersion} (${report.ok ? 'PASS' : 'FAIL'})`,
     `Node: ${report.nodeVersion}`,
+    `Access mode: ${report.accessMode} (${report.accessModeExplicit ? 'explicit HESTIACP_MODE' : 'HESTIACP_MODE unset'})`,
     `Toolsets: ${report.enabledToolsets.join(', ') || 'none'}`,
     `Audit log disk persistence: ${report.auditLogConfigured ? 'enabled' : 'memory-only'}`,
     '',
@@ -756,10 +800,11 @@ async function runPrintSudoers(options: {
 }): Promise<number> {
   const jsonOutput = options.argv.includes('--json');
   const probeRequested = options.argv.includes('--probe');
-  const includeMutations = options.argv.includes('--include-mutations');
-  const includeCuratedWrite = options.argv.includes('--include-write');
-  const includeToolkitParameterizedOps = options.argv.includes('--include-toolkit-ops');
+  const includeMutationsFlag = options.argv.includes('--include-mutations');
+  const includeCuratedWriteFlag = options.argv.includes('--include-write');
+  const includeToolkitParameterizedOpsFlag = options.argv.includes('--include-toolkit-ops');
   const includeOverlay = options.argv.includes('--include-overlay');
+  const modeFlag = parseCliFlagValue(options.argv, '--mode');
   const targetFlag = parseCliFlagValue(options.argv, '--target');
   const userFlag = parseCliFlagValue(options.argv, '--user');
 
@@ -772,8 +817,28 @@ async function runPrintSudoers(options: {
     return 1;
   };
 
+  if (modeFlag.error) return emitFailure(modeFlag.error);
   if (targetFlag.error) return emitFailure(targetFlag.error);
   if (userFlag.error) return emitFailure(userFlag.error);
+
+  let parsedMode: AccessMode | undefined;
+  if (modeFlag.present && modeFlag.value !== undefined) {
+    try {
+      parsedMode = parseAccessMode(modeFlag.value, '--mode');
+    } catch (error) {
+      return emitFailure(redactError(error, options.envSecrets));
+    }
+  }
+
+  const includeCuratedWrite =
+    includeCuratedWriteFlag ||
+    parsedMode === 'medium' ||
+    parsedMode === 'pro' ||
+    parsedMode === 'ultra';
+  const includeMutations =
+    includeMutationsFlag || parsedMode === 'pro' || parsedMode === 'ultra';
+  const includeToolkitParameterizedOps =
+    includeToolkitParameterizedOpsFlag || parsedMode === 'pro' || parsedMode === 'ultra';
 
   let registry: TargetRegistry | undefined = options.registry;
   if (!registry) {
@@ -853,6 +918,7 @@ async function runPrintSudoers(options: {
     const report: DoctorSudoersReport = {
       ok: true,
       user: effectiveUser,
+      ...(parsedMode ? { mode: parsedMode } : {}),
       ...(selectedTarget ? { targetId: selectedTarget.id } : {}),
       probed: probeRequested,
       platform: profile,
@@ -1077,10 +1143,49 @@ export async function runDoctorCli(options: RunDoctorCliOptions): Promise<number
     }
   }
 
+  const resolveFallbackAccessMode = (): {
+    readonly accessMode: DerivedAccessMode;
+    readonly accessModeExplicit: boolean;
+  } => {
+    const rawMode = options.env.HESTIACP_MODE?.trim();
+    if (rawMode) {
+      try {
+        return {
+          accessMode: parseAccessMode(rawMode, 'HESTIACP_MODE'),
+          accessModeExplicit: true,
+        };
+      } catch {
+        // Fall back to deriving from boolean flags when HESTIACP_MODE is invalid.
+      }
+    }
+    const boolTrue = (val: string | undefined): boolean => {
+      const lower = val?.trim().toLowerCase();
+      return lower === 'true' || lower === '1' || lower === 'yes';
+    };
+    return {
+      accessMode: deriveAccessModeFromPolicy({
+        allowWrite: boolTrue(options.env.HESTIACP_ALLOW_WRITE),
+        allowDestructive: boolTrue(options.env.HESTIACP_ALLOW_DESTRUCTIVE),
+        allowSystem: boolTrue(options.env.HESTIACP_ALLOW_SYSTEM),
+      }),
+      accessModeExplicit: false,
+    };
+  };
+
+  const { accessMode, accessModeExplicit } = registry
+    ? {
+        accessMode: registry.accessMode,
+        accessModeExplicit:
+          registry.accessModeExplicit || Boolean(options.env.HESTIACP_MODE?.trim()),
+      }
+    : resolveFallbackAccessMode();
+
   const securityChecks = securityRequested
     ? runSecurityPostureAudit({
         env: options.env,
         registry,
+        accessMode,
+        accessModeExplicit,
         auditLogPath,
         auditLogConfigured,
         platform,
@@ -1101,6 +1206,8 @@ export async function runDoctorCli(options: RunDoctorCliOptions): Promise<number
     nodeVersion,
     probeRequested,
     ...(securityRequested ? { securityRequested: true } : {}),
+    accessMode,
+    accessModeExplicit,
     enabledToolsets,
     auditLogConfigured,
     checks,

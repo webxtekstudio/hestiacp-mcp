@@ -64,6 +64,10 @@ const packageOrTemplateField = templateOrPackageSchema.refine((val) => val.lengt
   message: 'Template or package name exceeds maximum length of 64.',
 });
 
+const phpLifecycleVersionField = z
+  .enum(['7.4', '8.0', '8.1', '8.2', '8.3', '8.4', '8.5', '8.6'])
+  .describe('PHP-FPM version ("7.4" or "8.0"-"8.6").');
+
 export function packPositionalArgs(values: readonly (string | undefined)[]): string[] {
   const packed = [...values];
   while (packed.length > 0 && packed[packed.length - 1] === undefined) {
@@ -74,7 +78,7 @@ export function packPositionalArgs(values: readonly (string | undefined)[]): str
 
 export const WRITE_CURATED_TOOL_COUNT = 45;
 export const DESTRUCTIVE_CURATED_TOOL_COUNT = 20;
-export const SYSTEM_CURATED_TOOL_COUNT = 11;
+export const SYSTEM_CURATED_TOOL_COUNT = 16;
 
 export function countCuratedMutationTools(caps: EffectiveSurfaceCapabilities): number {
   return (
@@ -2402,6 +2406,166 @@ export function registerCuratedMutationTools(
             cron ?? 'yes',
             udir ?? 'yes',
           ],
+          expectedRisk: 'system',
+          dryRun,
+          confirm,
+          confirmationToken,
+          autoJson: false,
+          mcpContext: buildExecutorMcpContext(server, ctx),
+        }),
+    );
+
+    server.registerTool(
+      'hestia_manage_web_php',
+      {
+        title: 'Install or Remove PHP-FPM Version',
+        description:
+          'Install (v-add-web-php) or remove (v-delete-web-php) a PHP-FPM version on the server. Uses long-running timeout. Requires HESTIACP_ALLOW_SYSTEM=true and human confirmation.',
+        inputSchema: z.object({
+          action: z.enum(['add', 'delete']).describe('PHP-FPM lifecycle action ("add" or "delete").'),
+          version: phpLifecycleVersionField,
+          dryRun: dryRunField,
+          confirm: confirmField,
+          confirmationToken: confirmationTokenField,
+          targetId: targetIdField,
+        }),
+        annotations: DESTRUCTIVE_OR_SYSTEM_ANNOTATIONS,
+      },
+      async ({ action, version, dryRun, confirm, confirmationToken, targetId }, ctx) =>
+        executor.execute({
+          targetId,
+          commandName: action === 'add' ? 'v-add-web-php' : 'v-delete-web-php',
+          rawArgs: [version],
+          expectedRisk: 'system',
+          dryRun,
+          confirm,
+          confirmationToken,
+          autoJson: false,
+          mcpContext: buildExecutorMcpContext(server, ctx),
+        }),
+    );
+
+    server.registerTool(
+      'hestia_change_sys_php',
+      {
+        title: 'Change Default System PHP Version',
+        description:
+          'Change the server-wide default system/CLI PHP version (v-change-sys-php). Requires HESTIACP_ALLOW_SYSTEM=true and human confirmation.',
+        inputSchema: z.object({
+          version: phpLifecycleVersionField.describe('Target default system PHP version ("7.4" or "8.0"-"8.6").'),
+          dryRun: dryRunField,
+          confirm: confirmField,
+          confirmationToken: confirmationTokenField,
+          targetId: targetIdField,
+        }),
+        annotations: DESTRUCTIVE_OR_SYSTEM_ANNOTATIONS,
+      },
+      async ({ version, dryRun, confirm, confirmationToken, targetId }, ctx) =>
+        executor.execute({
+          targetId,
+          commandName: 'v-change-sys-php',
+          rawArgs: [version],
+          expectedRisk: 'system',
+          dryRun,
+          confirm,
+          confirmationToken,
+          autoJson: false,
+          mcpContext: buildExecutorMcpContext(server, ctx),
+        }),
+    );
+
+    server.registerTool(
+      'hestia_manage_webmail_client',
+      {
+        title: 'Install, Update, or Remove Webmail Client',
+        description:
+          'Install/update Roundcube (v-add-sys-roundcube) or install/update/remove SnappyMail (v-add-sys-snappymail / v-delete-sys-snappymail). Uses long-running timeout. Requires HESTIACP_ALLOW_SYSTEM=true and human confirmation.',
+        inputSchema: z.object({
+          client: z.enum(['roundcube', 'snappymail']).describe('Webmail client ("roundcube" or "snappymail").'),
+          action: z
+            .enum(['install_or_update', 'delete'])
+            .describe('Lifecycle action ("install_or_update" or "delete"; Roundcube supports "install_or_update" only).'),
+          dryRun: dryRunField,
+          confirm: confirmField,
+          confirmationToken: confirmationTokenField,
+          targetId: targetIdField,
+        }),
+        annotations: DESTRUCTIVE_OR_SYSTEM_ANNOTATIONS,
+      },
+      async ({ client, action, dryRun, confirm, confirmationToken, targetId }, ctx) => {
+        if (client === 'roundcube' && action === 'delete') {
+          return invalidArgsResult(
+            'Roundcube deletion is not supported by HestiaCP CLI; only SnappyMail supports action="delete" (v-delete-sys-snappymail).',
+          );
+        }
+        const commandName =
+          client === 'roundcube'
+            ? 'v-add-sys-roundcube'
+            : action === 'install_or_update'
+              ? 'v-add-sys-snappymail'
+              : 'v-delete-sys-snappymail';
+        return executor.execute({
+          targetId,
+          commandName,
+          rawArgs: [],
+          expectedRisk: 'system',
+          dryRun,
+          confirm,
+          confirmationToken,
+          autoJson: false,
+          mcpContext: buildExecutorMcpContext(server, ctx),
+        });
+      },
+    );
+
+    server.registerTool(
+      'hestia_set_pma_sso',
+      {
+        title: 'Enable or Disable phpMyAdmin SSO',
+        description:
+          'Enable (v-add-sys-pma-sso) or disable (v-delete-sys-pma-sso) phpMyAdmin Single Sign-On integration. Requires HESTIACP_ALLOW_SYSTEM=true and human confirmation.',
+        inputSchema: z.object({
+          action: z.enum(['enable', 'disable']).describe('phpMyAdmin SSO action ("enable" or "disable").'),
+          dryRun: dryRunField,
+          confirm: confirmField,
+          confirmationToken: confirmationTokenField,
+          targetId: targetIdField,
+        }),
+        annotations: DESTRUCTIVE_OR_SYSTEM_ANNOTATIONS,
+      },
+      async ({ action, dryRun, confirm, confirmationToken, targetId }, ctx) =>
+        executor.execute({
+          targetId,
+          commandName: action === 'enable' ? 'v-add-sys-pma-sso' : 'v-delete-sys-pma-sso',
+          rawArgs: [],
+          expectedRisk: 'system',
+          dryRun,
+          confirm,
+          confirmationToken,
+          autoJson: false,
+          mcpContext: buildExecutorMcpContext(server, ctx),
+        }),
+    );
+
+    server.registerTool(
+      'hestia_update_sys_hestia_all',
+      {
+        title: 'Update All HestiaCP Packages',
+        description:
+          'Upgrade all managed HestiaCP packages server-wide (v-update-sys-hestia-all). Uses long-running timeout. Requires HESTIACP_ALLOW_SYSTEM=true and human confirmation.',
+        inputSchema: z.object({
+          dryRun: dryRunField,
+          confirm: confirmField,
+          confirmationToken: confirmationTokenField,
+          targetId: targetIdField,
+        }),
+        annotations: DESTRUCTIVE_OR_SYSTEM_ANNOTATIONS,
+      },
+      async ({ dryRun, confirm, confirmationToken, targetId }, ctx) =>
+        executor.execute({
+          targetId,
+          commandName: 'v-update-sys-hestia-all',
+          rawArgs: [],
           expectedRisk: 'system',
           dryRun,
           confirm,

@@ -1,3 +1,4 @@
+import type { AccessMode } from '../config/modes.js';
 import type { ArgSpec, CommandDomain, CommandSpec, RiskClass } from '../catalog/types.js';
 
 export const STATIC_HEALTH_CHECK_IDS = [
@@ -52,6 +53,7 @@ export const DIAGNOSTIC_LOG_IDS = [
 export type DiagnosticLogId = (typeof DIAGNOSTIC_LOG_IDS)[number];
 
 export interface TargetPolicy {
+  readonly mode?: AccessMode;
   readonly allowWrite: boolean;
   readonly allowDestructive: boolean;
   readonly allowSystem: boolean;

@@ -6,6 +6,7 @@ import type { StaticHealthCheckId } from '../../security/types.js';
 import type { HealthCheckResult } from '../../transport/types.js';
 import type { HestiaExecutor } from '../executor.js';
 import { detectToolkitCapabilities } from './detect.js';
+import { registerUpgradeImpactTool, UPGRADE_IMPACT_TOOL_COUNT } from './upgrade-impact.js';
 
 const STATIC_CHECK_CONCURRENCY = 2;
 
@@ -52,7 +53,7 @@ const POST_UPGRADE_STATIC_CHECKS: readonly StaticHealthCheckId[] = [
   'sshd_test',
 ];
 
-export const UPGRADE_ASSISTANT_TOOL_COUNT = 2;
+export const UPGRADE_ASSISTANT_TOOL_COUNT = 2 + UPGRADE_IMPACT_TOOL_COUNT;
 
 /**
  * Registers strictly read-only HestiaCP upgrade diagnostics and post-upgrade verification tools.
@@ -324,4 +325,6 @@ export function registerUpgradeAssistantTools(
       }
     },
   );
+
+  registerUpgradeImpactTool(server, executor);
 }

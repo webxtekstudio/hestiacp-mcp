@@ -45,6 +45,10 @@ import {
   PHP_FPM_POOL_CONFIG_TOOL_COUNT,
   registerPhpFpmPoolConfigTool,
 } from './php-fpm-pool-config.js';
+import {
+  PORT_EXPOSURE_AUDIT_TOOL_COUNT,
+  registerPortExposureAuditTool,
+} from './port-exposure-audit.js';
 import { registerProbeTools } from './probes.js';
 import {
   POSTGRES_HEALTH_TOOL_COUNT,
@@ -60,7 +64,8 @@ export const SERVEROPS_TOOL_COUNT =
   DNS_ALIGNMENT_AUDIT_TOOL_COUNT +
   HTTP_SECURITY_AUDIT_TOOL_COUNT +
   DB_SIZE_BREAKDOWN_TOOL_COUNT +
-  PHP_FPM_POOL_CONFIG_TOOL_COUNT;
+  PHP_FPM_POOL_CONFIG_TOOL_COUNT +
+  PORT_EXPOSURE_AUDIT_TOOL_COUNT;
 
 const SECONDS_PER_DAY = 86_400;
 
@@ -553,4 +558,5 @@ export function registerServerOpsTools(
   registerHttpSecurityAuditTool(server, executor);
   registerDbSizeBreakdownTool(server, executor);
   registerPhpFpmPoolConfigTool(server, executor);
+  registerPortExposureAuditTool(server, executor);
 }
