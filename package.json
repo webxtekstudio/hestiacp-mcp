@@ -1,7 +1,7 @@
 {
   "name": "@webxtekstudio/hestiacp-mcp",
   "mcpName": "io.github.webxtekstudio/hestiacp-mcp",
-  "version": "1.2.2",
+  "version": "1.2.3",
   "description": "Clean-room TypeScript MCP server for HestiaCP and Linux host administration",
   "keywords": [
     "mcp",
@@ -45,6 +45,8 @@
   "files": [
     "dist",
     "docs",
+    "!docs/assets/*.mp4",
+    "!docs/assets/*.gif",
     "knowledge",
     "examples",
     "README.md",

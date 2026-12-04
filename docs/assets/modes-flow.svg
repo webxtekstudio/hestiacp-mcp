@@ -179,6 +179,6 @@
 
   <!-- FOOTER BAR -->
   <line x1="50" y1="532" x2="1150" y2="532" stroke="#18421b" stroke-width="1.5"/>
-  <text x="50" y="556" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="12" fill="#95a89a" letter-spacing="1.1">@WEBXTEKSTUDIO/HESTIACP-MCP // V1.2.2 // ACCESS MODES</text>
+  <text x="50" y="556" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="12" fill="#95a89a" letter-spacing="1.1">@WEBXTEKSTUDIO/HESTIACP-MCP // V1.2.3 // ACCESS MODES</text>
   <text x="1150" y="556" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="14" font-weight="bold" fill="#54ff8a" text-anchor="end" letter-spacing="1.8">WEBXTEK STUDIO</text>
 </svg>

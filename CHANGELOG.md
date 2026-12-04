@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.2.3] - 2026-12-04
+
+### Added & Changed
+- **npm & Glama Asset Compatibility (`README.md`):** Switched top-level logo, animated `demo.gif`, and architecture/modes/security SVG diagram links in `README.md` to absolute `raw.githubusercontent.com` URLs so visuals render reliably on `npmjs.com`, Glama, and GitHub.
+- **GitHub Inline Full HD Video Player (`README.md`):** Embedded a collapsible `<details>` inline video player (`user-attachments`) inside `README.md` featuring full English voiceover and audio, while keeping direct links to `docs/assets/demo.mp4` and `docs/assets/demo-no-voice.mp4`.
+- **Lean npm Tarball (`package.json`):** Excluded `docs/assets/*.mp4` and `docs/assets/*.gif` from `package.json` `"files"` so `npx` and registry installs stay lightweight without bundling ~42 MB of promo media.
+
 ## [1.2.2] - 2026-12-04
 
 ### Added

@@ -1,5 +1,5 @@
 <p>
-  <img src="./docs/assets/icon.svg" alt="hestiacp-mcp logo" width="80" height="80" />
+  <img src="https://raw.githubusercontent.com/webxtekstudio/hestiacp-mcp/main/docs/assets/icon.svg" alt="hestiacp-mcp logo" width="80" height="80" />
 </p>
 
 # @webxtekstudio/hestiacp-mcp
@@ -13,17 +13,24 @@
 [![Node.js >= 22](https://img.shields.io/badge/node-%3E%3D22-54ff8a?style=flat-square&labelColor=080c09&logo=node.js&logoColor=54ff8a)](https://nodejs.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-ffd24a?style=flat-square&labelColor=080c09)](./LICENSE)
 
-Clean-room TypeScript MCP (Model Context Protocol) server (`v1.2.2`) for **HestiaCP** (`1.10.10`) and **Linux host administration** over `stdio` (plus optional stateless Streamable HTTP via `--http`).
+Clean-room TypeScript MCP (Model Context Protocol) server (`v1.2.3`) for **HestiaCP** (`1.10.10`) and **Linux host administration** over `stdio` (plus optional stateless Streamable HTTP via `--http`).
 
 Fail-closed and read-only (`basic` mode) by default: zero shell interpolation, strict Zod validation, automatic secret redaction, human-in-the-loop confirmation for system/destructive actions, and multi-distro host intelligence across Debian and Ubuntu.
 
-[![hestiacp-mcp animated demo](./docs/assets/demo.gif)](https://github.com/webxtekstudio/hestiacp-mcp/blob/main/docs/assets/demo.mp4)
+[![hestiacp-mcp animated demo](https://raw.githubusercontent.com/webxtekstudio/hestiacp-mcp/main/docs/assets/demo.gif)](https://github.com/webxtekstudio/hestiacp-mcp/blob/main/docs/assets/demo.mp4)
 
-> Full HD with voiceover and audio: [Watch Product Overview (demo.mp4)](https://github.com/webxtekstudio/hestiacp-mcp/blob/main/docs/assets/demo.mp4) ([music-only version](https://github.com/webxtekstudio/hestiacp-mcp/blob/main/docs/assets/demo-no-voice.mp4))
+<details>
+<summary><strong>Watch Full HD Product Overview with voiceover and audio (inline player on GitHub)</strong></summary>
+
+https://github.com/user-attachments/assets/b4456321-277a-4663-9d5d-572689b5b28e
+
+Direct files: [demo.mp4 (with voiceover)](https://github.com/webxtekstudio/hestiacp-mcp/blob/main/docs/assets/demo.mp4) | [demo-no-voice.mp4 (music only)](https://github.com/webxtekstudio/hestiacp-mcp/blob/main/docs/assets/demo-no-voice.mp4)
+
+</details>
 
 ## Quick Start in 30 Seconds
 
-**Requirements:** Node.js `>= 22.0.0` (or `ghcr.io/webxtekstudio/hestiacp-mcp:1.2.2`), plus OpenSSH (`ssh`) with key auth or HestiaCP REST API credentials.
+**Requirements:** Node.js `>= 22.0.0` (or `ghcr.io/webxtekstudio/hestiacp-mcp:1.2.3`), plus OpenSSH (`ssh`) with key auth or HestiaCP REST API credentials.
 
 ```bash
 npm install && npm run build
@@ -42,7 +49,7 @@ node dist/index.js doctor --security --json
 
 Omitting `--mode` in `hestiacp-mcp init` launches an interactive numbered TTY picker (`basic`, `medium`, `pro`, `ultra`) when running in a terminal, and fails closed with exit status `1` (printing the 4-mode table) in non-TTY, `--json`, or `--non-interactive` invocations. Registry installs via `server.json` mark `HESTIACP_MODE` as required (`isRequired: true`) with explicit mode choices.
 
-Distributed on npm (`@webxtekstudio/hestiacp-mcp`), GHCR (`ghcr.io/webxtekstudio/hestiacp-mcp:1.2.2`), the Official MCP Registry (`server.json`, `io.github.webxtekstudio/hestiacp-mcp`), and indexed on [Glama](https://glama.ai/mcp/servers/webxtekstudio/hestiacp-mcp).
+Distributed on npm (`@webxtekstudio/hestiacp-mcp`), GHCR (`ghcr.io/webxtekstudio/hestiacp-mcp:1.2.3`), the Official MCP Registry (`server.json`, `io.github.webxtekstudio/hestiacp-mcp`), and indexed on [Glama](https://glama.ai/mcp/servers/webxtekstudio/hestiacp-mcp).
 
 [![hestiacp-mcp MCP server – quality and maintenance score on Glama](https://glama.ai/mcp/servers/webxtekstudio/hestiacp-mcp/badges/card.svg)](https://glama.ai/mcp/servers/webxtekstudio/hestiacp-mcp)
 
@@ -92,15 +99,15 @@ Any client implementing the Model Context Protocol over `stdio` or stateless Str
 
 ### Access Modes & Risk Tiers
 
-![Access Modes Overview](./docs/assets/modes-flow.svg)
+![Access Modes Overview](https://raw.githubusercontent.com/webxtekstudio/hestiacp-mcp/main/docs/assets/modes-flow.svg)
 
 ### End-to-End Architecture & Transports
 
-![End-to-End Architecture and Transports](./docs/assets/architecture-flow.svg)
+![End-to-End Architecture and Transports](https://raw.githubusercontent.com/webxtekstudio/hestiacp-mcp/main/docs/assets/architecture-flow.svg)
 
 ### Fail-Closed Execution & Approval Flow
 
-![Fail-Closed Execution and Approval Flow](./docs/assets/security-flow.svg)
+![Fail-Closed Execution and Approval Flow](https://raw.githubusercontent.com/webxtekstudio/hestiacp-mcp/main/docs/assets/security-flow.svg)
 
 ## Transport Configuration
 
@@ -155,7 +162,7 @@ docker run --rm -i \
   -e HESTIACP_TRANSPORT=ssh -e HESTIACP_SSH_HOST=203.0.113.10 -e HESTIACP_SSH_USER=hestia-mcp \
   -e HESTIACP_SSH_EXEC_MODE=sudo -e HESTIACP_SSH_PRIVATE_KEY_PATH=/keys/id_ed25519 \
   -e HESTIACP_SSH_KNOWN_HOSTS_PATH=/keys/known_hosts \
-  -v /etc/hestiacp-mcp/keys:/keys:ro ghcr.io/webxtekstudio/hestiacp-mcp:1.2.2
+  -v /etc/hestiacp-mcp/keys:/keys:ro ghcr.io/webxtekstudio/hestiacp-mcp:1.2.3
 ```
 
 ## Security Posture (Fail-Closed by Default)

@@ -176,7 +176,7 @@
 
   <!-- FOOTER BAR -->
   <line x1="50" y1="574" x2="1150" y2="574" stroke="#18421b" stroke-width="1.5"/>
-  <text x="50" y="601" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="12" fill="#95a89a" letter-spacing="1.1">@WEBXTEKSTUDIO/HESTIACP-MCP // V1.2.2 // MIT</text>
+  <text x="50" y="601" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="12" fill="#95a89a" letter-spacing="1.1">@WEBXTEKSTUDIO/HESTIACP-MCP // V1.2.3 // MIT</text>
 
   <line x1="540" y1="597" x2="562" y2="597" stroke="#54ff8a" stroke-width="2"/>
   <text x="570" y="601" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="11" fill="#95a89a">SSH / CORE</text>
