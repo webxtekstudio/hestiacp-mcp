@@ -13,11 +13,19 @@ import { createHestiaExecutor, type TransportFactory } from './tools/executor.js
 import { registerForensicsTools } from './tools/forensics.js';
 import { registerGuideTool } from './tools/guide-tool.js';
 import { registerHostAccessInventoryTool } from './tools/host/access-inventory.js';
+import {
+  registerHostHygieneMutationTools,
+  registerHostHygieneReadTools,
+} from './tools/host/hygiene.js';
 import { registerHostTuningAdvisorTool } from './tools/host/tuning-advisor.js';
 import { registerHostMutationTools, registerHostReadTools } from './tools/host-ops.js';
 import { registerMetaTools } from './tools/meta-tools.js';
 import { registerOverlayTools } from './tools/overlay-tools.js';
 import { registerServerOpsTools } from './tools/serverops.js';
+import {
+  registerWordpressMutationTools,
+  registerWordpressReadTools,
+} from './tools/wordpress.js';
 import {
   registerUpgradeAssistantTools,
   registerUsefulMutationTools,
@@ -108,15 +116,19 @@ export function createHestiaMcpServer(options: CreateHestiaMcpServerOptions): Mc
     registerHostHardeningAdvisorTool(hostServer, executor);
     registerHostAccessInventoryTool(hostServer, executor);
     registerHostTuningAdvisorTool(hostServer, executor);
+    registerHostHygieneReadTools(hostServer, executor);
 
     registerUsefulTools(toolsetManager.forToolset(taskAwareServer, 'toolkit'), executor);
     registerUpgradeAssistantTools(toolsetManager.forToolset(taskAwareServer, 'upgrade'), executor);
     registerGuideTool(toolsetManager.forToolset(taskAwareServer, 'knowledge'), knowledge, executor);
+    registerWordpressReadTools(toolsetManager.forToolset(taskAwareServer, 'wordpress'), executor);
     registerOverlayTools(toolsetManager.forToolset(taskAwareServer, 'overlay'), options.registry, executor);
 
     const mutationsServer = toolsetManager.forToolset(taskAwareServer, 'mutations');
     registerCuratedMutationTools(mutationsServer, options.registry, executor);
     registerUsefulMutationTools(mutationsServer, options.registry, executor);
+    registerWordpressMutationTools(mutationsServer, options.registry, executor);
+    registerHostHygieneMutationTools(mutationsServer, options.registry, executor);
     if (options.registry.getEffectiveSurfaceCapabilities().allowSystem) {
       registerHostMutationTools(mutationsServer, options.registry, executor);
     }
@@ -165,13 +177,13 @@ export function createHestiaMcpServer(options: CreateHestiaMcpServerOptions): Mc
       registerHostHardeningAdvisorTool(taskAwareServer, executor);
       registerHostAccessInventoryTool(taskAwareServer, executor);
       registerHostTuningAdvisorTool(taskAwareServer, executor);
+      registerHostHygieneReadTools(taskAwareServer, executor);
     }
-    if (
-      options.registry.isToolsetEnabled('host') &&
-      mutationsToolsetEnabled &&
-      options.registry.getEffectiveSurfaceCapabilities().allowSystem
-    ) {
-      registerHostMutationTools(taskAwareServer, options.registry, executor);
+    if (options.registry.isToolsetEnabled('host') && mutationsToolsetEnabled) {
+      registerHostHygieneMutationTools(taskAwareServer, options.registry, executor);
+      if (options.registry.getEffectiveSurfaceCapabilities().allowSystem) {
+        registerHostMutationTools(taskAwareServer, options.registry, executor);
+      }
     }
     registerMetaTools(taskAwareServer, metaRegistry, executor);
     if (options.registry.isToolsetEnabled('toolkit')) {
@@ -185,6 +197,12 @@ export function createHestiaMcpServer(options: CreateHestiaMcpServerOptions): Mc
     }
     if (options.registry.isToolsetEnabled('knowledge')) {
       registerGuideTool(taskAwareServer, knowledge, executor);
+    }
+    if (options.registry.isToolsetEnabled('wordpress')) {
+      registerWordpressReadTools(taskAwareServer, executor);
+    }
+    if (options.registry.isToolsetEnabled('wordpress') && mutationsToolsetEnabled) {
+      registerWordpressMutationTools(taskAwareServer, options.registry, executor);
     }
     if (options.registry.isToolsetEnabled('overlay')) {
       registerOverlayTools(taskAwareServer, options.registry, executor);

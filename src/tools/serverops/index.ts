@@ -26,6 +26,10 @@ import {
   type RblCheckEntry,
 } from './parsers.js';
 import {
+  DB_SIZE_BREAKDOWN_TOOL_COUNT,
+  registerDbSizeBreakdownTool,
+} from './db-size-breakdown.js';
+import {
   DISK_USAGE_BREAKDOWN_TOOL_COUNT,
   registerDiskUsageBreakdownTool,
 } from './disk-usage-breakdown.js';
@@ -33,6 +37,14 @@ import {
   DNS_ALIGNMENT_AUDIT_TOOL_COUNT,
   registerDnsAlignmentAuditTool,
 } from './dns-alignment-audit.js';
+import {
+  HTTP_SECURITY_AUDIT_TOOL_COUNT,
+  registerHttpSecurityAuditTool,
+} from './http-security-audit.js';
+import {
+  PHP_FPM_POOL_CONFIG_TOOL_COUNT,
+  registerPhpFpmPoolConfigTool,
+} from './php-fpm-pool-config.js';
 import { registerProbeTools } from './probes.js';
 import {
   POSTGRES_HEALTH_TOOL_COUNT,
@@ -45,7 +57,10 @@ export const SERVEROPS_TOOL_COUNT =
   10 +
   POSTGRES_HEALTH_TOOL_COUNT +
   DISK_USAGE_BREAKDOWN_TOOL_COUNT +
-  DNS_ALIGNMENT_AUDIT_TOOL_COUNT;
+  DNS_ALIGNMENT_AUDIT_TOOL_COUNT +
+  HTTP_SECURITY_AUDIT_TOOL_COUNT +
+  DB_SIZE_BREAKDOWN_TOOL_COUNT +
+  PHP_FPM_POOL_CONFIG_TOOL_COUNT;
 
 const SECONDS_PER_DAY = 86_400;
 
@@ -535,4 +550,7 @@ export function registerServerOpsTools(
   registerPostgresHealthTool(server, executor);
   registerDiskUsageBreakdownTool(server, executor);
   registerDnsAlignmentAuditTool(server, executor);
+  registerHttpSecurityAuditTool(server, executor);
+  registerDbSizeBreakdownTool(server, executor);
+  registerPhpFpmPoolConfigTool(server, executor);
 }

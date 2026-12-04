@@ -757,6 +757,9 @@ async function runPrintSudoers(options: {
   const jsonOutput = options.argv.includes('--json');
   const probeRequested = options.argv.includes('--probe');
   const includeMutations = options.argv.includes('--include-mutations');
+  const includeCuratedWrite = options.argv.includes('--include-write');
+  const includeToolkitParameterizedOps = options.argv.includes('--include-toolkit-ops');
+  const includeOverlay = options.argv.includes('--include-overlay');
   const targetFlag = parseCliFlagValue(options.argv, '--target');
   const userFlag = parseCliFlagValue(options.argv, '--user');
 
@@ -826,12 +829,17 @@ async function runPrintSudoers(options: {
       : 'hestia-mcp');
   const binDir = selectedTarget?.transport === 'ssh' ? selectedTarget.binDir : undefined;
 
+  const overlay = registry.getOverlay();
   let sudoersText: string;
   try {
     sudoersText = generateLiteralSudoers({
       user: effectiveUser,
       profile,
       includeSystemMutations: includeMutations,
+      includeCuratedWrite,
+      includeToolkitParameterizedOps,
+      includeOverlay,
+      ...(overlay.commands.length > 0 || overlay.statusFiles.length > 0 ? { overlay } : {}),
       ...(binDir ? { binDir } : {}),
     });
   } catch (error) {

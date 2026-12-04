@@ -325,6 +325,16 @@ export type HostEximQueueAction =
 export type HostVacuumTime = '1d' | '3d' | '7d' | '14d' | '30d';
 export type HostVacuumSize = '100M' | '250M' | '500M' | '1G' | '2G';
 
+export const HOST_HYGIENE_CLEANUP_ACTIONS = [
+  'stale_backup_tmp',
+  'stale_ssl_tmp',
+  'stale_php_sessions',
+  'empty_wp_debug_logs',
+  'clamp_public_logs',
+] as const;
+
+export type HostHygieneCleanupAction = (typeof HOST_HYGIENE_CLEANUP_ACTIONS)[number];
+
 export type HostMutationRequest =
   | {
       readonly kind: 'service_control';
@@ -364,6 +374,41 @@ export type HostMutationRequest =
           | 'refresh_package_lists';
         readonly vacuumTime?: HostVacuumTime;
         readonly vacuumSize?: HostVacuumSize;
+        readonly timeoutMs: number;
+        readonly maxOutputBytes: number;
+      }
+    | {
+        readonly kind: 'quarantine_docroot_artifacts';
+        readonly targetId: string;
+        readonly user: string;
+        readonly domain: string;
+        readonly filenames?: readonly string[];
+        readonly timeoutMs: number;
+        readonly maxOutputBytes: number;
+      }
+    | {
+        readonly kind: 'hygiene_cleanup';
+        readonly targetId: string;
+        readonly actions: readonly HostHygieneCleanupAction[];
+        readonly user?: string;
+        readonly timeoutMs: number;
+        readonly maxOutputBytes: number;
+      }
+    | {
+        readonly kind: 'wp_block_xmlrpc';
+        readonly targetId: string;
+        readonly user: string;
+        readonly domain: string;
+        readonly aliases?: readonly string[];
+        readonly reloadNginx?: boolean;
+        readonly timeoutMs: number;
+        readonly maxOutputBytes: number;
+      }
+    | {
+        readonly kind: 'wp_rotate_salts';
+        readonly targetId: string;
+        readonly user: string;
+        readonly domain: string;
         readonly timeoutMs: number;
         readonly maxOutputBytes: number;
       };

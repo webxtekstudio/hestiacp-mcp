@@ -97,5 +97,6 @@ Standard deployments need no overlay. Administrators with site-specific host scr
 - `commands.json`: Custom allowlisted SSH commands (`hestia_list_overlay_commands`, `hestia_run_overlay_command`). Overlay commands are forbidden at load time and execution time from shadowing `v-*` binaries, catalog/blocked/toolkit commands, `/usr/local/hestia/bin/`, or OS shells/interpreters.
 - `status-files.json`: Read-only bounded status/log files (`hestia_read_overlay_status`).
 - `knowledge/*.md`: Local operational runbooks surfaced in `hestia_get_guide` and `hestia://knowledge/{topic}` without modifying package files.
+- **Sudoers generation:** Run `hestiacp-mcp doctor --print-sudoers --include-overlay` to emit 100% literal, wildcard-free `sudoers` rules matching `commands.json` and bounded `head -c` rules matching `status-files.json`.
 
 See [`examples/`](../examples/README.md) for copy-ready templates (`servers.example.json`, `overlay/`, `mcp-clients.example.json`, `systemd/hestiacp-mcp.service.example`).

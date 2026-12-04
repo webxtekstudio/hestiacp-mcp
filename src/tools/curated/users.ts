@@ -31,6 +31,20 @@ const USER_TOOLS: readonly CuratedToolDefinition[] = [
     description: 'Read historical disk, bandwidth, and resource usage statistics for a HestiaCP user via v-list-user-stats.',
     commandName: 'v-list-user-stats',
   },
+  {
+    kind: 'user',
+    name: 'hestia_list_user_ssh_keys',
+    title: 'List User SSH Keys',
+    description: 'List authorized SSH public keys configured for a HestiaCP user via v-list-user-ssh-key.',
+    commandName: 'v-list-user-ssh-key',
+  },
+  {
+    kind: 'user',
+    name: 'hestia_list_user_log',
+    title: 'Get User Activity Log',
+    description: 'Read the HestiaCP action/audit log entries for a user account via v-list-user-log.',
+    commandName: 'v-list-user-log',
+  },
 ];
 
 /**

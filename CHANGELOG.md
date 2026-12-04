@@ -2,6 +2,30 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.1.2] - 2026-12-04
+
+### Added
+- **Optional `wordpress` Addon Toolset (`src/tools/wordpress.ts`, `src/config/toolsets.ts`, `src/transport/ssh/ext-probes.ts`, `src/transport/ssh/host-commands.ts`):**
+  - Added `'wordpress'` to `TOOLSET_NAMES` (`11` toolsets total; included in `all` or enabled explicitly via `HESTIACP_TOOLSETS=...,wordpress` and `dynamic` toggling).
+  - Added `hestia_wp_cli_inspect` (`wordpress` read-only, nonced `ext.wp_cli_inspect` probe, `TOOL_OUTPUT_SCHEMAS`): inspects `wp-config.php` mode/owner, WordPress version, `nginx.ssl.conf_xmlrpc` + `nginx.conf_xmlrpc` status, exposed archives/backups inside `public_html`, plugin slugs/updates, and optional direct-mode WP-CLI metadata (`siteurl`, `home`, `whl_page`), degrading cleanly to metadata-only in `sudo` mode without wildcards.
+  - Added `hestia_wp_block_xmlrpc` (`allowWrite`): writes `nginx.ssl.conf_xmlrpc` and `nginx.conf_xmlrpc` (`return 444`) across domain and optional aliases, tests `nginx -t` with automatic rollback on syntax failure, and reloads Nginx (`direct` SSH mode; fails closed with `SUDO_LITERAL_UNSUPPORTED` in `sudo` mode).
+  - Added `hestia_wp_rotate_salts` (`allowSystem` + human confirmation): backs up `wp-config.php` into `/home/<user>/private_backups/` (`0700`/`0600`), rotates all 8 cryptographic salts/keys server-side via `random_bytes` without ever printing secrets, and verifies syntax via `php -l` (`direct` SSH mode; fails closed in `sudo` mode).
+- **Full Curated Lifecycle Coverage (`src/tools/curated/`, `src/protocol/tasks.ts`):**
+  - Added `5` curated read-only tools (`CURATED_TOOL_COUNT` `31` -> `36`): `hestia_list_firewall_ipsets` (`v-list-firewall-ipset`), `hestia_list_sys_hestia_updates` (`v-list-sys-hestia-updates`), `hestia_list_user_ssh_keys` (`v-list-user-ssh-key`), `hestia_list_user_log` (`v-list-user-log`), and `hestia_list_database_hosts` (`v-list-database-hosts`).
+  - Added `15` curated `write` tools (`WRITE_CURATED_TOOL_COUNT` `30` -> `45`): mail forwards/autoreplies/catchall/DKIM/domain suspension, Nginx FastCGI caching (`v-add-fastcgi-cache`), domain FTP creation & password rotation, user SSH key addition, SFTP jail enablement, user password rotation, DNS/DB/cron suspension toggles, and async tar/Restic backup scheduling (`hestia_schedule_user_backup`).
+  - Added `13` curated `destructive` tools (`DESTRUCTIVE_CURATED_TOOL_COUNT` `7` -> `20`): `hestia_delete_user`, `hestia_delete_dns_domain`, `hestia_delete_mail_domain`, `hestia_delete_mail_account_forward`, `hestia_delete_mail_account_autoreply`, `hestia_delete_web_domain_alias`, `hestia_delete_web_domain_ssl`, `hestia_disable_fastcgi_cache`, `hestia_delete_web_domain_ftp`, `hestia_delete_user_ssh_key`, `hestia_disable_user_sftp_jail`, `hestia_delete_cron_job`, and `hestia_delete_user_backup` (`tar` / `restic`).
+  - Added `4` curated `system` tools (`SYSTEM_CURATED_TOOL_COUNT` `7` -> `11`): `hestia_add_firewall_rule`, `hestia_delete_firewall_rule`, `hestia_change_user_shell`, and `hestia_restore_user_restic`.
+- **Host Hygiene, Zombie Detection & Safe Cleanup (`src/tools/host/hygiene.ts`, `src/transport/ssh/host-commands.ts`):**
+  - Added `hestia_host_hygiene_audit` (`host` read-only, `TOOL_OUTPUT_SCHEMAS`, zero unlisted `sudo -n` calls): detects defunct/zombie processes, orphaned `/home/<user>/web` and `conf/web` directories with no active HestiaCP web domain, stale backup/SSL `tmp.*` staging folders, expired PHP sessions (`>24h`), oversized logs, 0-byte `wp-content/debug.log` files, world-readable `*.log` files in `public_html`, APT cache bloat, and `/root/hst_backups` snapshots.
+  - Added `hestia_quarantine_docroot_artifacts` (`allowWrite`, `direct` SSH mode / fail-closed in `sudo` mode): safely moves exposed top-level docroot backup/dump artifacts into `/home/<user>/private_backups/quarantine-<UTC>/` (`0700`/`0600`) without deleting files.
+  - Added `hestia_host_hygiene_cleanup` (`allowSystem` + human confirmation, `direct` SSH mode / fail-closed in `sudo` mode): bounded safe cleanup for `stale_backup_tmp`, `stale_ssl_tmp`, `stale_php_sessions`, `empty_wp_debug_logs`, and `clamp_public_logs`.
+- **Deep SRE Inspection Tools (`src/tools/serverops/`, `SERVEROPS_TOOL_COUNT` `13` -> `16`, `TOOL_OUTPUT_SCHEMAS` `23` -> `27`):**
+  - Added `hestia_http_security_audit` (local loopback HTTPS security headers HSTS/CSP/XFO/XCTO/Referrer-Policy/Permissions-Policy, HTTP-to-HTTPS redirect, and `/xmlrpc.php` probe), `hestia_db_size_breakdown` (MariaDB per-DB footprint, top 20 tables, `>=50 MB` overhead fragmentation, and legacy MyISAM detection), and `hestia_php_fpm_pool_config` (effective `pm`, `pm.max_children`, memory/execution limits, and OPcache settings without reading pool environment secrets).
+- **Opt-In Sudoers Generator CLI Flags (`src/cli/sudoers.ts`, `src/cli/doctor.ts`, `src/index.ts`):**
+  - Added `--include-write` (uncomments the `54` safe curated `write`-tier HestiaCP CLI rules while keeping cron-creation/destructive/system commands excluded), `--include-toolkit-ops` (uncomments companion toolkit parameterized literals such as `v-fix-web-permissions *`, `v-harden-server --unban *`, `v-harden-server --whitelist *`, and `v-optimize-fail2ban --unban *`), and `--include-overlay` (generates 100% literal rules for `HESTIACP_OVERLAY_DIR` `commands.json` and bounded `head -c` `status-files.json` entries).
+  - Added `v-update-firewall ""`, `v-add-firewall-ban *`, `v-delete-firewall-ban *`, `v-add-firewall-rule *`, `v-delete-firewall-rule *`, `v-update-letsencrypt-ssl ""`, `v-change-user-shell *`, and `v-restore-user-restic *` under `--include-mutations`, expanded `CORE_HESTIA_READ_COMMANDS` with the 5 new read commands, and expanded `LONG_RUNNING_TASK_TOOLS` to `20` tools.
+  - Updated default surface totals to `41` (`minimal`), `42` (`dynamic` initial, toggling up to `99` read-only), `86` (`ops`), `98` (default read-only), `149` (`allowWrite`), and `200` (full opt-in).
+
 ## [1.1.0] - 2026-12-04
 
 ### Added

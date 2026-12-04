@@ -7,6 +7,7 @@ export const TOOLSET_NAMES = [
   'toolkit',
   'upgrade',
   'knowledge',
+  'wordpress',
   'overlay',
   'mutations',
 ] as const;

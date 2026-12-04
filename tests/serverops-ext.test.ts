@@ -274,7 +274,7 @@ describe('Wave 4A ServerOps versatility extensions', () => {
   it('updates tool counts (+1 each) and exposes all 3 new read-only tools', async () => {
     expect(DIAGNOSTIC_TOOL_COUNT).toBe(6);
     expect(FORENSICS_TOOL_COUNT).toBe(11);
-    expect(SERVEROPS_TOOL_COUNT).toBe(13);
+    expect(SERVEROPS_TOOL_COUNT).toBe(16);
 
     const { client } = await setupFullSshTools({
       handler: () => ({ exitCode: 0, stdout: '', stderr: '' }),

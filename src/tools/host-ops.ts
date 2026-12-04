@@ -1390,7 +1390,7 @@ export function registerHostReadTools(server: McpServer, executor: HestiaExecuto
   );
 }
 
-interface HostMutationGateOptions {
+export interface HostMutationGateOptions {
   readonly server: McpServer;
   readonly registry: TargetRegistry;
   readonly executor: HestiaExecutor;
@@ -1398,6 +1398,7 @@ interface HostMutationGateOptions {
   readonly ctx: ServerContext | undefined;
   readonly toolName: string;
   readonly commandLabel: string;
+  readonly risk?: 'write' | 'system';
   readonly targetId?: string;
   readonly dryRun?: boolean;
   readonly confirm?: boolean;
@@ -1415,9 +1416,10 @@ interface HostMutationGateOptions {
   }) => { readonly reasonCode: string; readonly reason: string } | undefined;
 }
 
-async function executeHostMutationWithGates(
+export async function executeHostMutationWithGates(
   opts: HostMutationGateOptions,
 ): Promise<CallToolResult | InputRequiredResult> {
+  const effectiveRisk: 'write' | 'system' = opts.risk ?? 'system';
   const startedAt = Date.now();
   const argsHash = computeArgsHash(opts.canonicalArgs);
   const resolved = await opts.executor.resolveTargetTransport(opts.targetId, opts.toolName);
@@ -1428,7 +1430,7 @@ async function executeHostMutationWithGates(
       targetId: requestedTarget,
       tool: opts.toolName,
       command: opts.commandLabel,
-      risk: 'system',
+      risk: effectiveRisk,
       decision: 'deny',
       reasonCode: 'TARGET_NOT_CONFIGURED',
       argsHash,
@@ -1442,13 +1444,15 @@ async function executeHostMutationWithGates(
   const { target, transport, detectedVersion, versionDriftWarning, secrets } = resolved;
   const redactedArgs = opts.canonicalArgs.map((a) => redactText(a, secrets));
 
-  if (!target.policy.allowSystem) {
-    const reason = `Host system control tool "${opts.toolName}" has risk "system", which is denied by target "${target.id}" policy. Set HESTIACP_ALLOW_SYSTEM=true to opt in.`;
+  const policyAllowed = effectiveRisk === 'write' ? target.policy.allowWrite : target.policy.allowSystem;
+  if (!policyAllowed) {
+    const requiredEnv = effectiveRisk === 'write' ? 'HESTIACP_ALLOW_WRITE=true' : 'HESTIACP_ALLOW_SYSTEM=true';
+    const reason = `Host ${effectiveRisk} control tool "${opts.toolName}" has risk "${effectiveRisk}", which is denied by target "${target.id}" policy. Set ${requiredEnv} to opt in.`;
     opts.executor.recordAuditEvent({
       targetId: target.id,
       tool: opts.toolName,
       command: opts.commandLabel,
-      risk: 'system',
+      risk: effectiveRisk,
       decision: 'deny',
       reasonCode: 'RISK_NOT_ALLOWED',
       argsHash,
@@ -1476,13 +1480,13 @@ async function executeHostMutationWithGates(
     (!detectedVersion || detectedVersion !== target.expectedVersion)
   ) {
     const reason = detectedVersion
-      ? `System host tool "${opts.toolName}" blocked because detected HestiaCP version (${detectedVersion}) differs from expected version (${target.expectedVersion}).`
-      : `System host tool "${opts.toolName}" blocked because HestiaCP version could not be verified (expected ${target.expectedVersion}).`;
+      ? `Host ${effectiveRisk} tool "${opts.toolName}" blocked because detected HestiaCP version (${detectedVersion}) differs from expected version (${target.expectedVersion}).`
+      : `Host ${effectiveRisk} tool "${opts.toolName}" blocked because HestiaCP version could not be verified (expected ${target.expectedVersion}).`;
     opts.executor.recordAuditEvent({
       targetId: target.id,
       tool: opts.toolName,
       command: opts.commandLabel,
-      risk: 'system',
+      risk: effectiveRisk,
       decision: 'deny',
       reasonCode: 'UNVERIFIED_VERSION',
       argsHash,
@@ -1517,7 +1521,7 @@ async function executeHostMutationWithGates(
       targetId: target.id,
       tool: opts.toolName,
       command: opts.commandLabel,
-      risk: 'system',
+      risk: effectiveRisk,
       decision: 'deny',
       reasonCode: 'SSH_TRANSPORT_REQUIRED',
       argsHash,
@@ -1546,7 +1550,7 @@ async function executeHostMutationWithGates(
       targetId: target.id,
       tool: opts.toolName,
       command: opts.commandLabel,
-      risk: 'system',
+      risk: effectiveRisk,
       decision: 'deny',
       reasonCode: targetUnsupported.reasonCode,
       argsHash,
@@ -1580,7 +1584,7 @@ async function executeHostMutationWithGates(
       targetId: target.id,
       tool: opts.toolName,
       command: opts.commandLabel,
-      risk: 'system',
+      risk: effectiveRisk,
       decision: 'deny',
       reasonCode: 'INVALID_ARGUMENTS',
       argsHash,
@@ -1593,16 +1597,21 @@ async function executeHostMutationWithGates(
 
   const redactedPreview = redactText(preview, secrets);
   const mcpContext = buildExecutorMcpContext(opts.server, opts.ctx);
-  const binding: OperationBinding = {
-    targetId: target.id,
-    commandName: opts.toolName,
-    risk: 'system',
-    args: opts.canonicalArgs,
-  };
+  const binding: OperationBinding | undefined =
+    effectiveRisk === 'system'
+      ? {
+          targetId: target.id,
+          commandName: opts.toolName,
+          risk: 'system',
+          args: opts.canonicalArgs,
+        }
+      : undefined;
 
   if (opts.dryRun) {
     const issued =
-      !mcpContext.clientSupportsElicitation && target.policy.allowNonInteractiveConfirm
+      binding &&
+      !mcpContext.clientSupportsElicitation &&
+      target.policy.allowNonInteractiveConfirm
         ? opts.confirmationManager.issueToken(binding)
         : undefined;
     const textLines = [
@@ -1618,7 +1627,7 @@ async function executeHostMutationWithGates(
       targetId: target.id,
       tool: opts.toolName,
       command: opts.commandLabel,
-      risk: 'system',
+      risk: effectiveRisk,
       decision: 'dry_run',
       argsHash,
       redactedArgs,
@@ -1632,7 +1641,7 @@ async function executeHostMutationWithGates(
         dryRun: true,
         targetId: target.id,
         command: opts.commandLabel,
-        risk: 'system',
+        risk: effectiveRisk,
         redactedArgs,
         posixCommandPreview: redactedPreview,
         timeoutMs: target.policy.timeoutMs,
@@ -1650,7 +1659,7 @@ async function executeHostMutationWithGates(
       targetId: target.id,
       tool: opts.toolName,
       command: opts.commandLabel,
-      risk: 'system',
+      risk: effectiveRisk,
       decision,
       reasonCode,
       argsHash,
@@ -1660,135 +1669,137 @@ async function executeHostMutationWithGates(
     });
   };
 
-  if (mcpContext.clientSupportsElicitation) {
-    const respView = inputResponse(mcpContext.inputResponses, 'confirm');
-    if (respView.kind === 'missing') {
-      const requestState = opts.confirmationManager.sealElicitationState(binding);
-      recordGateAudit('elicitation_required', 'ELICITATION_REQUIRED');
-      return inputRequired({
-        inputRequests: {
-          confirm: inputRequired.elicit({
-            message: `Approve SYSTEM host operation "${opts.toolName}" on target "${target.id}"?\nCommand: ${redactedPreview}`,
-            requestedSchema: ElicitationConfirmSchema,
-          }),
-        },
-        requestState,
-      });
-    }
-
-    const stateCheck = opts.confirmationManager.verifyAndConsumeElicitationState(
-      mcpContext.requestState,
-      binding,
-    );
-    if (!stateCheck.ok) {
-      recordGateAudit('deny', 'INVALID_CONFIRMATION_TOKEN');
-      return {
-        content: [{ type: 'text', text: stateCheck.reason }],
-        structuredContent: {
-          ok: false,
-          targetId: target.id,
-          command: opts.commandLabel,
-          reasonCode: 'INVALID_CONFIRMATION_TOKEN',
-          reason: stateCheck.reason,
-          detectedVersion,
-          ...(versionDriftWarning ? { versionDriftWarning } : {}),
-        },
-        isError: true,
-      };
-    }
-
-    const parsedConfirm = acceptedContent(
-      mcpContext.inputResponses,
-      'confirm',
-      ElicitationConfirmSchema,
-    );
-    if (
-      respView.kind !== 'elicit' ||
-      respView.action !== 'accept' ||
-      parsedConfirm?.confirm !== true
-    ) {
-      const reason = `Execution of "${opts.toolName}" was declined during human confirmation.`;
-      recordGateAudit('declined', 'ELICITATION_DECLINED');
-      return {
-        content: [{ type: 'text', text: reason }],
-        structuredContent: {
-          ok: false,
-          targetId: target.id,
-          command: opts.commandLabel,
-          reasonCode: 'ELICITATION_DECLINED',
-          reason,
-          detectedVersion,
-          ...(versionDriftWarning ? { versionDriftWarning } : {}),
-        },
-        isError: true,
-      };
-    }
-  } else {
-    if (!target.policy.allowNonInteractiveConfirm) {
-      const reason = `Host operation "${opts.toolName}" (system) requires an MCP client supporting human-in-the-loop elicitation. Set HESTIACP_ALLOW_NON_INTERACTIVE_CONFIRM=true only for explicitly supervised automation.`;
-      recordGateAudit('elicitation_required', 'ELICITATION_REQUIRED');
-      return {
-        content: [{ type: 'text', text: reason }],
-        structuredContent: {
-          ok: false,
-          targetId: target.id,
-          command: opts.commandLabel,
-          reasonCode: 'ELICITATION_REQUIRED',
-          reason,
-          detectedVersion,
-          ...(versionDriftWarning ? { versionDriftWarning } : {}),
-        },
-        isError: true,
-      };
-    }
-
-    const tokenProvided =
-      typeof opts.confirmationToken === 'string' && opts.confirmationToken.trim().length > 0;
-    if (opts.confirm !== true || !tokenProvided) {
-      const issued = opts.confirmationManager.issueToken(binding);
-      const reason = `Confirmation required before executing system host tool "${opts.toolName}". Re-submit with confirm=true and the issued single-use confirmationToken.`;
-      recordGateAudit('confirm_required', 'CONFIRMATION_REQUIRED');
-      return {
-        content: [
-          {
-            type: 'text',
-            text: `${reason}\n\nPreview: ${redactedPreview}\nconfirmationToken: ${issued.token}`,
+  if (binding) {
+    if (mcpContext.clientSupportsElicitation) {
+      const respView = inputResponse(mcpContext.inputResponses, 'confirm');
+      if (respView.kind === 'missing') {
+        const requestState = opts.confirmationManager.sealElicitationState(binding);
+        recordGateAudit('elicitation_required', 'ELICITATION_REQUIRED');
+        return inputRequired({
+          inputRequests: {
+            confirm: inputRequired.elicit({
+              message: `Approve SYSTEM host operation "${opts.toolName}" on target "${target.id}"?\nCommand: ${redactedPreview}`,
+              requestedSchema: ElicitationConfirmSchema,
+            }),
           },
-        ],
-        structuredContent: {
-          ok: false,
-          targetId: target.id,
-          command: opts.commandLabel,
-          risk: 'system',
-          reasonCode: 'CONFIRMATION_REQUIRED',
-          reason,
-          preview: redactedPreview,
-          redactedArgs,
-          confirmationToken: issued.token,
-          expiresAt: issued.expiresAt,
-          detectedVersion,
-          ...(versionDriftWarning ? { versionDriftWarning } : {}),
-        },
-        isError: true,
-      };
-    }
+          requestState,
+        });
+      }
 
-    const tokenCheck = opts.confirmationManager.consumeToken(opts.confirmationToken!, binding);
-    if (!tokenCheck.ok) {
-      recordGateAudit('deny', 'INVALID_CONFIRMATION_TOKEN');
-      return {
-        content: [{ type: 'text', text: tokenCheck.reason }],
-        structuredContent: {
-          ok: false,
-          targetId: target.id,
-          command: opts.commandLabel,
-          reasonCode: 'INVALID_CONFIRMATION_TOKEN',
-          reason: tokenCheck.reason,
-          detectedVersion,
-          ...(versionDriftWarning ? { versionDriftWarning } : {}),
-        },
-        isError: true,
-      };
+      const stateCheck = opts.confirmationManager.verifyAndConsumeElicitationState(
+        mcpContext.requestState,
+        binding,
+      );
+      if (!stateCheck.ok) {
+        recordGateAudit('deny', 'INVALID_CONFIRMATION_TOKEN');
+        return {
+          content: [{ type: 'text', text: stateCheck.reason }],
+          structuredContent: {
+            ok: false,
+            targetId: target.id,
+            command: opts.commandLabel,
+            reasonCode: 'INVALID_CONFIRMATION_TOKEN',
+            reason: stateCheck.reason,
+            detectedVersion,
+            ...(versionDriftWarning ? { versionDriftWarning } : {}),
+          },
+          isError: true,
+        };
+      }
+
+      const parsedConfirm = acceptedContent(
+        mcpContext.inputResponses,
+        'confirm',
+        ElicitationConfirmSchema,
+      );
+      if (
+        respView.kind !== 'elicit' ||
+        respView.action !== 'accept' ||
+        parsedConfirm?.confirm !== true
+      ) {
+        const reason = `Execution of "${opts.toolName}" was declined during human confirmation.`;
+        recordGateAudit('declined', 'ELICITATION_DECLINED');
+        return {
+          content: [{ type: 'text', text: reason }],
+          structuredContent: {
+            ok: false,
+            targetId: target.id,
+            command: opts.commandLabel,
+            reasonCode: 'ELICITATION_DECLINED',
+            reason,
+            detectedVersion,
+            ...(versionDriftWarning ? { versionDriftWarning } : {}),
+          },
+          isError: true,
+        };
+      }
+    } else {
+      if (!target.policy.allowNonInteractiveConfirm) {
+        const reason = `Host operation "${opts.toolName}" (system) requires an MCP client supporting human-in-the-loop elicitation. Set HESTIACP_ALLOW_NON_INTERACTIVE_CONFIRM=true only for explicitly supervised automation.`;
+        recordGateAudit('elicitation_required', 'ELICITATION_REQUIRED');
+        return {
+          content: [{ type: 'text', text: reason }],
+          structuredContent: {
+            ok: false,
+            targetId: target.id,
+            command: opts.commandLabel,
+            reasonCode: 'ELICITATION_REQUIRED',
+            reason,
+            detectedVersion,
+            ...(versionDriftWarning ? { versionDriftWarning } : {}),
+          },
+          isError: true,
+        };
+      }
+
+      const tokenProvided =
+        typeof opts.confirmationToken === 'string' && opts.confirmationToken.trim().length > 0;
+      if (opts.confirm !== true || !tokenProvided) {
+        const issued = opts.confirmationManager.issueToken(binding);
+        const reason = `Confirmation required before executing system host tool "${opts.toolName}". Re-submit with confirm=true and the issued single-use confirmationToken.`;
+        recordGateAudit('confirm_required', 'CONFIRMATION_REQUIRED');
+        return {
+          content: [
+            {
+              type: 'text',
+              text: `${reason}\n\nPreview: ${redactedPreview}\nconfirmationToken: ${issued.token}`,
+            },
+          ],
+          structuredContent: {
+            ok: false,
+            targetId: target.id,
+            command: opts.commandLabel,
+            risk: 'system',
+            reasonCode: 'CONFIRMATION_REQUIRED',
+            reason,
+            preview: redactedPreview,
+            redactedArgs,
+            confirmationToken: issued.token,
+            expiresAt: issued.expiresAt,
+            detectedVersion,
+            ...(versionDriftWarning ? { versionDriftWarning } : {}),
+          },
+          isError: true,
+        };
+      }
+
+      const tokenCheck = opts.confirmationManager.consumeToken(opts.confirmationToken!, binding);
+      if (!tokenCheck.ok) {
+        recordGateAudit('deny', 'INVALID_CONFIRMATION_TOKEN');
+        return {
+          content: [{ type: 'text', text: tokenCheck.reason }],
+          structuredContent: {
+            ok: false,
+            targetId: target.id,
+            command: opts.commandLabel,
+            reasonCode: 'INVALID_CONFIRMATION_TOKEN',
+            reason: tokenCheck.reason,
+            detectedVersion,
+            ...(versionDriftWarning ? { versionDriftWarning } : {}),
+          },
+          isError: true,
+        };
+      }
     }
   }
 
@@ -1896,7 +1907,7 @@ async function executeHostMutationWithGates(
       targetId: target.id,
       tool: opts.toolName,
       command: opts.commandLabel,
-      risk: 'system',
+      risk: effectiveRisk,
       decision: 'allow',
       ...(classified ? { reasonCode: classified.reasonCode } : {}),
       argsHash,
@@ -1925,7 +1936,7 @@ async function executeHostMutationWithGates(
       targetId: target.id,
       tool: opts.toolName,
       command: opts.commandLabel,
-      risk: 'system',
+      risk: effectiveRisk,
       decision: 'error',
       reasonCode: 'TRANSPORT_ERROR',
       argsHash,

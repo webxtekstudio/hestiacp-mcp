@@ -34,7 +34,7 @@ Prefer `HESTIACP_SSH_EXEC_MODE=sudo` with a dedicated unprivileged OS account (`
 
 Ubuntu 22.04 ships `sudo 1.9.9` (no PCRE regex support) and Ubuntu 26.04 ships `sudo-rs` (rejects regexes, mid-argument wildcards, and `Defaults !requiretty`). To ensure portability across all 5 official HestiaCP 1.10.10 distributions, `hestiacp-mcp` uses **100% literal sudoers rules** (see [Platform Compatibility Matrix](./platform-compatibility.md)):
 
-- **Generate per host:** Run `hestiacp-mcp doctor --print-sudoers --probe` (optionally `--target <id>`, `--user <name>`, `--include-mutations`, or `--json`). The generator tailors rules to detected binaries, web/mail/DB/FTP stack, PHP-FPM versions, and toolkit presence.
+- **Generate per host:** Run `hestiacp-mcp doctor --print-sudoers --probe` (optionally `--target <id>`, `--user <name>`, `--include-mutations`, `--include-write`, `--include-toolkit-ops`, `--include-overlay`, or `--json`). The generator tailors rules to detected binaries, web/mail/DB/FTP stack, PHP-FPM versions, companion toolkit presence, and optional `HESTIACP_OVERLAY_DIR` entries.
 - **Reference drop-in:** [`examples/sudoers.hestiacp-mcp.example`](../examples/sudoers.hestiacp-mcp.example) is generated for a reference Debian 12 HestiaCP stack.
 
 ### Sudoers Hardening Rules
@@ -52,6 +52,12 @@ Ubuntu 22.04 ships `sudo 1.9.9` (no PCRE regex support) and Ubuntu 26.04 ships `
    - When `HESTIACP_SSH_EXEC_MODE=sudo` is active, `hestia_host_ids_ban_control` fails closed with `reasonCode: "SUDO_LITERAL_UNSUPPORTED"` and directs operators to either `hestia_harden_unban` (`v-harden-server --unban` when companion `hestiacp-toolkit` is installed for CrowdSec unbans), `HESTIACP_SSH_EXEC_MODE=direct`, or HestiaCP's own `hestia_delete_firewall_ban` (`v-delete-firewall-ban`) / `hestia_add_firewall_ban` (`v-add-firewall-ban`).
    - Similarly, per-message Exim queue actions (`thaw_message`, `deliver_message`, `remove_message`) require `direct` mode, while `flush_queue` (`exim4 -qff`) has a literal rule.
 4. **Opt-in Host Control mutations:** Commented out by default (uncommented with `--include-mutations`). Uses explicit `/usr/bin/systemctl <verb> <unit>` literals (omitting `ssh`/`sshd`/`systemd-journald`/`rsyslog`, omitting `stop` on `hestia`/`fail2ban`/`crowdsec`/`cron`, and omitting `reload` on non-reloadable services), exact `journalctl --vacuum-*` literals, `/usr/bin/apt-get update` (`refresh_package_lists`), and `/usr/bin/apt-get clean`.
+
+5. **Opt-in Curated Write, Destructive & Direct-Only Addons:**
+   - Pass `--include-write` to uncomment the `54` curated `write`-tier HestiaCP CLI rules (excluding cron-creation, `destructive`, and `system` commands).
+   - Pass `--include-toolkit-ops` to uncomment companion toolkit parameterized literals (`v-fix-web-permissions *`, `v-harden-server --unban *`, `v-harden-server --whitelist *`, `v-optimize-fail2ban --unban *`).
+   - Pass `--include-overlay` alongside `HESTIACP_OVERLAY_DIR` to emit 100% literal rules for configured overlay binaries and bounded `head -c` status files.
+   - `hestia_wp_block_xmlrpc`, `hestia_wp_rotate_salts`, `hestia_quarantine_docroot_artifacts`, and `hestia_host_hygiene_cleanup` fail closed with `SUDO_LITERAL_UNSUPPORTED` in SSH `sudo` mode because they require targeted file edits or `find`/`mv` cleanup operations; configure `sshExecMode: "direct"` if needed (or use `hestia_clean_garbage` in `sudo` mode on toolkit hosts).
 
 ### Installation & Validation
 

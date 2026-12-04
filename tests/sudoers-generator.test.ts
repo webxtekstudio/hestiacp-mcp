@@ -299,7 +299,7 @@ describe('sudoers generator & doctor --print-sudoers / --probe', () => {
     const exitCode = await runDoctorCli({
       argv: ['--print-sudoers'],
       env: {},
-      serverVersion: '1.0.2',
+      serverVersion: '1.1.2',
       stdout: (s) => {
         cliOut += s;
       },
@@ -307,5 +307,66 @@ describe('sudoers generator & doctor --print-sudoers / --probe', () => {
     expect(exitCode).toBe(0);
     expect(exampleText).toBe(cliOut);
     assertStrictlyLiteralSudoers(exampleText);
+  });
+
+  it('supports --include-write, --include-toolkit-ops, and --include-overlay with 100% literal rules', async () => {
+    const profile: PlatformProfile = {
+      ...createDefaultPlatformProfile(),
+      toolkit: { installed: true, version: '1.1.1' },
+    };
+    const text = generateLiteralSudoers({
+      user: 'hestia-mcp',
+      profile,
+      includeSystemMutations: true,
+      includeCuratedWrite: true,
+      includeToolkitParameterizedOps: true,
+      includeOverlay: true,
+      overlay: {
+        rootDir: '/tmp/overlay',
+        commands: [
+          {
+            name: 'upgrade_check',
+            binaryPath: '/opt/admin-scripts/check-upgrades.sh',
+            fixedArgs: ['--check'],
+            risk: 'read',
+            description: 'Check upgrades',
+          },
+          {
+            name: 'verify_health',
+            binaryPath: '/opt/admin-scripts/verify-health.sh',
+            risk: 'read',
+            description: 'Verify health',
+          },
+        ],
+        statusFiles: [
+          {
+            name: 'custom_events',
+            path: '/var/log/custom-ops/events.log',
+            description: 'Custom events log',
+            maxBytes: 16384,
+          },
+        ],
+        guides: [],
+      },
+    });
+
+    assertStrictlyLiteralSudoers(text);
+    expect(text).toContain('\nhestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-firewall-ipset json\n');
+    expect(text).toContain('\nhestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-add-web-domain *\n');
+    expect(text).toContain('\nhestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-add-fastcgi-cache *\n');
+    expect(text).toContain('\nhestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-delete-firewall-ban *\n');
+    expect(text).toContain('\nhestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-add-firewall-rule *\n');
+    expect(text).toContain('\nhestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-update-letsencrypt-ssl ""\n');
+    expect(text).toContain('\nhestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-fix-web-permissions *\n');
+    expect(text).toContain('\nhestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-harden-server --unban *\n');
+    expect(text).toContain(
+      '\nhestia-mcp ALL=(root) NOPASSWD: /opt/admin-scripts/check-upgrades.sh --check\n',
+    );
+    expect(text).toContain(
+      '\nhestia-mcp ALL=(root) NOPASSWD: /opt/admin-scripts/verify-health.sh ""\n',
+    );
+    expect(text).toContain(
+      '\nhestia-mcp ALL=(root) NOPASSWD: /usr/bin/head -c 16384 -- /var/log/custom-ops/events.log\n',
+    );
   });
 });

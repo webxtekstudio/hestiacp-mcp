@@ -29,6 +29,13 @@ const DATABASE_CRON_TOOLS: readonly CuratedToolDefinition[] = [
     description: 'List scheduled cron jobs for a HestiaCP user via v-list-cron-jobs.',
     commandName: 'v-list-cron-jobs',
   },
+  {
+    kind: 'none',
+    name: 'hestia_list_database_hosts',
+    title: 'List Database Hosts',
+    description: 'List configured MariaDB/MySQL/PostgreSQL database hosts tracked by HestiaCP via v-list-database-hosts.',
+    commandName: 'v-list-database-hosts',
+  },
 ];
 
 /**

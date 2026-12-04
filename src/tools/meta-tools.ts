@@ -26,6 +26,10 @@ import type { HestiaExecutor } from './executor.js';
 import { FORENSICS_TOOL_COUNT } from './forensics.js';
 import { GUIDE_TOOL_COUNT } from './guide-tool.js';
 import { HOST_ACCESS_TOOL_COUNT } from './host/access-inventory.js';
+import {
+  countHostHygieneMutationTools,
+  HOST_HYGIENE_READ_TOOL_COUNT,
+} from './host/hygiene.js';
 import { HOST_TUNING_TOOL_COUNT } from './host/tuning-advisor.js';
 import { countHostMutationTools, HOST_READ_TOOL_COUNT } from './host-ops.js';
 import { buildExecutorMcpContext, clientSupportsFormElicitation } from './mcp-context.js';
@@ -35,6 +39,10 @@ import {
   UPGRADE_ASSISTANT_TOOL_COUNT,
   USEFUL_TOOLS_COUNT,
 } from './useful-tools/index.js';
+import {
+  countWordpressMutationTools,
+  WORDPRESS_READ_TOOL_COUNT,
+} from './wordpress.js';
 
 const META_READ_ANNOTATIONS: ToolAnnotations = {
   readOnlyHint: true,
@@ -410,6 +418,8 @@ export function registerMetaTools(
       let toolkitEnabled: boolean;
       let upgradeEnabled: boolean;
       let knowledgeEnabled: boolean;
+      let wordpressEnabled: boolean;
+      let wordpressMutationsActive: boolean;
       let overlayEnabled: boolean;
       let mutationsEnabled: boolean;
       let hostMutationsActive: boolean;
@@ -427,8 +437,9 @@ export function registerMetaTools(
         toolkitEnabled = isActive('toolkit');
         upgradeEnabled = isActive('upgrade');
         knowledgeEnabled = isActive('knowledge');
+        wordpressEnabled = isActive('wordpress');
+        wordpressMutationsActive = mutationsEnabled = isActive('mutations');
         overlayEnabled = isActive('overlay');
-        mutationsEnabled = isActive('mutations');
         hostMutationsActive = mutationsEnabled;
         enabledToolsets = TOOLSET_NAMES.filter((name) => {
           const summary = byName.get(name);
@@ -445,8 +456,10 @@ export function registerMetaTools(
         toolkitEnabled = registry.isToolsetEnabled('toolkit');
         upgradeEnabled = registry.isToolsetEnabled('upgrade');
         knowledgeEnabled = registry.isToolsetEnabled('knowledge');
+        wordpressEnabled = registry.isToolsetEnabled('wordpress');
         overlayEnabled = registry.isToolsetEnabled('overlay');
         mutationsEnabled = registry.isToolsetEnabled('mutations');
+        wordpressMutationsActive = wordpressEnabled && mutationsEnabled;
         hostMutationsActive = hostEnabled && mutationsEnabled;
         enabledToolsets = effectiveCaps.enabledToolsets ?? [...registry.getEnabledToolsets()];
       }
@@ -460,14 +473,22 @@ export function registerMetaTools(
         ? HOST_READ_TOOL_COUNT +
           ADVISOR_TOOL_COUNT +
           HOST_ACCESS_TOOL_COUNT +
-          HOST_TUNING_TOOL_COUNT
+          HOST_TUNING_TOOL_COUNT +
+          HOST_HYGIENE_READ_TOOL_COUNT
         : 0;
-      const hostMutationTools = hostMutationsActive ? countHostMutationTools(effectiveCaps) : 0;
+      const hostMutationTools = hostMutationsActive
+        ? countHostMutationTools(effectiveCaps) + countHostHygieneMutationTools(effectiveCaps)
+        : 0;
       const hostTools = hostReadTools + hostMutationTools;
       const toolkitReadTools = toolkitEnabled ? USEFUL_TOOLS_COUNT : 0;
       const toolkitMutationTools = mutationsEnabled ? countToolkitMutationTools(effectiveCaps) : 0;
       const upgradeTools = upgradeEnabled ? UPGRADE_ASSISTANT_TOOL_COUNT : 0;
       const guideTools = knowledgeEnabled ? GUIDE_TOOL_COUNT : 0;
+      const wordpressReadTools = wordpressEnabled ? WORDPRESS_READ_TOOL_COUNT : 0;
+      const wordpressMutationTools = wordpressMutationsActive
+        ? countWordpressMutationTools(effectiveCaps)
+        : 0;
+      const wordpressTools = wordpressReadTools + wordpressMutationTools;
       const overlayTools = overlayEnabled
         ? (overlay.commands.length > 0 ? 2 : 0) + (overlay.statusFiles.length > 0 ? 1 : 0)
         : 0;
@@ -492,6 +513,7 @@ export function registerMetaTools(
         toolkitMutationTools +
         upgradeTools +
         guideTools +
+        wordpressTools +
         overlayTools;
       const elicitationSupportedByClient = clientSupportsFormElicitation(server, ctx);
 
@@ -562,6 +584,9 @@ export function registerMetaTools(
           upgradeTools,
           toolkitAndUpgradeTools: toolkitReadTools + toolkitMutationTools + upgradeTools,
           guideTools,
+          wordpressReadTools,
+          wordpressMutationTools,
+          wordpressTools,
           overlayTools,
           totalTools,
           readOnlySurfaceOnly,
@@ -591,7 +616,7 @@ export function registerMetaTools(
 
       const text = [
         `HestiaCP Catalog: ${catalog.total} commands (verified ${catalog.verifiedHestiaVersion})`,
-        `Surface: ${totalTools} total tools (${curatedReadTools} curated read, ${curatedMutationTools} curated mutation, ${diagnosticTools} diagnostics, ${forensicsTools} forensics, ${serverOpsTools} serverops, ${hostReadTools} host read, ${hostMutationTools} host mutation, ${metaTools} meta, ${toolkitReadTools + toolkitMutationTools} toolkit, ${upgradeTools} upgrade, ${guideTools} guide, ${overlayTools} overlay)`,
+        `Surface: ${totalTools} total tools (${curatedReadTools} curated read, ${curatedMutationTools} curated mutation, ${diagnosticTools} diagnostics, ${forensicsTools} forensics, ${serverOpsTools} serverops, ${hostReadTools} host read, ${hostMutationTools} host mutation, ${metaTools} meta, ${toolkitReadTools + toolkitMutationTools} toolkit, ${upgradeTools} upgrade, ${guideTools} guide, ${wordpressTools} wordpress, ${overlayTools} overlay)`,
         `Enabled Toolsets: ${enabledToolsets.join(', ')}`,
         `Default Target: ${registry.getDefaultTargetId()} | Default Policy: write=${defaultPolicy.allowWrite}, destructive=${defaultPolicy.allowDestructive}, system=${defaultPolicy.allowSystem}, nonInteractiveConfirm=${defaultPolicy.allowNonInteractiveConfirm}, unverifiedVersion=${defaultPolicy.allowUnverifiedVersion}`,
         `Client Elicitation: ${elicitationSupportedByClient}`,

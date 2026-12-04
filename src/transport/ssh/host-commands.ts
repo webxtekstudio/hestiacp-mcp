@@ -7,14 +7,16 @@ import {
   type PlatformProfile,
 } from '../../platform/profile.js';
 import { posixQuote } from '../../security/posix-quote.js';
-import { isValidCanonicalIpv4, validateArgValue } from '../../security/validators.js';
+import { ARG_VALIDATORS, isValidCanonicalIpv4, validateArgValue } from '../../security/validators.js';
 import {
   HOST_DU_ROOTS,
+  HOST_HYGIENE_CLEANUP_ACTIONS,
   HOST_MUTABLE_SERVICES,
   HOST_SYSTEMD_UNITS,
   HOST_TLS_PORTS,
   roundToLineBucket,
   type HostDuRoot,
+  type HostHygieneCleanupAction,
   type HostJournalPriority,
   type HostJournalSince,
   type HostMutableService,
@@ -32,6 +34,32 @@ import {
   normalizeMaxOutputBytes,
   validateProbeResolveIp,
 } from './command-builders.js';
+
+export const QUARANTINE_BASENAME_REGEX = /^[a-zA-Z0-9][a-zA-Z0-9._~-]{0,127}$/;
+
+const HYGIENE_CLEANUP_ACTION_SET = new Set<string>(HOST_HYGIENE_CLEANUP_ACTIONS);
+
+function validateSafeUserAndDomainForMutation(userRaw: string, domainRaw: string): {
+  readonly user: string;
+  readonly domain: string;
+} {
+  const userCheck = ARG_VALIDATORS.user.safeParse(userRaw);
+  if (!userCheck.success || userCheck.data.includes('..') || userCheck.data.includes('/')) {
+    throw new Error('Invalid HestiaCP username.');
+  }
+  const domainCheck = validateArgValue('domain', domainRaw);
+  if (
+    !domainCheck.ok ||
+    domainCheck.value.includes('*') ||
+    domainCheck.value.includes('..') ||
+    domainCheck.value.includes('/')
+  ) {
+    throw new Error(
+      domainCheck.ok ? 'Wildcard or traversal domains are not allowed.' : domainCheck.error,
+    );
+  }
+  return { user: userCheck.data, domain: domainCheck.value };
+}
 
 export const HOST_CORE_SUMMARY_UNITS: readonly HostSystemdUnit[] = [
   'nginx',
@@ -773,6 +801,363 @@ export function buildHostMutationCommand(
       }
 
       throw new Error(`Invalid maintenance cleanup action: ${String(request.action)}`);
+    }
+
+    case 'quarantine_docroot_artifacts': {
+      const { user, domain } = validateSafeUserAndDomainForMutation(request.user, request.domain);
+      const docroot = `/home/${user}/web/${domain}/public_html`;
+      const qUser = posixQuote(user);
+      const qDocroot = posixQuote(docroot);
+      const qPrivDir = posixQuote(`/home/${user}/private_backups`);
+
+      const explicitNames: string[] = [];
+      if (request.filenames !== undefined) {
+        if (!Array.isArray(request.filenames) || request.filenames.length === 0 || request.filenames.length > 20) {
+          throw new Error('filenames must contain 1-20 safe basenames when provided.');
+        }
+        const seen = new Set<string>();
+        for (const raw of request.filenames) {
+          if (
+            typeof raw !== 'string' ||
+            !QUARANTINE_BASENAME_REGEX.test(raw) ||
+            raw.includes('..') ||
+            raw.includes('/') ||
+            raw.includes('\\')
+          ) {
+            throw new Error(`Invalid quarantine filename "${String(raw)}".`);
+          }
+          if (!seen.has(raw)) {
+            seen.add(raw);
+            explicitNames.push(raw);
+          }
+        }
+      }
+
+      const targetLoop =
+        explicitNames.length > 0
+          ? [
+              `for fname in ${explicitNames.map((n) => posixQuote(n)).join(' ')}; do`,
+              '  src="$docroot/$fname"',
+              '  if [ -L "$src" ]; then echo "SKIPPED_SYMLINK=$fname"; continue; fi',
+              '  if [ ! -f "$src" ]; then echo "SKIPPED_MISSING=$fname"; continue; fi',
+              '  dst="$qdir/${domain_safe}__$fname"',
+              '  mv -n -- "$src" "$dst"',
+              '  chmod 0600 "$dst"',
+              `  chown ${qUser}:${qUser} "$dst"`,
+              '  echo "QUARANTINED=$src->$dst"',
+              '  moved=$((moved+1))',
+              'done',
+            ].join('\n')
+          : [
+              'while IFS= read -r -d \'\' src; do',
+              '  [ -n "$src" ] || continue',
+              '  [ -L "$src" ] && continue',
+              '  fname=$(basename -- "$src")',
+              '  dst="$qdir/${domain_safe}__$fname"',
+              '  mv -n -- "$src" "$dst"',
+              '  chmod 0600 "$dst"',
+              `  chown ${qUser}:${qUser} "$dst"`,
+              '  echo "QUARANTINED=$src->$dst"',
+              '  moved=$((moved+1))',
+              'done < <(find "$docroot" -maxdepth 1 -type f \\( -name \'wp-config.php.bak*\' -o -name \'wp-config.php~\' -o -name \'*.sql\' -o -name \'*.sql.gz\' -o -name \'*.bak\' -o -name \'*.old\' -o -name \'*.zip\' -o -name \'*.tar.gz\' \\) -print0 2>/dev/null || true)',
+            ].join('\n');
+
+      const preview = `${execMode === 'direct' ? '' : 'sudo -n '}quarantine exposed top-level docroot artifacts in ${docroot} to /home/${user}/private_backups/quarantine-<UTC>/`;
+      const command = [
+        'set -euo pipefail',
+        'set -f',
+        `docroot=${qDocroot}`,
+        `privdir=${qPrivDir}`,
+        `domain_safe=${posixQuote(domain)}`,
+        'if [ -L "$docroot" ] || [ ! -d "$docroot" ]; then echo \'DOCROOT_MISSING\' >&2; exit 1; fi',
+        'if [ -L "$privdir" ]; then echo \'PRIVATE_DIR_SYMLINK_REFUSED\' >&2; exit 1; fi',
+        'qdir="$privdir/quarantine-$(date -u +%Y%m%d%H%M%SZ)"',
+        'mkdir -p "$privdir" "$qdir"',
+        'chmod 0700 "$privdir" "$qdir"',
+        `chown ${qUser}:${qUser} "$privdir" "$qdir"`,
+        'moved=0',
+        targetLoop,
+        'if [ "$moved" -eq 0 ]; then rmdir "$qdir" 2>/dev/null || true; echo "QUARANTINE_DIR=none"; else echo "QUARANTINE_DIR=$qdir"; fi',
+        'echo "QUARANTINED_COUNT=$moved"',
+        'set +f',
+      ].join('\n');
+
+      return {
+        commandLabel: `host:hygiene:quarantine:${domain}`,
+        command,
+        preview,
+        boundedBytes,
+      };
+    }
+
+    case 'hygiene_cleanup': {
+      let targetUser: string | undefined;
+      if (request.user !== undefined) {
+        const u = ARG_VALIDATORS.user.safeParse(request.user);
+        if (!u.success || u.data.includes('..') || u.data.includes('/')) {
+          throw new Error('Invalid HestiaCP username for hygiene cleanup.');
+        }
+        targetUser = u.data;
+      }
+      if (!Array.isArray(request.actions) || request.actions.length === 0) {
+        throw new Error('At least one hygiene cleanup action must be specified.');
+      }
+      const actions: HostHygieneCleanupAction[] = [];
+      for (const act of request.actions) {
+        if (!HYGIENE_CLEANUP_ACTION_SET.has(act)) {
+          throw new Error(`Unsupported hygiene cleanup action "${String(act)}".`);
+        }
+        if (!actions.includes(act)) {
+          actions.push(act);
+        }
+      }
+
+      const homeScope = targetUser ? posixQuote(`/home/${targetUser}`) : '/home/*';
+      const chunks: string[] = ['set -euo pipefail'];
+
+      if (actions.includes('stale_backup_tmp')) {
+        chunks.push('echo "---CLEAN_STALE_BACKUP_TMP---"');
+        if (!targetUser) {
+          chunks.push(
+            'if [ -d /backup ] && [ ! -L /backup ]; then find /backup -maxdepth 1 -mindepth 1 -type d -name \'tmp.*\' -mtime +0 -print -exec rm -rf -- {} + 2>/dev/null || true; find /backup -maxdepth 1 -type f -name \'*.log\' -mtime +1 -print -delete 2>/dev/null || true; fi',
+          );
+        }
+        chunks.push(
+          `for bdir in ${homeScope}/backup; do [ -d "$bdir" ] && [ ! -L "$bdir" ] || continue; find "$bdir" -maxdepth 1 -mindepth 1 -type d -name 'tmp.*' -mtime +0 -print -exec rm -rf -- {} + 2>/dev/null || true; done`,
+        );
+      }
+
+      if (actions.includes('stale_ssl_tmp')) {
+        chunks.push('echo "---CLEAN_STALE_SSL_TMP---"');
+        chunks.push(
+          `for pdir in ${homeScope}/web/*/private; do [ -d "$pdir" ] && [ ! -L "$pdir" ] || continue; find "$pdir" -maxdepth 1 -mindepth 1 -type d -name 'tmp.*' -mtime +6 -print -exec rm -rf -- {} + 2>/dev/null || true; done`,
+        );
+      }
+
+      if (actions.includes('stale_php_sessions')) {
+        chunks.push('echo "---CLEAN_STALE_PHP_SESSIONS---"');
+        if (!targetUser) {
+          chunks.push(
+            'if [ -d /var/lib/php/sessions ] && [ ! -L /var/lib/php/sessions ]; then find /var/lib/php/sessions -maxdepth 1 -type f -name \'sess_*\' -mmin +1440 -print -delete 2>/dev/null | tail -n 50 || true; fi',
+          );
+        }
+        chunks.push(
+          `for tdir in ${homeScope}/tmp; do [ -d "$tdir" ] && [ ! -L "$tdir" ] || continue; find "$tdir" -maxdepth 1 -type f -name 'sess_*' -mmin +1440 -print -delete 2>/dev/null | tail -n 50 || true; done`,
+        );
+      }
+
+      if (actions.includes('empty_wp_debug_logs')) {
+        chunks.push('echo "---CLEAN_EMPTY_WP_DEBUG_LOGS---"');
+        chunks.push(
+          `for dlog in ${homeScope}/web/*/public_html/wp-content/debug.log; do [ -f "$dlog" ] && [ ! -L "$dlog" ] && [ ! -s "$dlog" ] || continue; rm -f -- "$dlog" && echo "$dlog"; done`,
+        );
+      }
+
+      if (actions.includes('clamp_public_logs')) {
+        chunks.push('echo "---CLAMP_PUBLIC_LOGS---"');
+        chunks.push(
+          `for pubdir in ${homeScope}/web/*/public_html; do [ -d "$pubdir" ] && [ ! -L "$pubdir" ] || continue; find "$pubdir" -maxdepth 3 -type f -name '*.log' -perm -0004 -print -exec chmod 0640 -- {} + 2>/dev/null | tail -n 50 || true; done`,
+        );
+      }
+
+      const command = chunks.join('\n');
+      const preview = `${execMode === 'direct' ? '' : 'sudo -n '}hygiene_cleanup [${actions.join(', ')}] scope=${targetUser ?? 'all-users'}`;
+
+      return {
+        commandLabel: `host:hygiene:cleanup:${actions.join(',')}`,
+        command,
+        preview,
+        boundedBytes,
+      };
+    }
+
+    case 'wp_block_xmlrpc': {
+      const userCheck = ARG_VALIDATORS.user.safeParse(request.user);
+      if (!userCheck.success || userCheck.data.includes('..') || userCheck.data.includes('/')) {
+        throw new Error('Invalid HestiaCP username for WordPress xmlrpc block.');
+      }
+      const domainCheck = validateArgValue('domain', request.domain);
+      if (
+        !domainCheck.ok ||
+        domainCheck.value.includes('*') ||
+        domainCheck.value.includes('..') ||
+        domainCheck.value.includes('/')
+      ) {
+        throw new Error(
+          domainCheck.ok ? 'Wildcard or traversal domains are not allowed.' : domainCheck.error,
+        );
+      }
+
+      const targetDomains: string[] = [domainCheck.value];
+      const seenDomains = new Set<string>([domainCheck.value.toLowerCase()]);
+      for (const rawAlias of request.aliases ?? []) {
+        const aliasCheck = validateArgValue('domain', rawAlias);
+        if (
+          !aliasCheck.ok ||
+          aliasCheck.value.includes('*') ||
+          aliasCheck.value.includes('..') ||
+          aliasCheck.value.includes('/')
+        ) {
+          throw new Error(
+            aliasCheck.ok
+              ? `Invalid alias domain "${aliasCheck.value}" for xmlrpc block.`
+              : aliasCheck.error,
+          );
+        }
+        const norm = aliasCheck.value.toLowerCase();
+        if (!seenDomains.has(norm)) {
+          seenDomains.add(norm);
+          targetDomains.push(aliasCheck.value);
+        }
+        if (targetDomains.length > 21) {
+          throw new Error('At most 20 aliases may be supplied per xmlrpc block call.');
+        }
+      }
+
+      const reload = request.reloadNginx !== false;
+      const nginxBin = bin('nginx', profile);
+      const qUser = posixQuote(userCheck.data);
+      const domainsLiteral = targetDomains.map((d) => posixQuote(d)).join(' ');
+      const primaryDir = `/home/${userCheck.data}/conf/web/${domainCheck.value}`;
+      const qPrimaryDir = posixQuote(primaryDir);
+
+      const snippet = [
+        'location = /xmlrpc.php {',
+        '    deny all;',
+        '    access_log off;',
+        '    log_not_found off;',
+        '    return 444;',
+        '}',
+        '',
+        'location ~* /xmlrpc\\.php$ {',
+        '    deny all;',
+        '    access_log off;',
+        '    log_not_found off;',
+        '    return 444;',
+        '}',
+      ].join('\n');
+
+      const preview = `${execMode === 'direct' ? '' : 'sudo -n '}write nginx.ssl.conf_xmlrpc + nginx.conf_xmlrpc (return 444) for ${targetDomains.join(', ')} + ${nginxBin} -t${reload ? ` && ${systemctlBin} reload nginx` : ''}`;
+      const command = [
+        'set -euo pipefail',
+        'set -f',
+        `u=${qUser}`,
+        `if [ -L ${qPrimaryDir} ] || [ ! -d ${qPrimaryDir} ]; then echo 'CONF_DIR_MISSING' >&2; exit 1; fi`,
+        'written_files=""',
+        'backup_dir=$(mktemp -d /tmp/hestia-xmlrpc.XXXXXX)',
+        'rollback() { for wf in $written_files; do b="$backup_dir/$(echo "$wf" | tr \'/\' \'_\')"; if [ -f "$b" ]; then cp -p "$b" "$wf"; else rm -f "$wf"; fi; done; }',
+        'cleanup() { rm -rf "$backup_dir"; }',
+        'trap cleanup EXIT',
+        `for d in ${domainsLiteral}; do`,
+        '  cdir="/home/$u/conf/web/$d"',
+        '  if [ -L "$cdir" ] || [ ! -d "$cdir" ]; then echo "ALIAS_CONF_SKIPPED=$d"; continue; fi',
+        '  for fname in nginx.ssl.conf_xmlrpc nginx.conf_xmlrpc; do',
+        '    fpath="$cdir/$fname"',
+        '    if [ -L "$fpath" ]; then echo "SYMLINK_REFUSED=$fpath" >&2; rollback; exit 1; fi',
+        '    if [ -f "$fpath" ]; then cp -p "$fpath" "$backup_dir/$(echo "$fpath" | tr \'/\' \'_\')"; fi',
+        '    cat > "$fpath" << \'EOF_XMLRPC\'',
+        snippet,
+        'EOF_XMLRPC',
+        '    chmod 0644 "$fpath"',
+        '    written_files="$written_files $fpath"',
+        '    echo "WRITTEN=$fpath"',
+        '  done',
+        'done',
+        `if ! ${nginxBin} -t; then rollback; echo 'NGINX_CONFIG_TEST_FAILED' >&2; exit 1; fi`,
+        ...(reload ? [`${systemctlBin} reload nginx`, 'echo "NGINX_RELOADED=yes"'] : ['echo "NGINX_RELOADED=no"']),
+        'set +f',
+      ].join('\n');
+
+      return {
+        commandLabel: `wp:block_xmlrpc:${domainCheck.value}`,
+        command,
+        preview,
+        boundedBytes,
+      };
+    }
+
+    case 'wp_rotate_salts': {
+      const userCheck = ARG_VALIDATORS.user.safeParse(request.user);
+      if (!userCheck.success || userCheck.data.includes('..') || userCheck.data.includes('/')) {
+        throw new Error('Invalid HestiaCP username for WordPress salt rotation.');
+      }
+      const domainCheck = validateArgValue('domain', request.domain);
+      if (
+        !domainCheck.ok ||
+        domainCheck.value.includes('*') ||
+        domainCheck.value.includes('..') ||
+        domainCheck.value.includes('/')
+      ) {
+        throw new Error(
+          domainCheck.ok ? 'Wildcard or traversal domains are not allowed.' : domainCheck.error,
+        );
+      }
+
+      const statBin = bin('stat', profile);
+      const docroot = `/home/${userCheck.data}/web/${domainCheck.value}/public_html`;
+      const cfgPath = `${docroot}/wp-config.php`;
+      const backupDir = `/home/${userCheck.data}/private_backups`;
+      const qUser = posixQuote(userCheck.data);
+      const qDocroot = posixQuote(docroot);
+      const qCfg = posixQuote(cfgPath);
+      const qBackupDir = posixQuote(backupDir);
+
+      const phpRotateCode = [
+        '$path = $argv[1];',
+        '$raw = file_get_contents($path);',
+        'if ($raw === false) { fwrite(STDERR, "READ_FAILED\\n"); exit(1); }',
+        '$keys = ["AUTH_KEY","SECURE_AUTH_KEY","LOGGED_IN_KEY","NONCE_KEY","AUTH_SALT","SECURE_AUTH_SALT","LOGGED_IN_SALT","NONCE_SALT"];',
+        '$count = 0;',
+        'foreach ($keys as $k) {',
+        '  $secret = bin2hex(random_bytes(32));',
+        '  $pattern = "/^(\\\\s*define\\\\s*\\\\(\\\\s*[\\x27\\"]" . preg_quote($k, "/") . "[\\x27\\"]\\\\s*,\\\\s*)[\\x27\\"][^\\x27\\"]*[\\x27\\"](\\\\s*\\\\)\\\\s*;)/m";',
+        '  $replaced = 0;',
+        '  $next = preg_replace($pattern, "${1}\\x27" . $secret . "\\x27${2}", $raw, 1, $replaced);',
+        '  if ($next !== null && $replaced > 0) { $raw = $next; $count += $replaced; }',
+        '}',
+        'if ($count === 0) { fwrite(STDERR, "NO_SALT_KEYS_FOUND\\n"); exit(2); }',
+        'if (file_put_contents($path, $raw) === false) { fwrite(STDERR, "WRITE_FAILED\\n"); exit(1); }',
+        'echo "ROTATED_KEYS=$count\\n";',
+      ].join(' ');
+
+      const preview = `${execMode === 'direct' ? '' : 'sudo -n '}backup wp-config.php to ${backupDir}/ & rotate 8 WordPress salts in ${cfgPath} + php -l`;
+      const command = [
+        'set -euo pipefail',
+        'set -f',
+        'php_bin=$(command -v php 2>/dev/null || true)',
+        'if [ -z "$php_bin" ] && [ -x /usr/bin/php ]; then php_bin=/usr/bin/php; fi',
+        'if [ -z "$php_bin" ]; then echo \'PHP_CLI_REQUIRED\' >&2; exit 1; fi',
+        `if [ -L ${qDocroot} ] || [ ! -d ${qDocroot} ]; then echo 'DOCROOT_MISSING' >&2; exit 1; fi`,
+        `if [ -L ${qCfg} ] || [ ! -f ${qCfg} ]; then echo 'WP_CONFIG_MISSING' >&2; exit 1; fi`,
+        `if [ -L ${qBackupDir} ]; then echo 'BACKUP_DIR_SYMLINK_REFUSED' >&2; exit 1; fi`,
+        `mkdir -p ${qBackupDir}`,
+        `chmod 0700 ${qBackupDir}`,
+        `chown ${qUser}:${qUser} ${qBackupDir}`,
+        `orig_mode=$(${statBin} -c '%a' -- ${qCfg})`,
+        `orig_owner=$(${statBin} -c '%U:%G' -- ${qCfg})`,
+        `bak_file=${qBackupDir}/wp-config.php.bak.$(date +%Y%m%d%H%M%S)`,
+        `cp -p ${qCfg} "$bak_file"`,
+        'chmod 0600 "$bak_file"',
+        `chown ${qUser}:${qUser} "$bak_file"`,
+        `tmpcfg=$(mktemp ${posixQuote(`${cfgPath}.mcp.XXXXXX`)})`,
+        'cleanup() { rm -f "$tmpcfg"; }',
+        'trap cleanup EXIT',
+        `cp -p ${qCfg} "$tmpcfg"`,
+        `"$php_bin" -r ${posixQuote(phpRotateCode)} -- "$tmpcfg"`,
+        '"$php_bin" -l "$tmpcfg" >/dev/null',
+        'chmod "$orig_mode" "$tmpcfg"',
+        'chown "$orig_owner" "$tmpcfg"',
+        `mv -f "$tmpcfg" ${qCfg}`,
+        'echo "BACKUP_PATH=$bak_file"',
+        'set +f',
+      ].join('\n');
+
+      return {
+        commandLabel: `wp:rotate_salts:${domainCheck.value}`,
+        command,
+        preview,
+        boundedBytes,
+      };
     }
   }
 }

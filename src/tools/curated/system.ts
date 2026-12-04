@@ -47,6 +47,20 @@ const SYSTEM_TOOLS: readonly CuratedToolDefinition[] = [
   },
   {
     kind: 'none',
+    name: 'hestia_list_firewall_ipsets',
+    title: 'List Firewall IP Sets',
+    description: 'List configured HestiaCP firewall IP sets and sources via v-list-firewall-ipset.',
+    commandName: 'v-list-firewall-ipset',
+  },
+  {
+    kind: 'none',
+    name: 'hestia_list_sys_hestia_updates',
+    title: 'List Available HestiaCP Updates',
+    description: 'List HestiaCP core package versions and available updates via v-list-sys-hestia-updates.',
+    commandName: 'v-list-sys-hestia-updates',
+  },
+  {
+    kind: 'none',
     name: 'hestia_list_php_versions',
     title: 'List Installed PHP Versions',
     description: 'List PHP versions installed and managed on the HestiaCP server via v-list-sys-php.',

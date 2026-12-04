@@ -1136,6 +1136,11 @@ describe('protocol-v1: dynamic toolsets, logging, tasks, and output schemas', ()
         'hestia_disk_usage_breakdown',
         'hestia_dns_alignment_audit',
         'hestia_php_error_digest',
+        'hestia_wp_cli_inspect',
+        'hestia_host_hygiene_audit',
+        'hestia_http_security_audit',
+        'hestia_db_size_breakdown',
+        'hestia_php_fpm_pool_config',
       ] as const;
 
       expect(Object.keys(TOOL_OUTPUT_SCHEMAS).sort()).toEqual([...expectedTools].sort());

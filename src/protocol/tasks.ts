@@ -33,13 +33,20 @@ const LIST_PAGE_SIZE = 32;
 const FORBIDDEN_JSON_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const HIGH_RISK_TASK_TOOLS: ReadonlySet<string> = new Set([
   'hestia_restore_user',
+  'hestia_restore_user_restic',
+  'hestia_delete_user_backup',
+  'hestia_update_letsencrypt_ssl',
   'hestia_restic_run_daily',
 ]);
 
 export const LONG_RUNNING_TASK_TOOLS: ReadonlySet<string> = new Set([
   'hestia_backup_user',
   'hestia_backup_user_restic',
+  'hestia_schedule_user_backup',
+  'hestia_delete_user_backup',
   'hestia_restore_user',
+  'hestia_restore_user_restic',
+  'hestia_update_letsencrypt_ssl',
   'hestia_rebuild_user',
   'hestia_dump_database',
   'hestia_list_restic_files',

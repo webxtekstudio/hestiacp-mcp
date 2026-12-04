@@ -1,3 +1,4 @@
+import type { OverlayConfig } from '../config/overlay.js';
 import {
   createDefaultPlatformProfile,
   getPlatformCompatibility,
@@ -34,10 +35,14 @@ const CORE_HESTIA_READ_COMMANDS: readonly {
   { name: 'v-list-sys-db-status', argsMode: 'none' },
   { name: 'v-list-firewall', argsMode: 'json' },
   { name: 'v-list-firewall-ban', argsMode: 'json' },
+  { name: 'v-list-firewall-ipset', argsMode: 'json' },
+  { name: 'v-list-sys-hestia-updates', argsMode: 'json' },
   { name: 'v-list-users', argsMode: 'json_and_plain' },
   { name: 'v-list-user', argsMode: 'wildcard' },
   { name: 'v-list-user-packages', argsMode: 'json' },
   { name: 'v-list-user-stats', argsMode: 'wildcard' },
+  { name: 'v-list-user-ssh-key', argsMode: 'wildcard' },
+  { name: 'v-list-user-log', argsMode: 'wildcard' },
   { name: 'v-list-web-domains', argsMode: 'wildcard' },
   { name: 'v-list-web-domain', argsMode: 'wildcard' },
   { name: 'v-list-web-domain-ssl', argsMode: 'wildcard' },
@@ -52,6 +57,7 @@ const CORE_HESTIA_READ_COMMANDS: readonly {
   { name: 'v-list-mail-domain-ssl', argsMode: 'wildcard' },
   { name: 'v-list-mail-domain-dkim-dns', argsMode: 'wildcard' },
   { name: 'v-list-databases', argsMode: 'wildcard' },
+  { name: 'v-list-database-hosts', argsMode: 'json' },
   { name: 'v-list-cron-jobs', argsMode: 'wildcard' },
   { name: 'v-list-user-backups', argsMode: 'wildcard' },
   { name: 'v-list-user-backups-restic', argsMode: 'wildcard' },
@@ -101,6 +107,81 @@ const OPT_IN_TOOLKIT_MUTATION_LITERALS: readonly string[] = [
   'v-prune-backups --apply',
 ];
 
+const OPT_IN_TOOLKIT_PARAMETERIZED_LITERALS: readonly string[] = [
+  'v-fix-web-permissions *',
+  'v-harden-server --unban *',
+  'v-harden-server --whitelist *',
+  'v-optimize-fail2ban --unban *',
+];
+
+const OPT_IN_SYSTEM_HESTIA_LITERALS: readonly string[] = [
+  'v-update-firewall ""',
+  'v-add-firewall-ban *',
+  'v-delete-firewall-ban *',
+  'v-add-firewall-rule *',
+  'v-delete-firewall-rule *',
+  'v-update-letsencrypt-ssl ""',
+  'v-change-user-shell *',
+  'v-restore-user-restic *',
+];
+
+const CURATED_WRITE_HESTIA_COMMANDS: readonly string[] = [
+  'v-add-user',
+  'v-suspend-user',
+  'v-unsuspend-user',
+  'v-change-user-package',
+  'v-change-user-password',
+  'v-add-user-ssh-key',
+  'v-add-user-sftp-jail',
+  'v-add-web-domain',
+  'v-add-web-domain-alias',
+  'v-add-letsencrypt-domain',
+  'v-rebuild-web-domain',
+  'v-suspend-web-domain',
+  'v-unsuspend-web-domain',
+  'v-change-web-domain-php',
+  'v-change-web-domain-tpl',
+  'v-change-web-domain-backend-tpl',
+  'v-change-web-domain-proxy-tpl',
+  'v-add-web-domain-ssl-force',
+  'v-add-web-domain-ssl-hsts',
+  'v-add-fastcgi-cache',
+  'v-purge-nginx-cache',
+  'v-add-web-domain-redirect',
+  'v-add-web-domain-ftp',
+  'v-change-web-domain-ftp-password',
+  'v-add-dns-domain',
+  'v-suspend-dns-domain',
+  'v-unsuspend-dns-domain',
+  'v-add-dns-record',
+  'v-change-dns-record',
+  'v-add-mail-domain',
+  'v-suspend-mail-domain',
+  'v-unsuspend-mail-domain',
+  'v-change-mail-domain-catchall',
+  'v-add-mail-domain-dkim',
+  'v-add-mail-account',
+  'v-add-mail-account-alias',
+  'v-add-mail-account-forward',
+  'v-add-mail-account-autoreply',
+  'v-change-mail-account-password',
+  'v-suspend-mail-account',
+  'v-unsuspend-mail-account',
+  'v-change-mail-account-quota',
+  'v-add-database',
+  'v-suspend-database',
+  'v-unsuspend-database',
+  'v-change-database-password',
+  'v-dump-database',
+  'v-suspend-cron-job',
+  'v-unsuspend-cron-job',
+  'v-backup-user',
+  'v-backup-user-restic',
+  'v-schedule-user-backup',
+  'v-schedule-user-backup-restic',
+  'v-rebuild-user',
+];
+
 const SYSCTL_ALLOWLIST_KEYS = [
   'net.ipv4.tcp_congestion_control',
   'net.ipv4.tcp_syncookies',
@@ -135,11 +216,22 @@ export interface GenerateLiteralSudoersOptions {
   readonly user?: string;
   readonly profile?: PlatformProfile;
   readonly includeSystemMutations?: boolean;
+  readonly includeCuratedWrite?: boolean;
+  readonly includeToolkitParameterizedOps?: boolean;
+  readonly includeOverlay?: boolean;
+  readonly overlay?: OverlayConfig;
   readonly binDir?: string;
 }
 
 function escapeSudoersSpaces(value: string): string {
   return value.replaceAll(' ', '\\ ');
+}
+
+function sanitizeLiteralOverlayArg(arg: string): string | null {
+  if (arg.length === 0 || /[\s*^$\\'"]/.test(arg)) {
+    return null;
+  }
+  return arg;
 }
 
 function ruleLine(user: string, command: string, commented = false): string {
@@ -232,6 +324,9 @@ export function generateLiteralSudoers(options: GenerateLiteralSudoersOptions = 
     throw new Error(`Invalid sudoers HestiaCP binDir: "${binDir}"`);
   }
   const includeMutations = options.includeSystemMutations === true;
+  const includeCuratedWrite = options.includeCuratedWrite === true;
+  const includeToolkitOps = options.includeToolkitParameterizedOps === true;
+  const includeOverlay = options.includeOverlay === true;
 
   const sudoDesc =
     profile.sudo.flavour === 'absent'
@@ -261,6 +356,7 @@ export function generateLiteralSudoers(options: GenerateLiteralSudoersOptions = 
   const aptGetBin = resolvePlatformBinary('apt-get', profile);
   const pgIsReadyBin = resolvePlatformBinary('pg_isready', profile);
   const postqueueBin = resolvePlatformBinary('postqueue', profile);
+  const headBin = resolvePlatformBinary('head', profile);
 
   const lines: string[] = [
     '# Least-privilege literal sudoers drop-in for hestiacp-mcp (SSH sudo mode)',
@@ -501,7 +597,81 @@ export function generateLiteralSudoers(options: GenerateLiteralSudoersOptions = 
   );
 
   for (const spec of OPT_IN_TOOLKIT_MUTATION_LITERALS) {
-    lines.push(ruleLine(user, `${binDir}/${spec}`, !(includeMutations && profile.toolkit.installed)));
+    lines.push(
+      ruleLine(
+        user,
+        `${binDir}/${spec}`,
+        !((includeMutations || includeToolkitOps) && profile.toolkit.installed),
+      ),
+    );
+  }
+
+  lines.push(
+    '',
+    '# --- Optional Opt-In Parameterized Companion Toolkit Ops (--include-toolkit-ops; trailing * on v-* only) ---',
+  );
+  for (const spec of OPT_IN_TOOLKIT_PARAMETERIZED_LITERALS) {
+    lines.push(
+      ruleLine(
+        user,
+        `${binDir}/${spec}`,
+        !(includeToolkitOps && profile.toolkit.installed),
+      ),
+    );
+  }
+
+  lines.push(
+    '',
+    '# --- Optional Opt-In System HestiaCP Maintenance CLI (HESTIACP_ALLOW_SYSTEM=true / --include-mutations) ---',
+  );
+  for (const spec of OPT_IN_SYSTEM_HESTIA_LITERALS) {
+    lines.push(ruleLine(user, `${binDir}/${spec}`, !includeMutations));
+  }
+
+  lines.push(
+    '',
+    '# --- Optional Safe Curated Write-Tier HestiaCP CLI (HESTIACP_ALLOW_WRITE=true / --include-write; excludes cron/destructive/system) ---',
+  );
+  for (const cmd of CURATED_WRITE_HESTIA_COMMANDS) {
+    lines.push(ruleLine(user, `${binDir}/${cmd} *`, !includeCuratedWrite));
+  }
+
+  const overlay = options.overlay;
+  if (overlay && (overlay.commands.length > 0 || overlay.statusFiles.length > 0)) {
+    lines.push(
+      '',
+      '# --- Optional Custom Admin Overlay (HESTIACP_OVERLAY_DIR / --include-overlay; 100% literal, zero wildcards) ---',
+    );
+    for (const cmd of overlay.commands) {
+      if (!isSafeAbsoluteBinaryPath(cmd.binaryPath)) continue;
+      const fixed = cmd.fixedArgs ?? [];
+      if (fixed.length === 0) {
+        lines.push(ruleLine(user, `${cmd.binaryPath} ""`, !includeOverlay));
+      } else {
+        const sanitizedArgs = fixed.map(sanitizeLiteralOverlayArg);
+        if (sanitizedArgs.some((a) => a === null)) {
+          lines.push(
+            `# Skipped overlay command "${cmd.name}" from literal sudoers (contains unsupported metacharacters in fixedArgs).`,
+          );
+          continue;
+        }
+        lines.push(
+          ruleLine(user, `${cmd.binaryPath} ${sanitizedArgs.join(' ')}`, !includeOverlay),
+        );
+      }
+    }
+    for (const statusFile of overlay.statusFiles) {
+      if (!isSafeAbsoluteBinaryPath(statusFile.path)) continue;
+      const rawMaxBytes = Number.isFinite(statusFile.maxBytes) ? statusFile.maxBytes! : 16_384;
+      const boundedBytes = Math.max(64, Math.min(65_536, Math.trunc(rawMaxBytes)));
+      lines.push(
+        ruleLine(
+          user,
+          `${headBin} -c ${boundedBytes} -- ${escapeSudoersSpaces(statusFile.path)}`,
+          !includeOverlay,
+        ),
+      );
+    }
   }
 
   return `${lines.join('\n')}\n`;

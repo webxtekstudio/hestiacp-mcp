@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
+import { isIPv6 } from 'node:net';
 import type { PlatformProfile } from '../../platform/profile.js';
-import { ARG_VALIDATORS, validateArgValue } from '../../security/validators.js';
+import { ARG_VALIDATORS, isValidCanonicalIpv4, validateArgValue } from '../../security/validators.js';
 import { roundToLineBucket, type LineBucket } from '../../tools/shared.js';
 import type { RegisteredProbeParams } from '../types.js';
 import {
@@ -18,6 +19,11 @@ export const EXT_PROBE_IDS = {
   postfixQueue: 'ext.postfix_queue',
   diskUsageBreakdown: 'ext.disk_usage_breakdown',
   phpErrorDigest: 'ext.php_error_digest',
+  wpCliInspect: 'ext.wp_cli_inspect',
+  hostHygieneAudit: 'ext.host_hygiene_audit',
+  httpSecurityAudit: 'ext.http_security_audit',
+  mariadbSizeBreakdown: 'ext.mariadb_size_breakdown',
+  phpFpmPoolConfig: 'ext.php_fpm_pool_config',
 } as const;
 
 const NONCE_REGEX = /^[0-9a-f]{8,32}$/;
@@ -49,6 +55,33 @@ export interface PhpErrorDigestParams {
   readonly phpVersion?: string;
   readonly domain?: string;
   readonly linesBucket: LineBucket;
+  readonly nonce: string;
+}
+
+export interface WpCliInspectParams {
+  readonly user: string;
+  readonly domain: string;
+  readonly includePlugins: boolean;
+  readonly nonce: string;
+}
+
+export interface HostHygieneAuditParams {
+  readonly user?: string;
+  readonly minLogSizeMb: number;
+  readonly nonce: string;
+}
+
+export interface HttpSecurityAuditParams {
+  readonly domain: string;
+  readonly resolveIp: string;
+  readonly nonce: string;
+}
+
+export interface MariadbSizeBreakdownParams {
+  readonly nonce: string;
+}
+
+export interface PhpFpmPoolConfigParams {
   readonly nonce: string;
 }
 
@@ -383,6 +416,278 @@ function buildPhpErrorDigestCommand(
   ].join('; ');
 }
 
+function parseWpCliInspectParams(raw: RegisteredProbeParams): WpCliInspectParams {
+  const userCheck = ARG_VALIDATORS.user.safeParse(raw['user']);
+  if (!userCheck.success || userCheck.data.includes('..') || userCheck.data.includes('/')) {
+    throw new Error('Invalid HestiaCP username.');
+  }
+  const domainCheck = validateArgValue('domain', raw['domain']);
+  if (
+    !domainCheck.ok ||
+    domainCheck.value.includes('*') ||
+    domainCheck.value.includes('..') ||
+    domainCheck.value.includes('/')
+  ) {
+    throw new Error(domainCheck.ok ? 'Wildcard or path-like domains are not allowed.' : domainCheck.error);
+  }
+  const includePlugins = raw['includePlugins'] !== false;
+  const rawNonce = raw['nonce'];
+  const nonce =
+    typeof rawNonce === 'string' && NONCE_REGEX.test(rawNonce)
+      ? rawNonce
+      : randomBytes(6).toString('hex');
+
+  return {
+    user: userCheck.data,
+    domain: domainCheck.value,
+    includePlugins,
+    nonce,
+  };
+}
+
+function buildWpCliInspectCommand(
+  params: WpCliInspectParams,
+  profile: PlatformProfile,
+  context: SshProbeBuildContext,
+): string {
+  const statBin = resolveProbeBinary(profile, 'stat');
+  const grepBin = resolveProbeBinary(profile, 'grep');
+  const headBin = resolveProbeBinary(profile, 'head');
+  const sortBin = resolveProbeBinary(profile, 'sort');
+  const findBin = 'find';
+
+  const docroot = `/home/${params.user}/web/${params.domain}/public_html`;
+  const confDir = `/home/${params.user}/conf/web/${params.domain}`;
+  const qDocroot = posixQuote(docroot);
+  const qWpCfg = posixQuote(`${docroot}/wp-config.php`);
+  const qWpVer = posixQuote(`${docroot}/wp-includes/version.php`);
+  const qSslXml = posixQuote(`${confDir}/nginx.ssl.conf_xmlrpc`);
+  const qPlainXml = posixQuote(`${confDir}/nginx.conf_xmlrpc`);
+  const qNonce = posixQuote(params.nonce);
+
+  const wpCliChecks =
+    context.execMode === 'direct'
+      ? [
+          'if [ -n "$wp_bin" ]; then echo "WP_CLI_MODE=direct-wp-cli"',
+          'echo "CORE_VER=$("$wp_bin" --path="$docroot" --allow-root --skip-plugins --skip-themes core version 2>/dev/null | head -n 1 || true)"',
+          'echo "SITEURL=$("$wp_bin" --path="$docroot" --allow-root --skip-plugins --skip-themes option get siteurl 2>/dev/null | head -n 1 || true)"',
+          'echo "HOMEURL=$("$wp_bin" --path="$docroot" --allow-root --skip-plugins --skip-themes option get home 2>/dev/null | head -n 1 || true)"',
+          'echo "WHL_PAGE=$("$wp_bin" --path="$docroot" --allow-root --skip-plugins --skip-themes option get whl_page 2>/dev/null | head -n 1 || true)"',
+          ...(params.includePlugins
+            ? [
+                `printf '%s\\n' "---WP_PLUGINS:${params.nonce}---"`,
+                '"$wp_bin" --path="$docroot" --allow-root --skip-plugins --skip-themes plugin list --format=json --fields=name,status,update,version 2>/dev/null | ' +
+                  `${headBin} -c 32768 || echo "[]"`,
+              ]
+            : []),
+          'else echo "WP_CLI_MODE=wp-cli-absent"; fi',
+        ].join('; ')
+      : 'if [ -n "$wp_bin" ]; then echo "WP_CLI_MODE=sudo-metadata-only"; else echo "WP_CLI_MODE=wp-cli-absent"; fi';
+
+  return [
+    'set -f',
+    `docroot=${qDocroot}`,
+    `printf '%s\\n' "---WP_INSPECT:${params.nonce}---"`,
+    `if [ -L "$docroot" ] || [ ! -d "$docroot" ]; then echo "DOCROOT_OK=no"; printf '%s\\n' "---WP_INSPECT_END:${params.nonce}---"; exit 0; fi`,
+    'echo "DOCROOT_OK=yes"',
+    `if [ -e ${qWpCfg} ] && [ ! -L ${qWpCfg} ]; then echo "WP_DETECTED=yes"; echo "WP_CFG_STAT=$(${statBin} -c '%a|%U:%G' -- ${qWpCfg} 2>/dev/null || echo 'unknown|unknown')"; else echo "WP_DETECTED=no"; fi`,
+    `if [ -r ${qWpVer} ] && [ ! -L ${qWpVer} ]; then echo "WP_VER_FILE=$(${grepBin} -E "^\\$wp_version\\s*=" ${qWpVer} 2>/dev/null | ${headBin} -n 1 | cut -d"'" -f2 || true)"; fi`,
+    `if [ -e ${qSslXml} ] && [ ! -L ${qSslXml} ]; then echo "XMLRPC_SSL_CONF=yes"; else echo "XMLRPC_SSL_CONF=no"; fi`,
+    `if [ -e ${qPlainXml} ] && [ ! -L ${qPlainXml} ]; then echo "XMLRPC_PLAIN_CONF=yes"; else echo "XMLRPC_PLAIN_CONF=no"; fi`,
+    'wp_bin=$(command -v wp 2>/dev/null || true)',
+    'if [ -z "$wp_bin" ] && [ -x /usr/local/bin/wp ]; then wp_bin=/usr/local/bin/wp; fi',
+    'echo "WP_CLI_BIN=${wp_bin:-none}"',
+    wpCliChecks,
+    `printf '%s\\n' "---WP_EXPOSED:${params.nonce}---"`,
+    `${findBin} "$docroot" -maxdepth 3 -type f \\( -name "*.sql" -o -name "*.tar.gz" -o -name "*.zip" -o -name "wp-config.php.bak*" -o -name "*.old" \\) 2>/dev/null | ${headBin} -n 25 || true`,
+    `printf '%s\\n' "---WP_PLUGIN_DIRS:${params.nonce}---"`,
+    `${findBin} "$docroot/wp-content/plugins" -maxdepth 1 -mindepth 1 -type d -printf '%f\\n' 2>/dev/null | ${sortBin} | ${headBin} -n 60 || true`,
+    `printf 'WP_INSPECT_NONCE=%s\\n' ${qNonce}`,
+    'set +f',
+  ].join('; ');
+}
+
+function parseHostHygieneAuditParams(raw: RegisteredProbeParams): HostHygieneAuditParams {
+  let user: string | undefined;
+  if (raw['user'] !== undefined) {
+    const userCheck = ARG_VALIDATORS.user.safeParse(raw['user']);
+    if (!userCheck.success || userCheck.data.includes('..') || userCheck.data.includes('/')) {
+      throw new Error(userCheck.success ? 'Invalid HestiaCP username.' : (userCheck.error.issues[0]?.message ?? 'Invalid HestiaCP username.'));
+    }
+    user = userCheck.data;
+  }
+
+  const rawMin = raw['minLogSizeMb'];
+  let minLogSizeMb = 100;
+  if (rawMin !== undefined) {
+    if (typeof rawMin !== 'number' || !Number.isInteger(rawMin) || rawMin < 10 || rawMin > 10240) {
+      throw new Error('minLogSizeMb must be an integer between 10 and 10240.');
+    }
+    minLogSizeMb = rawMin;
+  }
+
+  const nonce = raw['nonce'];
+  if (typeof nonce !== 'string' || !NONCE_REGEX.test(nonce)) {
+    throw new Error('nonce must be 8-32 lowercase hex characters.');
+  }
+
+  return { user, minLogSizeMb, nonce };
+}
+
+function buildHostHygieneAuditCommand(
+  params: HostHygieneAuditParams,
+  profile: PlatformProfile,
+  context: SshProbeBuildContext,
+): string {
+  const headBin = resolveProbeBinary(profile, 'head');
+  const sortBin = resolveProbeBinary(profile, 'sort');
+  const statBin = resolveProbeBinary(profile, 'stat');
+  const duBin = resolveProbeBinary(profile, 'du');
+  const psBin = resolveProbeBinary(profile, 'ps');
+  const timeoutBin = resolveProbeBinary(profile, 'timeout');
+  const findBin = 'find';
+
+  const homeScope = params.user ? posixQuote(`/home/${params.user}`) : '/home/*';
+  const qNonce = posixQuote(params.nonce);
+
+  return [
+    `printf '%s\\n' "---HYGIENE_META:${params.nonce}---"`,
+    `echo "EXEC_MODE=${context.execMode}"`,
+    `printf '%s\\n' "---HYGIENE_ZOMBIES:${params.nonce}---"`,
+    `(${psBin} -eo pid=,ppid=,stat=,user=,comm= 2>/dev/null | awk '$3 ~ /Z/' | ${headBin} -n 50 || true)`,
+    `printf '%s\\n' "---HYGIENE_BACKUP_TMP:${params.nonce}---"`,
+    `(for d in ${!params.user ? '/backup ' : ''}${homeScope}/backup; do [ -d "$d" ] && [ ! -L "$d" ] || continue; ${findBin} "$d" -maxdepth 1 -mindepth 1 \\( -type d -name 'tmp.*' -o -type f -name '*.log' -mtime +1 \\) -exec ${statBin} -c '%s|%Y|%y|%n' {} + 2>/dev/null || true; done) | ${headBin} -n 100 || true`,
+    `printf '%s\\n' "---HYGIENE_SSL_TMP:${params.nonce}---"`,
+    `(for d in ${homeScope}/web/*/private; do [ -d "$d" ] && [ ! -L "$d" ] || continue; ${findBin} "$d" -maxdepth 1 -mindepth 1 -type d -name 'tmp.*' -exec ${statBin} -c '%s|%Y|%y|%n' {} + 2>/dev/null || true; done) | ${headBin} -n 100 || true`,
+    `printf '%s\\n' "---HYGIENE_WEB_DIRS:${params.nonce}---"`,
+    `(for d in ${homeScope}/web/*; do [ -d "$d" ] && [ ! -L "$d" ] || continue; echo "$d"; done | ${sortBin} | ${headBin} -n 200 || true)`,
+    `printf '%s\\n' "---HYGIENE_CONF_DIRS:${params.nonce}---"`,
+    `(for d in ${homeScope}/conf/web/*; do [ -d "$d" ] && [ ! -L "$d" ] || continue; echo "$d"; done | ${sortBin} | ${headBin} -n 200 || true)`,
+    `printf '%s\\n' "---HYGIENE_PHP_SESSIONS:${params.nonce}---"`,
+    `(${!params.user ? `if [ -d /var/lib/php/sessions ] && [ ! -L /var/lib/php/sessions ]; then echo "SYS_TOTAL=$(${findBin} /var/lib/php/sessions -maxdepth 1 -type f -name 'sess_*' 2>/dev/null | wc -l)"; echo "SYS_STALE=$(${findBin} /var/lib/php/sessions -maxdepth 1 -type f -name 'sess_*' -mmin +1440 2>/dev/null | wc -l)"; fi; ` : ''}user_stale=0; for td in ${homeScope}/tmp; do [ -d "$td" ] && [ ! -L "$td" ] || continue; c=$(${findBin} "$td" -maxdepth 1 -type f -name 'sess_*' -mmin +1440 2>/dev/null | wc -l || echo 0); user_stale=$((user_stale+c)); done; echo "USER_STALE=$user_stale")`,
+    `printf '%s\\n' "---HYGIENE_LARGE_LOGS:${params.nonce}---"`,
+    `(${timeoutBin} 5 ${findBin} /var/log ${homeScope}/web/*/logs -type f -size +${params.minLogSizeMb}M -exec ${statBin} -c '%s|%n' {} + 2>/dev/null | ${sortBin} -t'|' -k1 -nr | ${headBin} -n 50 || true)`,
+    `printf '%s\\n' "---HYGIENE_EMPTY_WP_DEBUG:${params.nonce}---"`,
+    `(for f in ${homeScope}/web/*/public_html/wp-content/debug.log; do [ -f "$f" ] && [ ! -L "$f" ] && [ ! -s "$f" ] || continue; echo "$f"; done | ${headBin} -n 50 || true)`,
+    `printf '%s\\n' "---HYGIENE_PUBLIC_LOGS:${params.nonce}---"`,
+    `(${timeoutBin} 5 ${findBin} ${homeScope}/web/*/public_html -maxdepth 3 -type f -name '*.log' -perm -0004 -exec ${statBin} -c '%a|%s|%n' {} + 2>/dev/null | ${headBin} -n 50 || true)`,
+    `printf '%s\\n' "---HYGIENE_APT_AND_HST:${params.nonce}---"`,
+    `(apt_mb=0; if [ -d /var/cache/apt/archives ] && [ ! -L /var/cache/apt/archives ]; then apt_mb=$(${duBin} -sm /var/cache/apt/archives 2>/dev/null | cut -f1 || echo 0); fi; echo "APT_CACHE_MB=${'${apt_mb:-0}'}"; hst_cnt=0; if [ -d /root/hst_backups ] && [ ! -L /root/hst_backups ]; then hst_cnt=$(${findBin} /root/hst_backups -maxdepth 1 -mindepth 1 2>/dev/null | wc -l || echo 0); fi; echo "HST_BACKUP_COUNT=${'${hst_cnt:-0}'}")`,
+    `printf 'HYGIENE_AUDIT_NONCE=%s\\n' ${qNonce}`,
+  ].join('; ');
+}
+
+function parseHttpSecurityAuditParams(raw: RegisteredProbeParams): HttpSecurityAuditParams {
+  const domainCheck = validateArgValue('domain', raw['domain']);
+  if (!domainCheck.ok || domainCheck.value.startsWith('*.') || domainCheck.value.includes('/') || domainCheck.value.includes('..')) {
+    throw new Error(domainCheck.ok ? 'Wildcard or path-like domains are not allowed.' : domainCheck.error);
+  }
+  const resolveIp = raw['resolveIp'];
+  if (typeof resolveIp !== 'string' || (!isValidCanonicalIpv4(resolveIp) && !(isIPv6(resolveIp) && !resolveIp.includes('%')))) {
+    throw new Error('resolveIp must be a valid canonical IPv4 or IPv6 address.');
+  }
+  const nonce = raw['nonce'];
+  if (typeof nonce !== 'string' || !NONCE_REGEX.test(nonce)) {
+    throw new Error('nonce must be 8-32 lowercase hex characters.');
+  }
+  return { domain: domainCheck.value, resolveIp, nonce };
+}
+
+function buildHttpSecurityAuditCommand(
+  params: HttpSecurityAuditParams,
+  profile: PlatformProfile,
+): string {
+  const curlBin = 'curl';
+  const headBin = resolveProbeBinary(profile, 'head');
+  const qDomain = posixQuote(params.domain);
+  const qResolveHttps = posixQuote(`${params.domain}:443:${params.resolveIp}`);
+  const qResolveHttp = posixQuote(`${params.domain}:80:${params.resolveIp}`);
+  const qHttpsUrl = posixQuote(`https://${params.domain}/`);
+  const qXmlrpcUrl = posixQuote(`https://${params.domain}/xmlrpc.php`);
+  const qHttpUrl = posixQuote(`http://${params.domain}/`);
+  const qNonce = posixQuote(params.nonce);
+
+  return [
+    'set -f',
+    `printf '%s\\n' "---HTTP_SEC_HTTPS:${params.nonce}---"`,
+    `(${curlBin} -sS -D - -o /dev/null -k --max-time 6 --max-redirs 0 --resolve ${qResolveHttps} -w '__CURL_META__%{http_code}|%{ssl_verify_result}\\n' ${qHttpsUrl} 2>&1 || true) | ${headBin} -n 60`,
+    `printf '%s\\n' "---HTTP_SEC_XMLRPC:${params.nonce}---"`,
+    `(${curlBin} -sS -o /dev/null -k --max-time 5 --max-redirs 0 --resolve ${qResolveHttps} -w '__XMLRPC_CODE__%{http_code}\\n' ${qXmlrpcUrl} 2>&1 || true) | ${headBin} -n 10`,
+    `printf '%s\\n' "---HTTP_SEC_HTTP_REDIR:${params.nonce}---"`,
+    `(${curlBin} -sS -D - -o /dev/null --max-time 5 --max-redirs 0 --resolve ${qResolveHttp} -w '__HTTP_CODE__%{http_code}\\n' ${qHttpUrl} 2>&1 || true) | ${headBin} -n 30`,
+    `echo "TARGET_DOMAIN=${qDomain}"`,
+    `printf 'HTTP_SEC_NONCE=%s\\n' ${qNonce}`,
+    'set +f',
+  ].join('; ');
+}
+
+function parseNonceOnlyParams(raw: RegisteredProbeParams): { readonly nonce: string } {
+  const nonce = raw['nonce'];
+  if (typeof nonce !== 'string' || !NONCE_REGEX.test(nonce)) {
+    throw new Error('nonce must be 8-32 lowercase hex characters.');
+  }
+  return { nonce };
+}
+
+function buildMariadbSizeBreakdownCommand(
+  params: MariadbSizeBreakdownParams,
+  profile: PlatformProfile,
+  context: SshProbeBuildContext,
+): string {
+  const headBin = resolveProbeBinary(profile, 'head');
+  const qNonce = posixQuote(params.nonce);
+  const dbSql =
+    'SELECT table_schema, COUNT(*) AS tbls, ROUND(SUM(data_length + index_length)/1048576, 2) AS total_mb, ROUND(SUM(data_free)/1048576, 2) AS free_mb FROM information_schema.TABLES WHERE table_schema NOT IN (\'information_schema\',\'performance_schema\',\'mysql\',\'sys\') GROUP BY table_schema ORDER BY total_mb DESC LIMIT 30;';
+  const tblSql =
+    'SELECT table_schema, table_name, engine, IFNULL(table_rows,0), ROUND((data_length + index_length)/1048576, 2) AS total_mb, ROUND(data_free/1048576, 2) AS free_mb FROM information_schema.TABLES WHERE table_schema NOT IN (\'information_schema\',\'performance_schema\',\'mysql\',\'sys\') ORDER BY (data_length + index_length) DESC LIMIT 20;';
+  const myisamSql =
+    'SELECT table_schema, table_name, ROUND((data_length + index_length)/1048576, 2) AS total_mb FROM information_schema.TABLES WHERE engine = \'MyISAM\' AND table_schema NOT IN (\'information_schema\',\'performance_schema\',\'mysql\',\'sys\') ORDER BY (data_length + index_length) DESC LIMIT 20;';
+
+  return [
+    'set -f',
+    `printf '%s\\n' "---DB_SIZE_META:${params.nonce}---"`,
+    `echo "EXEC_MODE=${context.execMode}"`,
+    'db_bin=$(command -v mariadb 2>/dev/null || command -v mysql 2>/dev/null || true)',
+    'echo "DB_BIN=${db_bin:-none}"',
+    'if [ -n "$db_bin" ]; then',
+    `  printf '%s\\n' "---DB_SIZE_DBS:${params.nonce}---"`,
+    `  ("$db_bin" --batch --skip-column-names -e ${posixQuote(dbSql)} 2>&1 || true) | ${headBin} -n 35`,
+    `  printf '%s\\n' "---DB_SIZE_TABLES:${params.nonce}---"`,
+    `  ("$db_bin" --batch --skip-column-names -e ${posixQuote(tblSql)} 2>&1 || true) | ${headBin} -n 25`,
+    `  printf '%s\\n' "---DB_SIZE_MYISAM:${params.nonce}---"`,
+    `  ("$db_bin" --batch --skip-column-names -e ${posixQuote(myisamSql)} 2>&1 || true) | ${headBin} -n 25`,
+    'fi',
+    `printf 'DB_SIZE_NONCE=%s\\n' ${qNonce}`,
+    'set +f',
+  ].join('; ');
+}
+
+function buildPhpFpmPoolConfigCommand(
+  params: PhpFpmPoolConfigParams,
+  profile: PlatformProfile,
+): string {
+  const grepBin = resolveProbeBinary(profile, 'grep');
+  const headBin = resolveProbeBinary(profile, 'head');
+  const sortBin = resolveProbeBinary(profile, 'sort');
+  const findBin = 'find';
+  const qNonce = posixQuote(params.nonce);
+
+  const poolFilterRegex =
+    '^\\[|^pm(\\.[a-z_]+)?\\s*=|^php_(admin_)?value\\[(memory_limit|max_execution_time|upload_max_filesize|post_max_size|max_input_vars|opcache\\.enable)\\]';
+  const iniFilterRegex =
+    '^(memory_limit|max_execution_time|upload_max_filesize|post_max_size|max_input_vars|opcache\\.enable|opcache\\.memory_consumption|opcache\\.max_accelerated_files)\\s*=';
+
+  return [
+    `printf '%s\\n' "---PHP_FPM_VERSIONS:${params.nonce}---"`,
+    `(${findBin} /etc/php -maxdepth 1 -mindepth 1 -type d -printf '%f\\n' 2>/dev/null | ${sortBin} | ${headBin} -n 20 || true)`,
+    `printf '%s\\n' "---PHP_FPM_POOLS:${params.nonce}---"`,
+    `(for f in /etc/php/*/fpm/pool.d/*.conf; do [ -r "$f" ] && [ ! -L "$f" ] || continue; echo "FILE=$f"; ${grepBin} -E ${posixQuote(poolFilterRegex)} "$f" 2>/dev/null | ${headBin} -n 40 || true; done) | ${headBin} -n 400 || true`,
+    `printf '%s\\n' "---PHP_FPM_INI:${params.nonce}---"`,
+    `(for f in /etc/php/*/fpm/php.ini; do [ -r "$f" ] && [ ! -L "$f" ] || continue; echo "FILE=$f"; ${grepBin} -E ${posixQuote(iniFilterRegex)} "$f" 2>/dev/null | ${headBin} -n 30 || true; done) | ${headBin} -n 200 || true`,
+    `printf 'PHP_FPM_CFG_NONCE=%s\\n' ${qNonce}`,
+  ].join('; ');
+}
+
 let registered = false;
 
 /**
@@ -447,6 +752,51 @@ export function registerExtProbes(): void {
     allowRetry: true,
     parseParams: parsePhpErrorDigestParams,
     buildCommand: buildPhpErrorDigestCommand,
+  });
+
+  registerSshProbe<WpCliInspectParams>({
+    id: EXT_PROBE_IDS.wpCliInspect,
+    description: 'Inspect WordPress metadata, xmlrpc block configs, exposed docroot files, and optional direct WP-CLI facts',
+    readOnly: true,
+    allowRetry: true,
+    parseParams: parseWpCliInspectParams,
+    buildCommand: buildWpCliInspectCommand,
+  });
+
+  registerSshProbe<HostHygieneAuditParams>({
+    id: EXT_PROBE_IDS.hostHygieneAudit,
+    description: 'Inspect zombie processes, stale backup/SSL temp dirs, PHP sessions, oversized logs, and empty debug logs',
+    readOnly: true,
+    allowRetry: true,
+    parseParams: parseHostHygieneAuditParams,
+    buildCommand: buildHostHygieneAuditCommand,
+  });
+
+  registerSshProbe<HttpSecurityAuditParams>({
+    id: EXT_PROBE_IDS.httpSecurityAudit,
+    description: 'Inspect domain security headers, HTTP-to-HTTPS redirect, and /xmlrpc.php response locally over loopback',
+    readOnly: true,
+    allowRetry: true,
+    parseParams: parseHttpSecurityAuditParams,
+    buildCommand: buildHttpSecurityAuditCommand,
+  });
+
+  registerSshProbe<MariadbSizeBreakdownParams>({
+    id: EXT_PROBE_IDS.mariadbSizeBreakdown,
+    description: 'Inspect per-database size, largest tables, overhead fragmentation, and MyISAM tables via read-only SQL',
+    readOnly: true,
+    allowRetry: true,
+    parseParams: parseNonceOnlyParams,
+    buildCommand: buildMariadbSizeBreakdownCommand,
+  });
+
+  registerSshProbe<PhpFpmPoolConfigParams>({
+    id: EXT_PROBE_IDS.phpFpmPoolConfig,
+    description: 'Inspect safe allowlisted PHP-FPM pool sizing and php.ini runtime limits without reading environment secrets',
+    readOnly: true,
+    allowRetry: true,
+    parseParams: parseNonceOnlyParams,
+    buildCommand: buildPhpFpmPoolConfigCommand,
   });
 }
 
