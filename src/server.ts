@@ -34,6 +34,7 @@ export interface CreateHestiaMcpServerOptions {
   readonly serverVersion?: string;
   readonly maxToolInputElements?: number;
   readonly knowledgeDir?: string;
+  readonly enableTasks?: boolean;
 }
 
 /**
@@ -49,6 +50,8 @@ export function createHestiaMcpServer(options: CreateHestiaMcpServerOptions): Mc
     transportFactory: options.transportFactory,
   });
   const knowledge = new KnowledgeRepository(options.registry.getOverlay(), options.knowledgeDir);
+  const enableTasks = options.enableTasks !== false;
+  const maxToolInputElements = options.maxToolInputElements ?? 32_768;
 
   const server = new McpServer(
     {
@@ -56,7 +59,7 @@ export function createHestiaMcpServer(options: CreateHestiaMcpServerOptions): Mc
       version: options.serverVersion ?? '1.0.0',
     },
     {
-      maxToolInputElements: options.maxToolInputElements ?? 32_768,
+      maxToolInputElements,
       capabilities: {
         tools: {
           listChanged: true,
@@ -68,16 +71,26 @@ export function createHestiaMcpServer(options: CreateHestiaMcpServerOptions): Mc
           listChanged: false,
         },
         logging: {},
-        tasks: {
-          list: {},
-          cancel: {},
-        },
+        ...(enableTasks
+          ? {
+              tasks: {
+                list: {},
+                cancel: {},
+              },
+            }
+          : {}),
       },
     },
   );
 
   new McpLogBridge(server, { registry: options.registry });
-  const taskManager = new McpTaskManager(server, { registry: options.registry });
+  const taskManager = enableTasks
+    ? new McpTaskManager(server, {
+        registry: options.registry,
+        maxToolInputElements,
+      })
+    : undefined;
+  const taskAwareServer = taskManager ? taskManager.wrapServer(server) : server;
   const dynamicMode = options.registry.isDynamicToolsetsEnabled();
   const toolsetManager = new DynamicToolsetManager({
     dynamicMode,
@@ -85,34 +98,34 @@ export function createHestiaMcpServer(options: CreateHestiaMcpServerOptions): Mc
   });
 
   if (dynamicMode) {
-    registerCuratedTools(toolsetManager.forToolset(server, 'core'), executor);
-    registerDiagnosticTools(toolsetManager.forToolset(server, 'diagnostics'), executor);
-    registerForensicsTools(toolsetManager.forToolset(server, 'forensics'), executor);
-    registerServerOpsTools(toolsetManager.forToolset(server, 'serverops'), options.registry, executor);
+    registerCuratedTools(toolsetManager.forToolset(taskAwareServer, 'core'), executor);
+    registerDiagnosticTools(toolsetManager.forToolset(taskAwareServer, 'diagnostics'), executor);
+    registerForensicsTools(toolsetManager.forToolset(taskAwareServer, 'forensics'), executor);
+    registerServerOpsTools(toolsetManager.forToolset(taskAwareServer, 'serverops'), options.registry, executor);
 
-    const hostServer = toolsetManager.forToolset(server, 'host');
+    const hostServer = toolsetManager.forToolset(taskAwareServer, 'host');
     registerHostReadTools(hostServer, executor);
     registerHostHardeningAdvisorTool(hostServer, executor);
     registerHostAccessInventoryTool(hostServer, executor);
     registerHostTuningAdvisorTool(hostServer, executor);
 
-    registerUsefulTools(toolsetManager.forToolset(server, 'toolkit'), executor);
-    registerUpgradeAssistantTools(toolsetManager.forToolset(server, 'upgrade'), executor);
-    registerGuideTool(toolsetManager.forToolset(server, 'knowledge'), knowledge, executor);
-    registerOverlayTools(toolsetManager.forToolset(server, 'overlay'), options.registry, executor);
+    registerUsefulTools(toolsetManager.forToolset(taskAwareServer, 'toolkit'), executor);
+    registerUpgradeAssistantTools(toolsetManager.forToolset(taskAwareServer, 'upgrade'), executor);
+    registerGuideTool(toolsetManager.forToolset(taskAwareServer, 'knowledge'), knowledge, executor);
+    registerOverlayTools(toolsetManager.forToolset(taskAwareServer, 'overlay'), options.registry, executor);
 
-    const mutationsServer = toolsetManager.forToolset(server, 'mutations');
+    const mutationsServer = toolsetManager.forToolset(taskAwareServer, 'mutations');
     registerCuratedMutationTools(mutationsServer, options.registry, executor);
     registerUsefulMutationTools(mutationsServer, options.registry, executor);
     if (options.registry.getEffectiveSurfaceCapabilities().allowSystem) {
       registerHostMutationTools(mutationsServer, options.registry, executor);
     }
 
-    registerMetaTools(server, options.registry, executor, {
+    registerMetaTools(taskAwareServer, options.registry, executor, {
       toolsetManager,
       mutationsServer,
     });
-    toolsetManager.registerManageToolsetsTool(server, options.registry, true);
+    toolsetManager.registerManageToolsetsTool(taskAwareServer, options.registry, true);
   } else {
     const mutationsToolsetEnabled = options.registry.isToolsetEnabled('mutations');
     const metaRegistry = mutationsToolsetEnabled
@@ -133,48 +146,48 @@ export function createHestiaMcpServer(options: CreateHestiaMcpServerOptions): Mc
         });
 
     if (options.registry.isToolsetEnabled('core')) {
-      registerCuratedTools(server, executor);
+      registerCuratedTools(taskAwareServer, executor);
     }
     if (mutationsToolsetEnabled) {
-      registerCuratedMutationTools(server, options.registry, executor);
+      registerCuratedMutationTools(taskAwareServer, options.registry, executor);
     }
     if (options.registry.isToolsetEnabled('diagnostics')) {
-      registerDiagnosticTools(server, executor);
+      registerDiagnosticTools(taskAwareServer, executor);
     }
     if (options.registry.isToolsetEnabled('forensics')) {
-      registerForensicsTools(server, executor);
+      registerForensicsTools(taskAwareServer, executor);
     }
     if (options.registry.isToolsetEnabled('serverops')) {
-      registerServerOpsTools(server, options.registry, executor);
+      registerServerOpsTools(taskAwareServer, options.registry, executor);
     }
     if (options.registry.isToolsetEnabled('host')) {
-      registerHostReadTools(server, executor);
-      registerHostHardeningAdvisorTool(server, executor);
-      registerHostAccessInventoryTool(server, executor);
-      registerHostTuningAdvisorTool(server, executor);
+      registerHostReadTools(taskAwareServer, executor);
+      registerHostHardeningAdvisorTool(taskAwareServer, executor);
+      registerHostAccessInventoryTool(taskAwareServer, executor);
+      registerHostTuningAdvisorTool(taskAwareServer, executor);
     }
     if (
       options.registry.isToolsetEnabled('host') &&
       mutationsToolsetEnabled &&
       options.registry.getEffectiveSurfaceCapabilities().allowSystem
     ) {
-      registerHostMutationTools(server, options.registry, executor);
+      registerHostMutationTools(taskAwareServer, options.registry, executor);
     }
-    registerMetaTools(server, metaRegistry, executor);
+    registerMetaTools(taskAwareServer, metaRegistry, executor);
     if (options.registry.isToolsetEnabled('toolkit')) {
-      registerUsefulTools(server, executor);
+      registerUsefulTools(taskAwareServer, executor);
     }
     if (mutationsToolsetEnabled) {
-      registerUsefulMutationTools(server, options.registry, executor);
+      registerUsefulMutationTools(taskAwareServer, options.registry, executor);
     }
     if (options.registry.isToolsetEnabled('upgrade')) {
-      registerUpgradeAssistantTools(server, executor);
+      registerUpgradeAssistantTools(taskAwareServer, executor);
     }
     if (options.registry.isToolsetEnabled('knowledge')) {
-      registerGuideTool(server, knowledge, executor);
+      registerGuideTool(taskAwareServer, knowledge, executor);
     }
     if (options.registry.isToolsetEnabled('overlay')) {
-      registerOverlayTools(server, options.registry, executor);
+      registerOverlayTools(taskAwareServer, options.registry, executor);
     }
   }
 
@@ -184,7 +197,7 @@ export function createHestiaMcpServer(options: CreateHestiaMcpServerOptions): Mc
 
   const previousOnClose = server.server.onclose;
   server.server.onclose = () => {
-    taskManager.close();
+    taskManager?.close();
     void executor.close();
     previousOnClose?.();
   };

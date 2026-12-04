@@ -433,6 +433,43 @@ async function writeWebResponseToNode(
   }
 }
 
+const STATELESS_HTTP_TASK_METHODS = [
+  'tasks/list',
+  'tasks/get',
+  'tasks/result',
+  'tasks/create',
+  'tasks/cancel',
+] as const;
+
+/**
+ * Strips task capabilities, task request handlers, and per-tool taskSupport metadata
+ * in stateless per-request HTTP mode where McpServer instances close after every exchange.
+ */
+function disableTasksForStatelessHttp(mcpServer: McpServer): void {
+  const capabilities = mcpServer.server.getCapabilities() as Record<string, unknown> | undefined;
+  if (capabilities && 'tasks' in capabilities) {
+    delete capabilities['tasks'];
+  }
+  for (const method of STATELESS_HTTP_TASK_METHODS) {
+    mcpServer.server.removeRequestHandler(method);
+  }
+  const registeredTools = (
+    mcpServer as unknown as {
+      _registeredTools?: Record<string, { execution?: Record<string, unknown> }>;
+    }
+  )._registeredTools;
+  if (registeredTools && typeof registeredTools === 'object') {
+    for (const tool of Object.values(registeredTools)) {
+      if (tool?.execution && 'taskSupport' in tool.execution) {
+        delete tool.execution['taskSupport'];
+        if (Object.keys(tool.execution).length === 0) {
+          tool.execution = undefined;
+        }
+      }
+    }
+  }
+}
+
 /**
  * Starts a fail-closed, stateless Streamable HTTP MCP server using Node's built-in HTTP server
  * and `@modelcontextprotocol/server`'s `WebStandardStreamableHTTPServerTransport`.
@@ -556,6 +593,7 @@ export async function startHttpMcpServer(
     );
 
     const mcpServer = options.createServer();
+    disableTasksForStatelessHttp(mcpServer);
     const transport = new WebStandardStreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
       maxRequestBodySize: MAX_HTTP_REQUEST_BODY_BYTES,

@@ -43,21 +43,24 @@ const CORE_HESTIA_READ_COMMANDS: readonly {
   { name: 'v-list-web-domain-ssl', argsMode: 'wildcard' },
   { name: 'v-list-web-templates', argsMode: 'json' },
   { name: 'v-list-web-templates-backend', argsMode: 'json' },
+  { name: 'v-list-web-templates-proxy', argsMode: 'json' },
   { name: 'v-list-dns-domains', argsMode: 'wildcard' },
   { name: 'v-list-dns-records', argsMode: 'wildcard' },
   { name: 'v-list-mail-domains', argsMode: 'wildcard' },
   { name: 'v-list-mail-accounts', argsMode: 'wildcard' },
   { name: 'v-list-mail-account', argsMode: 'wildcard' },
   { name: 'v-list-mail-domain-ssl', argsMode: 'wildcard' },
+  { name: 'v-list-mail-domain-dkim-dns', argsMode: 'wildcard' },
   { name: 'v-list-databases', argsMode: 'wildcard' },
   { name: 'v-list-cron-jobs', argsMode: 'wildcard' },
   { name: 'v-list-user-backups', argsMode: 'wildcard' },
   { name: 'v-list-user-backups-restic', argsMode: 'wildcard' },
+  { name: 'v-list-user-files-restic', argsMode: 'wildcard' },
   { name: 'v-list-user-backup-exclusions', argsMode: 'wildcard' },
 ];
 
 const READONLY_TOOLKIT_LITERALS: readonly string[] = [
-  'v-verify-backups',
+  'v-verify-backups ""',
   'v-verify-backups --quiet',
   'v-security-audit --system --json',
   'v-security-audit --system --json --quiet',
@@ -66,7 +69,7 @@ const READONLY_TOOLKIT_LITERALS: readonly string[] = [
   'v-security-audit --system --json --skip-malware',
   'v-security-audit --backend --json',
   'v-security-audit --backend --json --quiet',
-  'v-system-report',
+  'v-system-report ""',
   'v-mail-forward-policy --status',
   'v-mail-forward-policy --audit --json',
   'v-optimize-fail2ban --status',
@@ -84,17 +87,17 @@ const OPT_IN_TOOLKIT_MUTATION_LITERALS: readonly string[] = [
   'v-harden-server --crowdsec --dry-run',
   'v-harden-server --all',
   'v-harden-server --all --dry-run',
-  'v-optimize-fail2ban',
+  'v-optimize-fail2ban ""',
   'v-optimize-fail2ban --dry-run',
-  'v-optimize-logrotate',
+  'v-optimize-logrotate ""',
   'v-optimize-logrotate --dry-run',
   'v-optimize-logrotate --no-force',
   'v-optimize-logrotate --dry-run --no-force',
-  'v-patch-nginx-txt-nocache',
-  'v-github-mirror',
-  'v-clean-garbage',
+  'v-patch-nginx-txt-nocache ""',
+  'v-github-mirror ""',
+  'v-clean-garbage ""',
   'v-clean-garbage --force-notification',
-  'v-add-exim-limit',
+  'v-add-exim-limit ""',
   'v-prune-backups --apply',
 ];
 
@@ -285,13 +288,15 @@ export function generateLiteralSudoers(options: GenerateLiteralSudoersOptions = 
 
   for (const cmd of CORE_HESTIA_READ_COMMANDS) {
     if (cmd.argsMode === 'none') {
-      lines.push(ruleLine(user, `${binDir}/${cmd.name}`));
+      lines.push(ruleLine(user, `${binDir}/${cmd.name} ""`));
     } else if (cmd.argsMode === 'json') {
       lines.push(ruleLine(user, `${binDir}/${cmd.name} json`));
     } else if (cmd.argsMode === 'json_and_plain') {
       lines.push(ruleLine(user, `${binDir}/${cmd.name} json`));
       lines.push(ruleLine(user, `${binDir}/${cmd.name} plain`));
     } else {
+      // User-scoped read commands pass variable USER/DOMAIN/ACCOUNT before [FORMAT];
+      // literal sudo (>= 1.9.9) and sudo-rs disallow mid-argument * globs, so trailing * stays final.
       lines.push(ruleLine(user, `${binDir}/${cmd.name} *`));
     }
   }
@@ -344,7 +349,7 @@ export function generateLiteralSudoers(options: GenerateLiteralSudoersOptions = 
   const postgresDetected =
     profile.hestiaStack.db.includes('pgsql') || Boolean(profile.binaries['pg_isready']);
   if (postgresDetected) {
-    lines.push(ruleLine(user, pgIsReadyBin));
+    lines.push(ruleLine(user, `${pgIsReadyBin} ""`));
   }
 
   lines.push(
@@ -374,7 +379,7 @@ export function generateLiteralSudoers(options: GenerateLiteralSudoersOptions = 
   }
 
   lines.push(
-    ruleLine(user, namedCheckconfBin),
+    ruleLine(user, `${namedCheckconfBin} ""`),
     ruleLine(user, `${doveconfBin} -n`),
     ruleLine(user, `${exim4Bin} -bV`),
     ruleLine(user, `${eximBin} -bV`),

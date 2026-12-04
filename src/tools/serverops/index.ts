@@ -2,6 +2,7 @@ import { isIPv4 } from 'node:net';
 import type { McpServer, ToolAnnotations } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import type { TargetRegistry } from '../../config/target-registry.js';
+import { TOOL_OUTPUT_SCHEMAS } from '../../protocol/output-schemas.js';
 import { redactText } from '../../security/redact.js';
 import type { StaticHealthCheckId } from '../../security/types.js';
 import { validateArgValue } from '../../security/validators.js';
@@ -24,6 +25,14 @@ import {
   parseThreatHuntSnapshot,
   type RblCheckEntry,
 } from './parsers.js';
+import {
+  DISK_USAGE_BREAKDOWN_TOOL_COUNT,
+  registerDiskUsageBreakdownTool,
+} from './disk-usage-breakdown.js';
+import {
+  DNS_ALIGNMENT_AUDIT_TOOL_COUNT,
+  registerDnsAlignmentAuditTool,
+} from './dns-alignment-audit.js';
 import { registerProbeTools } from './probes.js';
 import {
   POSTGRES_HEALTH_TOOL_COUNT,
@@ -32,7 +41,11 @@ import {
 import { registerScorecardTools } from './scorecard.js';
 import { registerSnapshotDiffTools } from './snapshot-diff.js';
 
-export const SERVEROPS_TOOL_COUNT = 10 + POSTGRES_HEALTH_TOOL_COUNT;
+export const SERVEROPS_TOOL_COUNT =
+  10 +
+  POSTGRES_HEALTH_TOOL_COUNT +
+  DISK_USAGE_BREAKDOWN_TOOL_COUNT +
+  DNS_ALIGNMENT_AUDIT_TOOL_COUNT;
 
 const SECONDS_PER_DAY = 86_400;
 
@@ -54,6 +67,7 @@ interface StaticCheckToolConfig<TParsed extends Record<string, unknown>> {
   readonly formatSummary: (targetId: string, parsed: TParsed) => string;
   readonly formatWarnings?: (parsed: TParsed) => string | undefined;
   readonly includeTruncated?: boolean;
+  readonly outputSchema?: (typeof TOOL_OUTPUT_SCHEMAS)[keyof typeof TOOL_OUTPUT_SCHEMAS];
 }
 
 function registerStaticCheckTool<TParsed extends Record<string, unknown>>(
@@ -69,6 +83,7 @@ function registerStaticCheckTool<TParsed extends Record<string, unknown>>(
       inputSchema: z.object({
         targetId: targetIdField,
       }),
+      ...(config.outputSchema ? { outputSchema: config.outputSchema } : {}),
       annotations: SERVEROPS_READ_ANNOTATIONS,
     },
     async ({ targetId }) => {
@@ -182,6 +197,7 @@ export function registerServerOpsTools(
     formatWarnings: (parsed) =>
       parsed.warnings.length > 0 ? `Warnings: ${parsed.warnings.join('; ')}` : undefined,
     includeTruncated: false,
+    outputSchema: TOOL_OUTPUT_SCHEMAS.hestia_mariadb_health,
   });
 
   registerProbeTools(server, registry, executor, SERVEROPS_READ_ANNOTATIONS);
@@ -209,6 +225,7 @@ export function registerServerOpsTools(
           .describe('Optional explicit IPv4 address for RBL checks (defaults to primary host IPv4).'),
         targetId: targetIdField,
       }),
+      outputSchema: TOOL_OUTPUT_SCHEMAS.hestia_mail_deliverability_audit,
       annotations: SERVEROPS_READ_ANNOTATIONS,
     },
     async ({ domain, checkRbl, ip, targetId }, ctx) => {
@@ -264,10 +281,15 @@ export function registerServerOpsTools(
         const hostStdout = redactText(hostCheck.stdout, secrets);
         const sections = parseMarkerSections(hostStdout);
 
-        const paniclogBytes = parseOptionalInt(sections['PANICLOG_BYTES']?.[0]);
-        const eximFrozenCount = parseOptionalInt(sections['EXIM_FROZEN']?.[0]);
-        const eximQueueCount = parseOptionalInt(sections['EXIM_QUEUE']?.[0]);
-        const clamavMtimeEpoch = parseOptionalInt(sections['CLAMAV_MTIME']?.[0]);
+        const parseNonNegativeOptionalInt = (raw: string | undefined): number | null => {
+          const parsed = parseOptionalInt(raw);
+          return parsed !== null && parsed >= 0 ? parsed : null;
+        };
+
+        const paniclogBytes = parseNonNegativeOptionalInt(sections['PANICLOG_BYTES']?.[0]);
+        const eximFrozenCount = parseNonNegativeOptionalInt(sections['EXIM_FROZEN']?.[0]);
+        const eximQueueCount = parseNonNegativeOptionalInt(sections['EXIM_QUEUE']?.[0]);
+        const clamavMtimeEpoch = parseNonNegativeOptionalInt(sections['CLAMAV_MTIME']?.[0]);
         const clamavDbAgeDays =
           clamavMtimeEpoch !== null && clamavMtimeEpoch > 0
             ? Number(
@@ -511,4 +533,6 @@ export function registerServerOpsTools(
   registerScorecardTools(server, executor, SERVEROPS_READ_ANNOTATIONS);
   registerSnapshotDiffTools(server, executor, SERVEROPS_READ_ANNOTATIONS);
   registerPostgresHealthTool(server, executor);
+  registerDiskUsageBreakdownTool(server, executor);
+  registerDnsAlignmentAuditTool(server, executor);
 }

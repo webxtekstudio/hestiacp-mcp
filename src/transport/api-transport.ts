@@ -2,6 +2,7 @@ import { getHestiaExitCode } from '../catalog/exit-codes.js';
 import { getCommand } from '../catalog/query.js';
 import type { ApiTargetConfig } from '../config/env.js';
 import { collectTargetSecrets, redactError, redactText } from '../security/redact.js';
+import { getCurrentAbortSignal } from './ssh/semaphore.js';
 import type {
   ExecutionRequest,
   ExecutionResult,
@@ -124,6 +125,7 @@ function collectRequestSecrets(
 async function readStreamWithCap(
   body: ReadableStream<Uint8Array> | null,
   maxBytes: number,
+  signal?: AbortSignal,
 ): Promise<{ readonly text: string; readonly truncated: boolean }> {
   if (!body) {
     return { text: '', truncated: false };
@@ -136,9 +138,27 @@ async function readStreamWithCap(
   const chunks: Uint8Array[] = [];
   let totalBytes = 0;
   let truncated = false;
+  const onAbort = () => {
+    void reader.cancel().catch(() => {});
+  };
+  if (signal) {
+    if (signal.aborted) {
+      await reader.cancel().catch(() => {});
+      reader.releaseLock();
+      throw signal.reason instanceof Error
+        ? signal.reason
+        : new Error('HestiaCP API request aborted.');
+    }
+    signal.addEventListener('abort', onAbort, { once: true });
+  }
 
   try {
     while (true) {
+      if (signal?.aborted) {
+        throw signal.reason instanceof Error
+          ? signal.reason
+          : new Error('HestiaCP API request aborted.');
+      }
       const { done, value } = await reader.read();
       if (done) {
         break;
@@ -166,6 +186,7 @@ async function readStreamWithCap(
       totalBytes += value.byteLength;
     }
   } finally {
+    signal?.removeEventListener('abort', onAbort);
     reader.releaseLock();
   }
 
@@ -239,7 +260,22 @@ export class ApiHestiaTransport implements HestiaTransport {
       }
     }
 
+    const externalSignal =
+      (request as { readonly signal?: AbortSignal }).signal ?? getCurrentAbortSignal();
+    if (externalSignal?.aborted) {
+      throw new Error('HestiaCP API request aborted.');
+    }
+
     const controller = new AbortController();
+    const onExternalAbort = () => {
+      controller.abort(
+        externalSignal?.reason instanceof Error
+          ? externalSignal.reason
+          : new Error('HestiaCP API request aborted.'),
+      );
+    };
+    externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
+
     const timer = setTimeout(() => {
       controller.abort(
         new Error(`HestiaCP API request timed out after ${request.timeoutMs}ms.`),
@@ -261,6 +297,7 @@ export class ApiHestiaTransport implements HestiaTransport {
       const { text: rawBody, truncated } = await readStreamWithCap(
         response.body,
         request.maxOutputBytes,
+        controller.signal,
       );
 
       const exitCode = parseHestiaExitCode(response);
@@ -300,15 +337,17 @@ export class ApiHestiaTransport implements HestiaTransport {
       throw new Error(redactError(err, extraSecrets));
     } finally {
       clearTimeout(timer);
+      externalSignal?.removeEventListener('abort', onExternalAbort);
     }
   }
 
-  public async detectVersion(timeoutMs = 10_000): Promise<string | null> {
+  public async detectVersion(timeoutMs = 10_000, signal?: AbortSignal): Promise<string | null> {
     const sysConfigCmd = getCommand('v-list-sys-config');
     if (!sysConfigCmd) {
       return null;
     }
 
+    const effectiveSignal = signal ?? getCurrentAbortSignal();
     try {
       const result = await this.execute({
         targetId: this.targetId,
@@ -317,7 +356,8 @@ export class ApiHestiaTransport implements HestiaTransport {
         redactedArgs: ['json'],
         timeoutMs,
         maxOutputBytes: this.target.policy.maxOutputBytes,
-      });
+        ...(effectiveSignal ? { signal: effectiveSignal } : {}),
+      } as ExecutionRequest);
 
       if (!result.ok || typeof result.parsedJson !== 'object' || result.parsedJson === null) {
         return null;

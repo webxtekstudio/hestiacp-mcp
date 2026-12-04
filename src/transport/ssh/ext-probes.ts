@@ -1,5 +1,7 @@
+import { randomBytes } from 'node:crypto';
 import type { PlatformProfile } from '../../platform/profile.js';
 import { ARG_VALIDATORS, validateArgValue } from '../../security/validators.js';
+import { roundToLineBucket, type LineBucket } from '../../tools/shared.js';
 import type { RegisteredProbeParams } from '../types.js';
 import {
   formatProbePrivilegeCommand,
@@ -14,7 +16,15 @@ export const EXT_PROBE_IDS = {
   webTemplateAudit: 'ext.web_template_audit',
   postgresHealth: 'ext.postgres_health',
   postfixQueue: 'ext.postfix_queue',
+  diskUsageBreakdown: 'ext.disk_usage_breakdown',
+  phpErrorDigest: 'ext.php_error_digest',
 } as const;
+
+const NONCE_REGEX = /^[0-9a-f]{8,32}$/;
+const PHP_VERSION_REGEX = /^(?:7\.4|8\.[0-6])$/;
+const PHP_FPM_GREP_PATTERN = 'max_children|PHP Fatal error|WARNING:|PHP (Warning|Notice|Deprecated)';
+const PHP_ERROR_GREP_PATTERN =
+  'PHP (Fatal|Parse|Warning|Notice|Deprecated)|Allowed memory size|Maximum execution time|max_children|upstream timed out|upstream prematurely closed|mod_fcgid|timeout specified has expired|FastCGI: (comm with|incomplete headers)';
 
 export const BACKUP_ARCHIVE_NAME_REGEX =
   /^[a-zA-Z0-9._-]{3,128}\.tar(?:\.(?:gz|zst|bz2|xz))?$/;
@@ -29,6 +39,17 @@ export interface BackupArchiveInspectParams {
 
 export interface WebTemplateAuditParams {
   readonly user?: string;
+}
+
+export interface DiskUsageBreakdownParams {
+  readonly user?: string;
+}
+
+export interface PhpErrorDigestParams {
+  readonly phpVersion?: string;
+  readonly domain?: string;
+  readonly linesBucket: LineBucket;
+  readonly nonce: string;
 }
 
 /**
@@ -232,6 +253,136 @@ function buildPostfixQueueCommand(
   return `${pqExpr} | ${tailBin} -n 60`;
 }
 
+function parseDiskUsageBreakdownParams(raw: RegisteredProbeParams): DiskUsageBreakdownParams {
+  if (raw['user'] === undefined) {
+    return {};
+  }
+  const parsed = ARG_VALIDATORS.user.safeParse(raw['user']);
+  if (!parsed.success) {
+    throw new Error(parsed.error.issues[0]?.message ?? 'Invalid HestiaCP username.');
+  }
+  return { user: parsed.data };
+}
+
+function buildDiskUsageBreakdownCommand(
+  params: DiskUsageBreakdownParams,
+  profile: PlatformProfile,
+): string {
+  const dfBin = resolveProbeBinary(profile, 'df');
+  const duBin = resolveProbeBinary(profile, 'du');
+  const statBin = resolveProbeBinary(profile, 'stat');
+  const sortBin = resolveProbeBinary(profile, 'sort');
+  const headBin = resolveProbeBinary(profile, 'head');
+  const timeoutBin = resolveProbeBinary(profile, 'timeout');
+
+  const stagingBlock = params.user
+    ? `if [ -d ${posixQuote(`/home/${params.user}/backup`)} ] && [ ! -L ${posixQuote(`/home/${params.user}/backup`)} ]; then (${timeoutBin} 5 ${duBin} -x -sm -- ${posixQuote(`/home/${params.user}/backup`)} 2>/dev/null || true); fi`
+    : `for d in /home/*/backup; do [ -d "$d" ] && [ ! -L "$d" ] || continue; (${timeoutBin} 5 ${duBin} -x -sm -- "$d" 2>/dev/null || true); done | ${headBin} -n 100`;
+
+  return [
+    "echo '---ROOT_FS---'",
+    `(${dfBin} -Pm / 2>/dev/null || true)`,
+    "echo '---SYSTEM_DIRS---'",
+    `for d in /backup /var/log /var/lib/mysql /var/lib/postgresql; do if [ -d "$d" ] && [ ! -L "$d" ]; then (${timeoutBin} 5 ${duBin} -x -sm -- "$d" 2>/dev/null || true); fi; done`,
+    "echo '---USER_BACKUP_STAGING---'",
+    stagingBlock,
+    "echo '---TOP_BACKUP_ARCHIVES---'",
+    `(find /backup -maxdepth 1 -type f -name '*.tar*' -exec ${statBin} -c '%s|%n' {} + 2>/dev/null | ${sortBin} -t'|' -k1 -nr | ${headBin} -n 20 || true)`,
+  ].join('; ');
+}
+
+function parsePhpErrorDigestParams(raw: RegisteredProbeParams): PhpErrorDigestParams {
+  let phpVersion: string | undefined;
+  if (raw['phpVersion'] !== undefined) {
+    if (typeof raw['phpVersion'] !== 'string' || !PHP_VERSION_REGEX.test(raw['phpVersion'])) {
+      throw new Error('phpVersion must match ^(?:7\\.4|8\\.[0-6])$.');
+    }
+    phpVersion = raw['phpVersion'];
+  }
+
+  let domain: string | undefined;
+  if (raw['domain'] !== undefined) {
+    const domCheck = validateArgValue('domain', raw['domain']);
+    if (!domCheck.ok || domCheck.value.startsWith('*.')) {
+      throw new Error(domCheck.ok ? 'Wildcard domains are not allowed.' : domCheck.error);
+    }
+    domain = domCheck.value;
+  }
+
+  const rawLines = raw['lines'];
+  const linesBucket = roundToLineBucket(
+    typeof rawLines === 'number' && Number.isFinite(rawLines) ? rawLines : 200,
+  );
+
+  const rawNonce = raw['nonce'];
+  const nonce =
+    typeof rawNonce === 'string' && NONCE_REGEX.test(rawNonce)
+      ? rawNonce
+      : randomBytes(6).toString('hex');
+
+  return {
+    ...(phpVersion ? { phpVersion } : {}),
+    ...(domain ? { domain } : {}),
+    linesBucket,
+    nonce,
+  };
+}
+
+function buildPhpErrorDigestCommand(
+  params: PhpErrorDigestParams,
+  profile: PlatformProfile,
+  context: SshProbeBuildContext,
+): string {
+  const tailBin = resolveProbeBinary(profile, 'tail');
+  const grepBin = resolveProbeBinary(profile, 'grep');
+  const headBin = resolveProbeBinary(profile, 'head');
+  const statBin = resolveProbeBinary(profile, 'stat');
+  const sortBin = resolveProbeBinary(profile, 'sort');
+
+  const versions = params.phpVersion
+    ? [params.phpVersion]
+    : profile.phpVersions.filter((v) => PHP_VERSION_REGEX.test(v));
+  const targetVersions = versions.length > 0 ? versions : ['8.2', '8.3', '8.4'];
+
+  const quotedNonce = posixQuote(params.nonce);
+  const quotedFpmPattern = posixQuote(PHP_FPM_GREP_PATTERN);
+  const phpFpmBlocks = targetVersions.map((ver) => {
+    const logPath = `/var/log/php${ver}-fpm.log`;
+    const tailCmd = `${tailBin} -n ${params.linesBucket} -- ${posixQuote(logPath)}`;
+    const readExpr = unprivOrSudo(context, tailCmd);
+    return `if [ -e ${posixQuote(logPath)} ] && [ ! -L ${posixQuote(logPath)} ]; then printf '__PHP_VER__:%s=%s\\n' ${quotedNonce} ${posixQuote(ver)}; (${readExpr} | ${grepBin} -E -i ${quotedFpmPattern} | ${headBin} -n 100 | ${headBin} -c 8192 || true); fi`;
+  });
+
+  const quotedPattern = posixQuote(PHP_ERROR_GREP_PATTERN);
+  let domainBlock: string;
+  if (params.domain) {
+    const apachePath = `/var/log/apache2/domains/${params.domain}.error.log`;
+    const nginxPath = `/var/log/nginx/domains/${params.domain}.error.log`;
+    const readFileExpr = (pathVal: string) =>
+      `if [ ! -L ${posixQuote(pathVal)} ] && [ -r ${posixQuote(pathVal)} ]; then printf '__DOMAIN_LOG__:%s=%s\\n' ${quotedNonce} ${posixQuote(params.domain!)}; (${tailBin} -n ${params.linesBucket} -- ${posixQuote(pathVal)} 2>/dev/null | ${grepBin} -E -i ${quotedPattern} | ${headBin} -n 100 | ${headBin} -c 16384 || true); elif [ -e ${posixQuote(pathVal)} ]; then unreadable=$((unreadable+1)); fi`;
+    domainBlock = `unreadable=0; ${readFileExpr(apachePath)}; ${readFileExpr(nginxPath)}; printf 'UNREADABLE_DOMAIN_LOGS:%s=%d\\n' ${quotedNonce} "$unreadable"`;
+  } else {
+    domainBlock = [
+      'unreadable=0',
+      `recent_logs=$(for f in /var/log/apache2/domains/*.error.log /var/log/nginx/domains/*.error.log; do [ -e "$f" ] && [ ! -L "$f" ] || continue; ${statBin} -c '%Y|%n' -- "$f" 2>/dev/null || true; done | ${sortBin} -t'|' -k1 -nr | ${headBin} -n 15 | cut -d'|' -f2-)`,
+      'set -f',
+      'IFS=\'\n\'',
+      `for f in $recent_logs; do [ -n "$f" ] || continue; if [ ! -L "$f" ] && [ -r "$f" ]; then b=$(basename "$f" .error.log); printf '__DOMAIN_LOG__:%s=%s\\n' ${quotedNonce} "$b"; ` +
+        `(${tailBin} -n ${params.linesBucket} -- "$f" 2>/dev/null | ${grepBin} -E -i ${quotedPattern} | ${headBin} -n 60 | ${headBin} -c 4096 || true); else unreadable=$((unreadable+1)); fi; done`,
+      'unset IFS',
+      'set +f',
+      `printf 'UNREADABLE_DOMAIN_LOGS:%s=%d\\n' ${quotedNonce} "$unreadable"`,
+    ].join('; ');
+  }
+
+  return [
+    `echo ${posixQuote(`---PHP_FPM_LOGS:${params.nonce}---`)}`,
+    ...phpFpmBlocks,
+    `echo ${posixQuote(`---DOMAIN_ERROR_LOGS:${params.nonce}---`)}`,
+    domainBlock,
+  ].join('; ');
+}
+
 let registered = false;
 
 /**
@@ -278,6 +429,24 @@ export function registerExtProbes(): void {
     readOnly: true,
     allowRetry: true,
     buildCommand: buildPostfixQueueCommand,
+  });
+
+  registerSshProbe<DiskUsageBreakdownParams>({
+    id: EXT_PROBE_IDS.diskUsageBreakdown,
+    description: 'Inspect root filesystem, system directory disk usage, backup staging, and top archives',
+    readOnly: true,
+    allowRetry: true,
+    parseParams: parseDiskUsageBreakdownParams,
+    buildCommand: buildDiskUsageBreakdownCommand,
+  });
+
+  registerSshProbe<PhpErrorDigestParams>({
+    id: EXT_PROBE_IDS.phpErrorDigest,
+    description: 'Tail PHP-FPM logs and scan recent domain error logs for PHP fatals and resource hits',
+    readOnly: true,
+    allowRetry: true,
+    parseParams: parsePhpErrorDigestParams,
+    buildCommand: buildPhpErrorDigestCommand,
   });
 }
 

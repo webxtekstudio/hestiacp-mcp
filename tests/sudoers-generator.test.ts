@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { runDoctorCli, type DoctorReport, type DoctorSudoersReport } from '../src/cli/doctor.js';
 import { generateLiteralSudoers } from '../src/cli/sudoers.js';
@@ -59,6 +61,10 @@ function assertStrictlyLiteralSudoers(text: string): void {
     expect(cmdSpec, `No PCRE $ anchor allowed: ${line}`).not.toContain('$');
 
     const tokens = cmdSpec.split(/\s+/);
+    expect(
+      tokens.length,
+      `Every sudoers command must specify explicit args or "" for zero-arg commands: ${line}`,
+    ).toBeGreaterThanOrEqual(2);
     const binPath = tokens[0] ?? '';
     const isHestiaCli = binPath.startsWith('/usr/local/hestia/bin/v-');
 
@@ -88,7 +94,17 @@ describe('sudoers generator & doctor --print-sudoers / --probe', () => {
     expect(defaultText).toContain('/usr/bin/journalctl --vacuum-size=500M');
     expect(defaultText).toContain('/usr/bin/apt-get update');
     expect(defaultText).toContain('/usr/bin/apt-get clean');
-    expect(defaultText).toContain('/usr/bin/pg_isready');
+    expect(defaultText).toContain('/usr/bin/pg_isready ""');
+    expect(defaultText).toContain('/usr/sbin/named-checkconf ""');
+    expect(defaultText).toContain('/usr/local/hestia/bin/v-list-sys-db-status ""');
+    expect(defaultText).toContain('/usr/local/hestia/bin/v-verify-backups ""');
+    expect(defaultText).toContain('/usr/local/hestia/bin/v-system-report ""');
+    expect(defaultText).toContain('/usr/local/hestia/bin/v-optimize-fail2ban ""');
+    expect(defaultText).toContain('/usr/local/hestia/bin/v-optimize-logrotate ""');
+    expect(defaultText).toContain('/usr/local/hestia/bin/v-patch-nginx-txt-nocache ""');
+    expect(defaultText).toContain('/usr/local/hestia/bin/v-github-mirror ""');
+    expect(defaultText).toContain('/usr/local/hestia/bin/v-clean-garbage ""');
+    expect(defaultText).toContain('/usr/local/hestia/bin/v-add-exim-limit ""');
     expect(defaultText).not.toContain('/usr/sbin/postqueue -p');
     expect(defaultText).toContain('visudo -cf');
     expect(defaultText).toContain('systemd-journal');
@@ -155,6 +171,9 @@ describe('sudoers generator & doctor --print-sudoers / --probe', () => {
     expect(defaultText).not.toContain('--init-master-key');
     expect(defaultText).toContain('/usr/local/hestia/bin/v-list-sys-info json');
     expect(defaultText).toContain('/usr/local/hestia/bin/v-list-users plain');
+    expect(defaultText).toContain('/usr/local/hestia/bin/v-list-web-templates-proxy json');
+    expect(defaultText).toContain('/usr/local/hestia/bin/v-list-mail-domain-dkim-dns *');
+    expect(defaultText).toContain('/usr/local/hestia/bin/v-list-user-files-restic *');
     expect(defaultText).toContain('/usr/bin/fail2ban-client status wordpress-xmlrpc');
     expect(defaultText).toContain('/usr/bin/fail2ban-client status phpmyadmin-auth');
     expect(defaultText).toContain('/usr/bin/fail2ban-client status roundcube-auth');
@@ -261,5 +280,32 @@ describe('sudoers generator & doctor --print-sudoers / --probe', () => {
     expect(doctorReport.targets[0]?.probe?.platform?.os.id).toBe('ubuntu');
     expect(doctorReport.targets[0]?.probe?.platform?.sudo.flavour).toBe('sudo-rs');
     expect(doctorReport.targets[0]?.probe?.platform?.coreutils).toBe('uutils');
+  });
+
+  it('keeps examples/sudoers.hestiacp-mcp.example in UTF-8 BOM-free LF with exact parity to doctor --print-sudoers', async () => {
+    const examplePath = path.resolve(
+      import.meta.dirname,
+      '..',
+      'examples',
+      'sudoers.hestiacp-mcp.example',
+    );
+    const exampleBuf = readFileSync(examplePath);
+    // Reject UTF-8 BOM (EF BB BF) and CRLF line endings.
+    expect(exampleBuf.subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf]))).toBe(false);
+    const exampleText = exampleBuf.toString('utf8');
+    expect(exampleText).not.toContain('\r');
+
+    let cliOut = '';
+    const exitCode = await runDoctorCli({
+      argv: ['--print-sudoers'],
+      env: {},
+      serverVersion: '1.0.2',
+      stdout: (s) => {
+        cliOut += s;
+      },
+    });
+    expect(exitCode).toBe(0);
+    expect(exampleText).toBe(cliOut);
+    assertStrictlyLiteralSudoers(exampleText);
   });
 });

@@ -1,6 +1,9 @@
+import { createServer as createHttpServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { Client, InMemoryTransport } from '@modelcontextprotocol/client';
 import {
   CancelTaskResultSchema,
+  CreateTaskResultSchema,
   GetTaskPayloadResultSchema,
   GetTaskResultSchema,
   ListTasksResultSchema,
@@ -8,7 +11,9 @@ import {
 import { type CallToolResult, McpServer } from '@modelcontextprotocol/server';
 import { afterEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { loadEnvConfig, type ApiTargetConfig } from '../src/config/env.js';
+import { getCommand } from '../src/catalog/query.js';
+import { getHestiaExitCode } from '../src/catalog/exit-codes.js';
+import { loadEnvConfig, type ApiTargetConfig, type SshTargetConfig } from '../src/config/env.js';
 import { TargetRegistry } from '../src/config/target-registry.js';
 import {
   isDynamicToolsetMode,
@@ -22,10 +27,27 @@ import {
   getToolOutputSchema,
   TOOL_OUTPUT_SCHEMAS,
 } from '../src/protocol/output-schemas.js';
-import { MAX_TASKS, McpTaskManager, TASK_TTL_MS } from '../src/protocol/tasks.js';
+import {
+  LONG_RUNNING_TASK_TOOLS,
+  MAX_TASKS,
+  McpTaskManager,
+  MIN_TASK_TTL_MS,
+  TASK_TTL_MS,
+} from '../src/protocol/tasks.js';
 import { DynamicToolsetManager } from '../src/protocol/toolset-manager.js';
+import { ConfirmationManager } from '../src/security/confirmation.js';
 import { REDACTED_MARKER } from '../src/security/redact.js';
 import type { TargetPolicy } from '../src/security/types.js';
+import { createHestiaMcpServer } from '../src/server.js';
+import { createHestiaExecutor } from '../src/tools/executor.js';
+import { ApiHestiaTransport } from '../src/transport/api-transport.js';
+import { SshHestiaTransport } from '../src/transport/ssh-transport.js';
+import {
+  defaultSshCommandRunner,
+  SshConcurrencySemaphore,
+  type SshCommandRunner,
+} from '../src/transport/ssh/semaphore.js';
+import type { HestiaTransport } from '../src/transport/types.js';
 
 function makePolicy(overrides: Partial<TargetPolicy> = {}): TargetPolicy {
   return {
@@ -424,17 +446,29 @@ describe('protocol-v1: dynamic toolsets, logging, tasks, and output schemas', ()
       ).rejects.toThrow();
     });
 
-    it('enforces bounded task capacity by evicting oldest terminal task first', () => {
+    it('enforces bounded task capacity by evicting oldest settled terminal task and never evicts unsettled cancelled runners (V-04)', async () => {
       const server = new McpServer({ name: 'hestiacp-mcp-cap', version: '1.0.0' });
       const taskManager = new McpTaskManager(server, { maxTasks: 2 });
       cleanups.push(() => taskManager.close());
 
       const t1 = taskManager.createTask(
-        () => new Promise(() => {}),
+        ({ signal }) =>
+          new Promise((resolve) => {
+            if (signal.aborted) {
+              resolve({ content: [{ type: 'text', text: 'aborted' }] });
+              return;
+            }
+            signal.addEventListener(
+              'abort',
+              () => resolve({ content: [{ type: 'text', text: 'aborted' }] }),
+              { once: true },
+            );
+          }),
       );
       const t2 = taskManager.createTask(
         () => new Promise(() => {}),
       );
+      await new Promise((r) => setTimeout(r, 10));
       expect(taskManager.activeTaskCount()).toBe(2);
 
       // All 2 working -> cannot evict
@@ -442,14 +476,638 @@ describe('protocol-v1: dynamic toolsets, logging, tasks, and output schemas', ()
         taskManager.createTask(async () => ({ content: [{ type: 'text', text: 'x' }] })),
       ).toThrow(/Maximum active task limit/);
 
-      // Cancel t1 (now terminal) -> t3 succeeds by evicting t1
+      // Cancel t1 -> while still unsettled synchronously, capacity remains enforced
       taskManager.cancelTask(t1.taskId);
+      expect(() =>
+        taskManager.createTask(async () => ({ content: [{ type: 'text', text: 'x' }] })),
+      ).toThrow(/Maximum active task limit/);
+
+      // Wait for t1's abort listener to settle -> t3 succeeds by evicting settled t1
+      await new Promise((r) => setTimeout(r, 15));
       const t3 = taskManager.createTask(
         () => new Promise(() => {}),
       );
       expect(taskManager.listTasks().tasks.map((t) => t.taskId).sort()).toEqual(
         [t2.taskId, t3.taskId].sort(),
       );
+
+      // Unsettled cancelled runner that ignores signal must still occupy capacity
+      const uncooperativeManager = new McpTaskManager(
+        new McpServer({ name: 'hestiacp-mcp-uncoop', version: '1.0.0' }),
+        { maxTasks: 1 },
+      );
+      cleanups.push(() => uncooperativeManager.close());
+      const hung = uncooperativeManager.createTask(() => new Promise(() => {}));
+      await new Promise((r) => setTimeout(r, 10));
+      uncooperativeManager.cancelTask(hung.taskId);
+      await new Promise((r) => setTimeout(r, 10));
+      expect(() =>
+        uncooperativeManager.createTask(async () => ({ content: [{ type: 'text', text: 'y' }] })),
+      ).toThrow(/Maximum active task limit/);
+    });
+
+    it('wires tasks/create and execution.taskSupport="optional" on LONG_RUNNING_TASK_TOOLS while keeping sync tools/call intact', async () => {
+      const target = makeApiTarget({
+        policy: makePolicy({ allowWrite: true }),
+      });
+      const registry = TargetRegistry.fromTargets(target.policy, [target]);
+
+      const server = createHestiaMcpServer({
+        registry,
+        transportFactory: () =>
+          ({
+            kind: 'api',
+            targetId: target.id,
+            async detectVersion() {
+              return '1.10.10';
+            },
+            async execute(req) {
+              return {
+                ok: true,
+                transport: 'api',
+                targetId: target.id,
+                command: req.command.name,
+                exitCode: 0,
+                exitCodeInfo: getHestiaExitCode(0),
+                stdout: `Executed ${req.command.name} using ${target.secretKey}`,
+                stderr: '',
+                truncated: false,
+                durationMs: 5,
+              };
+            },
+          }) satisfies HestiaTransport,
+      });
+
+      const { client } = await connectClientServer(server);
+      const listed = await client.listTools();
+
+      for (const toolName of LONG_RUNNING_TASK_TOOLS) {
+        const listedTool = listed.tools.find((t) => t.name === toolName);
+        if (listedTool) {
+          expect(
+            listedTool.execution?.taskSupport,
+            `Expected taskSupport="optional" on ${toolName}`,
+          ).toBe('optional');
+        }
+      }
+
+      const nonTaskTool = listed.tools.find((t) => t.name === 'hestia_list_users');
+      expect(nonTaskTool?.execution?.taskSupport).toBeUndefined();
+
+      // Launch eligible long-running tool asynchronously via tasks/create
+      const created = await client.request(
+        {
+          method: 'tasks/create',
+          params: {
+            name: 'hestia_backup_user',
+            arguments: { user: 'opsuser', notify: 'no' },
+            ttl: 60_000,
+          },
+        } as never,
+        CreateTaskResultSchema,
+      );
+      expect(created.task.taskId).toBeTruthy();
+
+      const taskResult = (await client.request(
+        { method: 'tasks/result', params: { taskId: created.task.taskId } },
+        GetTaskPayloadResultSchema,
+      )) as unknown as CallToolResult;
+      expect(taskResult.isError).not.toBe(true);
+      expect(JSON.stringify(taskResult)).not.toContain(target.secretKey);
+      expect(JSON.stringify(taskResult)).toContain(REDACTED_MARKER);
+
+      const finalStatus = await client.request(
+        { method: 'tasks/get', params: { taskId: created.task.taskId } },
+        GetTaskResultSchema,
+      );
+      expect(finalStatus.status).toBe('completed');
+
+      // Sync tools/call continues working identically
+      const syncRes = await client.callTool({
+        name: 'hestia_backup_user',
+        arguments: { user: 'opsuser', notify: 'no' },
+      });
+      expect(syncRes.isError).not.toBe(true);
+
+      // Invalid args and non-eligible tools fail synchronously with InvalidParams
+      await expect(
+        client.request(
+          {
+            method: 'tasks/create',
+            params: { name: 'hestia_backup_user', arguments: {} },
+          } as never,
+          CreateTaskResultSchema,
+        ),
+      ).rejects.toThrow();
+
+      await expect(
+        client.request(
+          {
+            method: 'tasks/create',
+            params: { name: 'hestia_list_users', arguments: {} },
+          } as never,
+          CreateTaskResultSchema,
+        ),
+      ).rejects.toThrow();
+
+      // Dynamic mode rejects disabled tools via tasks/create until enabled
+      const dynRegistry = new TargetRegistry(makePolicy(), [makeApiTarget()], {
+        env: { HESTIACP_TOOLSETS: 'dynamic' },
+      });
+      const dynServer = createHestiaMcpServer({
+        registry: dynRegistry,
+        transportFactory: () =>
+          ({
+            kind: 'api',
+            targetId: 'default',
+            async detectVersion() {
+              return '1.10.10';
+            },
+            async execute() {
+              return {
+                ok: true,
+                transport: 'api',
+                targetId: 'default',
+                command: 'v-list-sys-ips',
+                exitCode: 0,
+                exitCodeInfo: getHestiaExitCode(0),
+                stdout: '{}',
+                stderr: '',
+                truncated: false,
+                durationMs: 1,
+              };
+            },
+          }) satisfies HestiaTransport,
+      });
+      const { client: dynClient } = await connectClientServer(dynServer);
+      await expect(
+        dynClient.request(
+          {
+            method: 'tasks/create',
+            params: { name: 'hestia_fleet_health_matrix', arguments: {} },
+          } as never,
+          CreateTaskResultSchema,
+        ),
+      ).rejects.toThrow(/disabled/i);
+    });
+
+    it('propagates AbortSignal from tasks/cancel through executor, semaphore, SSH runner, and API fetch (V-04)', async () => {
+      // 1. Semaphore acquire aborts cleanly while queued
+      const semaphore = new SshConcurrencySemaphore('abort-test', 1);
+      await semaphore.acquire(5_000);
+      const waitCtrl = new AbortController();
+      const waitPromise = semaphore.acquire(5_000, waitCtrl.signal);
+      waitCtrl.abort(new Error('client cancelled'));
+      await expect(waitPromise).rejects.toThrow(/aborted/i);
+      semaphore.release();
+
+      // 2. End-to-end tasks/cancel aborts SshCommandRunner via extra/AsyncLocalStorage
+      const sshTarget: SshTargetConfig = {
+        id: 'ssh-abort-target',
+        transport: 'ssh',
+        host: 'panel.example.test',
+        port: 22,
+        user: 'opsuser',
+        sshExecMode: 'sudo',
+        strictHostKeyChecking: 'yes',
+        binDir: '/usr/local/hestia/bin',
+        expectedVersion: '1.10.10',
+        policy: makePolicy({ allowWrite: true }),
+      };
+      const sshRegistry = TargetRegistry.fromTargets(sshTarget.policy, [sshTarget]);
+      let runnerAborted = false;
+      const slowRunner: SshCommandRunner = (_file, args, options) => {
+        const cmd = args[args.length - 1] ?? '';
+        if (cmd.includes('hestia.conf')) {
+          return Promise.resolve({ exitCode: 0, stdout: "VERSION='1.10.10'\n", stderr: '' });
+        }
+        return new Promise((_resolve, reject) => {
+          if (options.signal?.aborted) {
+            runnerAborted = true;
+            reject(new Error('aborted'));
+            return;
+          }
+          options.signal?.addEventListener(
+            'abort',
+            () => {
+              runnerAborted = true;
+              reject(new Error('SSH runner aborted'));
+            },
+            { once: true },
+          );
+        });
+      };
+
+      const sshServer = createHestiaMcpServer({
+        registry: sshRegistry,
+        transportFactory: (cfg) => new SshHestiaTransport(cfg as SshTargetConfig, slowRunner),
+      });
+      const { client: sshClient } = await connectClientServer(sshServer);
+
+      const createdSsh = await sshClient.request(
+        {
+          method: 'tasks/create',
+          params: {
+            name: 'hestia_backup_user',
+            arguments: { user: 'opsuser', notify: 'no' },
+          },
+        } as never,
+        CreateTaskResultSchema,
+      );
+      await new Promise((r) => setTimeout(r, 25));
+      const cancelledSsh = await sshClient.request(
+        { method: 'tasks/cancel', params: { taskId: createdSsh.task.taskId } },
+        CancelTaskResultSchema,
+      );
+      expect(cancelledSsh.status).toBe('cancelled');
+      expect(runnerAborted).toBe(true);
+
+      // 3. ApiHestiaTransport aborts in-flight fetch when tasks/cancel fires
+      let apiRequestClosed = false;
+      let markBackupArrived!: () => void;
+      const backupArrived = new Promise<void>((resolve) => {
+        markBackupArrived = resolve;
+      });
+      const httpSrv = createHttpServer((req, res) => {
+        if (req.url === '/api/') {
+          let body = '';
+          req.on('data', (chunk: Buffer) => {
+            body += chunk.toString('utf8');
+          });
+          req.on('end', () => {
+            if (body.includes('v-list-sys-config')) {
+              res.statusCode = 200;
+              res.setHeader('Content-Type', 'application/json');
+              res.setHeader('Hestia-Exit-Code', '0');
+              res.end(JSON.stringify({ config: { VERSION: '1.10.10' } }));
+              return;
+            }
+            // Hold backup request open until aborted by client
+            markBackupArrived();
+            res.on('close', () => {
+              if (!res.writableEnded) {
+                apiRequestClosed = true;
+              }
+            });
+          });
+        }
+      });
+      await new Promise<void>((resolve) => httpSrv.listen(0, '127.0.0.1', () => resolve()));
+      cleanups.push(
+        () =>
+          new Promise<void>((resolve) => {
+            httpSrv.closeAllConnections?.();
+            httpSrv.close(() => resolve());
+          }),
+      );
+      const addr = httpSrv.address() as AddressInfo;
+      const apiTarget = makeApiTarget({
+        apiUrl: `http://127.0.0.1:${addr.port}`,
+        policy: makePolicy({ allowWrite: true, allowInsecureHttp: true }),
+      });
+      const apiRegistry = TargetRegistry.fromTargets(apiTarget.policy, [apiTarget]);
+      const apiServer = createHestiaMcpServer({
+        registry: apiRegistry,
+        transportFactory: (cfg) => new ApiHestiaTransport(cfg as ApiTargetConfig),
+      });
+      const { client: apiClient } = await connectClientServer(apiServer);
+      const createdApi = await apiClient.request(
+        {
+          method: 'tasks/create',
+          params: {
+            name: 'hestia_backup_user',
+            arguments: { user: 'opsuser', notify: 'no' },
+          },
+        } as never,
+        CreateTaskResultSchema,
+      );
+      await backupArrived;
+      const cancelledApi = await apiClient.request(
+        { method: 'tasks/cancel', params: { taskId: createdApi.task.taskId } },
+        CancelTaskResultSchema,
+      );
+      expect(cancelledApi.status).toBe('cancelled');
+      await new Promise((r) => setTimeout(r, 40));
+      expect(apiRequestClosed).toBe(true);
+    });
+
+    it('sanitizes raw execFile errors so SSH argv secrets are never leaked (V-07)', async () => {
+      await expect(
+        defaultSshCommandRunner(
+          'nonexistent-ssh-binary-for-redteam-test',
+          ['-o', 'BatchMode=yes', 'opsuser@host', "v-add-user 'ops' 'SuperSecretPass!99'"],
+          { timeoutMs: 2_000, maxOutputBytes: 4096 },
+        ),
+      ).rejects.toSatisfy((err: Error) => {
+        expect(err.message).not.toContain('SuperSecretPass!99');
+        expect(err.message).not.toContain('v-add-user');
+        expect(err.message).toContain('SSH process execution failed');
+        return true;
+      });
+    });
+
+    it('enforces minimum TTL floor and never prunes active working tasks mid-flight (V-09)', async () => {
+      expect(MIN_TASK_TTL_MS).toBeGreaterThanOrEqual(1_000);
+      const server = new McpServer({ name: 'hestiacp-mcp-ttl', version: '1.0.0' });
+      const taskManager = new McpTaskManager(server);
+      cleanups.push(() => taskManager.close());
+
+      let releaseTask!: () => void;
+      const workingTask = taskManager.createTask(
+        () =>
+          new Promise<CallToolResult>((resolve) => {
+            releaseTask = () => resolve({ content: [{ type: 'text', text: 'finished' }] });
+          }),
+        { ttlMs: 10 },
+      );
+      expect(workingTask.ttl).toBe(MIN_TASK_TTL_MS);
+      await new Promise((r) => setTimeout(r, 10));
+
+      // Even if internal lastUpdatedAtMs is older than ttl, active working task is NOT pruned
+      const tasksMap = (taskManager as unknown as { tasks: Map<string, { lastUpdatedAtMs: number }> }).tasks;
+      const record = tasksMap.get(workingTask.taskId)!;
+      record.lastUpdatedAtMs = Date.now() - (MIN_TASK_TTL_MS + 5_000);
+
+      expect(taskManager.getTask(workingTask.taskId).status).toBe('working');
+      expect(taskManager.listTasks().tasks.some((t) => t.taskId === workingTask.taskId)).toBe(true);
+
+      // Once completed and expired, terminal task IS pruned
+      releaseTask();
+      await taskManager.getTaskResult(workingTask.taskId);
+      record.lastUpdatedAtMs = Date.now() - (MIN_TASK_TTL_MS + 5_000);
+      expect(() => taskManager.getTask(workingTask.taskId)).toThrow(/not found/i);
+    });
+
+    it('prevents pre-ELICITATION_UNSUPPORTED_IN_TASK side effects, blocks ctx replay, and supports 2-step confirmationToken in task mode (V-10)', async () => {
+      let detectCalls = 0;
+      const confirmationManager = new ConfirmationManager({ maxEntries: 4 });
+      const target = makeApiTarget({
+        policy: makePolicy({ allowSystem: true, allowNonInteractiveConfirm: false }),
+      });
+      const registry = TargetRegistry.fromTargets(target.policy, [target]);
+
+      // Seed a legitimate pending token to verify it cannot be evicted by task calls
+      const legitimate = confirmationManager.issueToken({
+        targetId: target.id,
+        commandName: 'v-delete-user',
+        risk: 'destructive',
+        args: ['alice'],
+      });
+
+      const executor = createHestiaExecutor({
+        registry,
+        confirmationManager,
+        transportFactory: () =>
+          ({
+            kind: 'api',
+            targetId: target.id,
+            async detectVersion() {
+              detectCalls += 1;
+              return '1.10.10';
+            },
+            async execute(req) {
+              return {
+                ok: true,
+                transport: 'api',
+                targetId: target.id,
+                command: req.command.name,
+                exitCode: 0,
+                exitCodeInfo: getHestiaExitCode(0),
+                stdout: 'OK',
+                stderr: '',
+                truncated: false,
+                durationMs: 1,
+              };
+            },
+          }) satisfies HestiaTransport,
+      });
+
+      // Direct executor call in task mode with forged inputResponses + requestState
+      const sealedState = confirmationManager.sealElicitationState({
+        targetId: target.id,
+        commandName: 'v-schedule-user-restore',
+        risk: 'system',
+        args: ['opsuser', 'opsuser.2026-12-03_01-00-00.tar'],
+      });
+      for (let i = 0; i < 10; i += 1) {
+        const res = await executor.execute({
+          targetId: target.id,
+          commandName: 'v-schedule-user-restore',
+          rawArgs: ['opsuser', 'opsuser.2026-12-03_01-00-00.tar'],
+          expectedRisk: 'system',
+          mcpContext: {
+            clientSupportsElicitation: true,
+            isTask: true,
+            inputResponses: {
+              confirm: { action: 'accept', content: { confirm: true } },
+            },
+            requestState: sealedState,
+          },
+        });
+        expect((res as CallToolResult).isError).toBe(true);
+        expect(
+          ((res as CallToolResult).structuredContent as { reasonCode?: string })?.reasonCode,
+        ).toBe('ELICITATION_UNSUPPORTED_IN_TASK');
+      }
+
+      // Zero detectVersion probes, zero elicitation audit pollution, legitimate token still valid
+      expect(detectCalls).toBe(0);
+      expect(
+        executor.getRecentAuditEvents(50).some((e) => e.decision === 'elicitation_required'),
+      ).toBe(false);
+      expect(
+        confirmationManager.consumeToken(legitimate.token, {
+          targetId: target.id,
+          commandName: 'v-delete-user',
+          risk: 'destructive',
+          args: ['alice'],
+        }).ok,
+      ).toBe(true);
+
+      // End-to-end tasks/create on hestia_restore_user rejects synchronously when allowNonInteractiveConfirm=false
+      const taskServerNoConfirm = createHestiaMcpServer({
+        registry,
+        transportFactory: () =>
+          ({
+            kind: 'api',
+            targetId: target.id,
+            async detectVersion() {
+              detectCalls += 1;
+              return '1.10.10';
+            },
+            async execute() {
+              throw new Error('should not execute');
+            },
+          }) satisfies HestiaTransport,
+      });
+      const { client: noConfirmClient } = await connectClientServer(taskServerNoConfirm);
+      await expect(
+        noConfirmClient.request(
+          {
+            method: 'tasks/create',
+            params: {
+              name: 'hestia_restore_user',
+              arguments: {
+                user: 'opsuser',
+                backup: 'opsuser.2026-12-03_01-00-00.tar',
+              },
+            },
+          } as never,
+          CreateTaskResultSchema,
+        ),
+      ).rejects.toThrow(/elicitation is not supported/i);
+      expect(detectCalls).toBe(0);
+
+      // When allowNonInteractiveConfirm=true, 2-step confirmationToken works inside tasks/create
+      const nonInteractiveTarget = makeApiTarget({
+        policy: makePolicy({ allowSystem: true, allowNonInteractiveConfirm: true }),
+      });
+      const nonInteractiveRegistry = TargetRegistry.fromTargets(nonInteractiveTarget.policy, [
+        nonInteractiveTarget,
+      ]);
+      const taskServerConfirm = createHestiaMcpServer({
+        registry: nonInteractiveRegistry,
+        transportFactory: () =>
+          ({
+            kind: 'api',
+            targetId: nonInteractiveTarget.id,
+            async detectVersion() {
+              return '1.10.10';
+            },
+            async execute(req) {
+              return {
+                ok: true,
+                transport: 'api',
+                targetId: nonInteractiveTarget.id,
+                command: req.command.name,
+                exitCode: 0,
+                exitCodeInfo: getHestiaExitCode(0),
+                stdout: 'Restore scheduled',
+                stderr: '',
+                truncated: false,
+                durationMs: 2,
+              };
+            },
+          }) satisfies HestiaTransport,
+      });
+      const { client: confirmClient } = await connectClientServer(taskServerConfirm);
+      const dryRunRes = await confirmClient.callTool({
+        name: 'hestia_restore_user',
+        arguments: {
+          user: 'opsuser',
+          backup: 'opsuser.2026-12-03_01-00-00.tar',
+          dryRun: true,
+        },
+      });
+      const token = (dryRunRes.structuredContent as { confirmationToken?: string })
+        ?.confirmationToken;
+      expect(token).toBeTruthy();
+
+      const confirmedTask = await confirmClient.request(
+        {
+          method: 'tasks/create',
+          params: {
+            name: 'hestia_restore_user',
+            arguments: {
+              user: 'opsuser',
+              backup: 'opsuser.2026-12-03_01-00-00.tar',
+              confirm: true,
+              confirmationToken: token,
+            },
+          },
+        } as never,
+        CreateTaskResultSchema,
+      );
+      const confirmedPayload = (await confirmClient.request(
+        { method: 'tasks/result', params: { taskId: confirmedTask.task.taskId } },
+        GetTaskPayloadResultSchema,
+      )) as unknown as CallToolResult;
+      expect(confirmedPayload.isError).not.toBe(true);
+      expect((confirmedPayload.structuredContent as { ok?: boolean })?.ok).toBe(true);
+    });
+
+    it('transitions task to failed instead of crashing with UnhandledPromiseRejection when onFulfilled throws (V-12)', async () => {
+      const server = new McpServer({ name: 'hestiacp-mcp-v12', version: '1.0.0' });
+      const taskManager = new McpTaskManager(server);
+      cleanups.push(() => taskManager.close());
+
+      const badTask = taskManager.createTask(async () => {
+        const structuredContent: Record<string, unknown> = {};
+        Object.defineProperty(structuredContent, 'boom', {
+          enumerable: true,
+          get() {
+            throw new Error('throwing structuredContent getter');
+          },
+        });
+        return {
+          content: [{ type: 'text', text: 'ok' }],
+          structuredContent,
+        };
+      });
+
+      const result = await taskManager.getTaskResult(badTask.taskId);
+      expect(result.isError).toBe(true);
+      expect((result.structuredContent as { reasonCode?: string })?.reasonCode).toBe(
+        'TASK_FAILED',
+      );
+      expect(taskManager.getTask(badTask.taskId).status).toBe('failed');
+    });
+
+    it('enforces maxToolInputElements=32768 and reads live RegisteredTool handle metadata dynamically in createToolTask (V-22)', async () => {
+      const server = new McpServer(
+        { name: 'hestiacp-mcp-v22', version: '1.0.0' },
+        { maxToolInputElements: 32_768, capabilities: { tools: { listChanged: true } } },
+      );
+      const taskManager = new McpTaskManager(server);
+      cleanups.push(() => taskManager.close());
+
+      const wrapped = taskManager.wrapServer(server, new Set(['dynamic_task_tool']));
+      const handle = wrapped.registerTool(
+        'dynamic_task_tool',
+        {
+          description: 'Initial tool',
+          inputSchema: z.object({ items: z.array(z.number()).optional() }),
+        },
+        async () => ({
+          content: [{ type: 'text', text: 'v1' }],
+        }),
+      );
+
+      // 1. Over 32,768 elements is rejected synchronously
+      const oversizedItems = Array.from({ length: 32_770 }, (_, idx) => idx);
+      await expect(
+        taskManager.createToolTask('dynamic_task_tool', { items: oversizedItems }),
+      ).rejects.toThrow(/32768/);
+
+      // 2. Updating schema, outputSchema, and callback via handle.update() is observed dynamically
+      handle.update({
+        paramsSchema: z.object({ label: z.string().min(1) }),
+        outputSchema: z.object({ ok: z.boolean(), updatedLabel: z.string() }),
+        callback: async (args) => {
+          const { label } = args as { label: string };
+          return {
+            content: [{ type: 'text', text: `v2:${label}` }],
+            structuredContent: { ok: true, updatedLabel: label },
+          };
+        },
+      });
+
+      // Old schema fails, new schema + new callback + new outputSchema succeed
+      await expect(taskManager.createToolTask('dynamic_task_tool', {})).rejects.toThrow(
+        /Invalid arguments/,
+      );
+      const updatedTask = await taskManager.createToolTask('dynamic_task_tool', {
+        label: 'hello-v2',
+      });
+      const updatedPayload = await taskManager.getTaskResult(updatedTask.task.taskId);
+      expect(updatedPayload.isError).not.toBe(true);
+      expect(updatedPayload.structuredContent).toEqual({ ok: true, updatedLabel: 'hello-v2' });
+
+      // 3. Removing the tool handle causes createToolTask to reject
+      handle.remove();
+      await expect(
+        taskManager.createToolTask('dynamic_task_tool', { label: 'after-remove' }),
+      ).rejects.toThrow(/not registered/i);
     });
   });
 
@@ -469,6 +1127,15 @@ describe('protocol-v1: dynamic toolsets, logging, tasks, and output schemas', ()
         'hestia_backup_archive_inspect',
         'hestia_web_template_audit',
         'hestia_postgres_health',
+        'hestia_health_snapshot',
+        'hestia_ssl_expiry_audit',
+        'hestia_mail_deliverability_audit',
+        'hestia_mariadb_health',
+        'hestia_vhost_http_probe',
+        'hestia_web_attack_digest',
+        'hestia_disk_usage_breakdown',
+        'hestia_dns_alignment_audit',
+        'hestia_php_error_digest',
       ] as const;
 
       expect(Object.keys(TOOL_OUTPUT_SCHEMAS).sort()).toEqual([...expectedTools].sort());

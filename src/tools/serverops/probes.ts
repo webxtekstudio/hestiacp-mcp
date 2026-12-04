@@ -202,6 +202,7 @@ export function registerProbeTools(
           .describe('Maximum number of domains to probe when enumerating (1-40, default 15).'),
         targetId: targetIdField,
       }),
+      outputSchema: TOOL_OUTPUT_SCHEMAS.hestia_vhost_http_probe,
       annotations: readAnnotations,
     },
     async ({ domain, user, maxDomains, targetId }, ctx) => {

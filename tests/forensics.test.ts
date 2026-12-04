@@ -149,7 +149,7 @@ describe('forensics read-only tools', () => {
     return { client };
   }
 
-  it('registers all 10 forensics tools with readOnlyHint annotations', async () => {
+  it('registers all 11 forensics tools with readOnlyHint annotations', async () => {
     const { client } = await setupSshForensics(() => ({ exitCode: 0, stdout: '', stderr: '' }));
     const listed = await client.listTools();
     expect(listed.tools).toHaveLength(FORENSICS_TOOL_COUNT);
@@ -158,6 +158,7 @@ describe('forensics read-only tools', () => {
       'hestia_crowdsec_status',
       'hestia_docroot_exposure_scan',
       'hestia_fail2ban_jails',
+      'hestia_php_error_digest',
       'hestia_php_fpm_status',
       'hestia_search_logs',
       'hestia_security_posture',
@@ -767,5 +768,25 @@ describe('forensics read-only tools', () => {
     expect(corrProgress[corrProgress.length - 1]?.progress).toBe(
       corrProgress[corrProgress.length - 1]?.total,
     );
+  });
+
+  it('hestia_web_attack_digest sets isError=true when domain access log read fails (V-23)', async () => {
+    const { client } = await setupSshForensics((cmd) => {
+      if (cmd.includes('/var/log/nginx/domains/missing.example.com.log')) {
+        return { exitCode: 1, stdout: '', stderr: 'No such file or directory' };
+      }
+      return { exitCode: 0, stdout: '', stderr: '' };
+    });
+
+    const res = await client.callTool({
+      name: 'hestia_web_attack_digest',
+      arguments: { domain: 'missing.example.com' },
+    });
+    expect(res.isError).toBe(true);
+    expect(res.structuredContent).toMatchObject({
+      ok: false,
+      scope: 'domain',
+      domain: 'missing.example.com',
+    });
   });
 });

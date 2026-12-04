@@ -444,6 +444,224 @@ describe('Hardening Advisor catalog, correlated checks, multi-distro parsing, an
     expect(sshEvals.find((e) => e.id === 'HX-SSH-001')?.status).toBe('pass');
   });
 
+  it('evaluates HX-WEB-007 proxy real-IP trust across pass, wildcard fail (high), incomplete fail, and unconfigured skip', () => {
+    const profile = createDefaultPlatformProfile();
+
+    const passEvals = evaluateWebChecks(
+      {
+        NGINX_CFG: ['NGINX_PRESENT', 'server_tokens off;', 'ssl_protocols TLSv1.2 TLSv1.3;'],
+        REAL_IP_CFG: [
+          'set_real_ip_from 173.245.48.0/20;',
+          'set_real_ip_from 103.21.244.0/22;',
+          'real_ip_header CF-Connecting-IP;',
+        ],
+      },
+      profile,
+    );
+    expect(passEvals.find((e) => e.id === 'HX-WEB-007')?.status).toBe('pass');
+
+    const wildcardEvals = evaluateWebChecks(
+      {
+        NGINX_CFG: ['NGINX_PRESENT', 'server_tokens off;'],
+        REAL_IP_CFG: ['set_real_ip_from 0.0.0.0/0;', 'real_ip_header X-Forwarded-For;'],
+      },
+      profile,
+    );
+    const wildcardCheck = wildcardEvals.find((e) => e.id === 'HX-WEB-007');
+    expect(wildcardCheck?.status).toBe('fail');
+    expect(wildcardCheck?.severityOverride).toBe('high');
+
+    const incompleteEvals = evaluateWebChecks(
+      {
+        NGINX_CFG: ['NGINX_PRESENT', 'server_tokens off;'],
+        REAL_IP_CFG: ['real_ip_header CF-Connecting-IP;'],
+      },
+      profile,
+    );
+    expect(incompleteEvals.find((e) => e.id === 'HX-WEB-007')?.status).toBe('fail');
+
+    const skipEvals = evaluateWebChecks(
+      {
+        NGINX_CFG: ['NGINX_PRESENT', 'server_tokens off;'],
+        REAL_IP_CFG: [],
+      },
+      profile,
+    );
+    expect(skipEvals.find((e) => e.id === 'HX-WEB-007')?.status).toBe('skip');
+  });
+
+  it('HX-WEB-007 blocks non-canonical /0, IPv6 variants, split-world CIDRs, quoted values, spoofable headers, and missing real_ip_recursive, and evaluates Apache independently', () => {
+    const profile = createDefaultPlatformProfile();
+
+    // V-05: Non-canonical /0, IPv6 /0, quoted values, and split-world pairs must fail with severity=high
+    const bypassCases: ReadonlyArray<{ readonly label: string; readonly lines: string[] }> = [
+      { label: 'ipv6-full-zeros', lines: ['set_real_ip_from 0:0:0:0:0:0:0:0/0;', 'real_ip_header CF-Connecting-IP;'] },
+      { label: 'ipv6-double-colon-zero', lines: ['set_real_ip_from ::0/0;', 'real_ip_header CF-Connecting-IP;'] },
+      { label: 'ipv4-non-zero-host-slash-0', lines: ['set_real_ip_from 127.0.0.1/0;', 'real_ip_header CF-Connecting-IP;'] },
+      { label: 'ipv4-shorthand-0-slash-0', lines: ['set_real_ip_from 0/0;', 'real_ip_header CF-Connecting-IP;'] },
+      { label: 'quoted-wildcard', lines: ['set_real_ip_from "0.0.0.0/0"; # comment', 'real_ip_header CF-Connecting-IP;'] },
+      {
+        label: 'split-world-ipv4',
+        lines: [
+          'set_real_ip_from 0.0.0.0/1;',
+          'set_real_ip_from 128.0.0.0/1;',
+          'real_ip_header CF-Connecting-IP;',
+        ],
+      },
+      {
+        label: 'split-world-ipv6',
+        lines: [
+          'set_real_ip_from ::/1;',
+          'set_real_ip_from 8000::/1;',
+          'real_ip_header CF-Connecting-IP;',
+        ],
+      },
+      {
+        label: 'ipv4-mapped-v6-all',
+        lines: [
+          'set_real_ip_from ::ffff:0.0.0.0/96;',
+          'real_ip_header CF-Connecting-IP;',
+        ],
+      },
+    ];
+
+    for (const tc of bypassCases) {
+      const res = evaluateWebChecks({ NGINX_CFG: ['NGINX_PRESENT'], REAL_IP_CFG: tc.lines }, profile);
+      const check = res.find((e) => e.id === 'HX-WEB-007');
+      expect(check?.status, tc.label).toBe('fail');
+      expect(check?.severityOverride, tc.label).toBe('high');
+    }
+
+    // V-13: Commented wildcard is ignored when bounded CIDRs + inline # comments are present
+    const commentedPass = evaluateWebChecks(
+      {
+        NGINX_CFG: ['NGINX_PRESENT'],
+        REAL_IP_CFG: [
+          '# set_real_ip_from 0.0.0.0/0;',
+          'set_real_ip_from 173.245.48.0/20; # cloudflare',
+          'set_real_ip_from "2400:cb00::/32"; # cloudflare v6',
+          'real_ip_header "CF-Connecting-IP"; # edge header',
+        ],
+      },
+      profile,
+    );
+    expect(commentedPass.find((e) => e.id === 'HX-WEB-007')?.status).toBe('pass');
+
+    // V-13: Apache-only host (NGINX_ABSENT) is evaluated independently for both fail and pass
+    const apacheOnlyWildcard = evaluateWebChecks(
+      {
+        NGINX_CFG: ['NGINX_ABSENT'],
+        REAL_IP_CFG: [
+          'RemoteIPTrustedProxy 0.0.0.0/0 # insecure',
+          'RemoteIPHeader X-Forwarded-For # proxy',
+        ],
+      },
+      { ...profile, binaries: { ...profile.binaries, nginx: null } },
+    );
+    expect(apacheOnlyWildcard.find((e) => e.id === 'HX-WEB-001')?.status).toBe('skip');
+    expect(apacheOnlyWildcard.find((e) => e.id === 'HX-WEB-007')).toMatchObject({
+      status: 'fail',
+      severityOverride: 'high',
+    });
+
+    const apacheOnlyPass = evaluateWebChecks(
+      {
+        NGINX_CFG: ['NGINX_ABSENT'],
+        REAL_IP_CFG: [
+          'RemoteIPTrustedProxy 173.245.48.0/20 # cloudflare',
+          'RemoteIPHeader CF-Connecting-IP # cf',
+        ],
+      },
+      { ...profile, binaries: { ...profile.binaries, nginx: null } },
+    );
+    expect(apacheOnlyPass.find((e) => e.id === 'HX-WEB-007')?.status).toBe('pass');
+
+    // V-13: RemoteIPTrustedProxyList without inline CIDRs is recognized
+    const apacheListPass = evaluateWebChecks(
+      {
+        NGINX_CFG: ['NGINX_ABSENT'],
+        REAL_IP_CFG: [
+          'RemoteIPHeader CF-Connecting-IP',
+          'RemoteIPTrustedProxyList /etc/apache2/cf-ips.lst',
+        ],
+      },
+      profile,
+    );
+    expect(apacheListPass.find((e) => e.id === 'HX-WEB-007')?.status).toBe('pass');
+
+    // V-14: X-Forwarded-For without real_ip_recursive on fails; with real_ip_recursive on passes
+    const xffNoRecursive = evaluateWebChecks(
+      {
+        NGINX_CFG: ['NGINX_PRESENT'],
+        REAL_IP_CFG: [
+          'set_real_ip_from 173.245.48.0/20;',
+          'real_ip_header X-Forwarded-For;',
+        ],
+      },
+      profile,
+    );
+    expect(xffNoRecursive.find((e) => e.id === 'HX-WEB-007')?.status).toBe('fail');
+
+    const xffRecursiveOff = evaluateWebChecks(
+      {
+        NGINX_CFG: ['NGINX_PRESENT'],
+        REAL_IP_CFG: [
+          'set_real_ip_from 173.245.48.0/20;',
+          'real_ip_header X-Forwarded-For;',
+          'real_ip_recursive off;',
+        ],
+      },
+      profile,
+    );
+    expect(xffRecursiveOff.find((e) => e.id === 'HX-WEB-007')?.status).toBe('fail');
+
+    const xffRecursiveOn = evaluateWebChecks(
+      {
+        NGINX_CFG: ['NGINX_PRESENT'],
+        REAL_IP_CFG: [
+          'set_real_ip_from 173.245.48.0/20;',
+          'real_ip_header X-Forwarded-For;',
+          'real_ip_recursive on;',
+        ],
+      },
+      profile,
+    );
+    expect(xffRecursiveOn.find((e) => e.id === 'HX-WEB-007')?.status).toBe('pass');
+
+    // V-14: Blank or arbitrary spoofable real_ip_header fails
+    const blankHeader = evaluateWebChecks(
+      {
+        NGINX_CFG: ['NGINX_PRESENT'],
+        REAL_IP_CFG: ['set_real_ip_from 173.245.48.0/20;', 'real_ip_header "";'],
+      },
+      profile,
+    );
+    expect(blankHeader.find((e) => e.id === 'HX-WEB-007')?.status).toBe('fail');
+
+    const spoofableHeader = evaluateWebChecks(
+      {
+        NGINX_CFG: ['NGINX_PRESENT'],
+        REAL_IP_CFG: ['set_real_ip_from 173.245.48.0/20;', 'real_ip_header X-Custom-Spoof;'],
+      },
+      profile,
+    );
+    expect(spoofableHeader.find((e) => e.id === 'HX-WEB-007')?.status).toBe('fail');
+
+    // V-13: REAL_IP_CFG SSH probe expands paths and raises cap beyond head -n 60
+    const webProbe = getSshProbe(ADVISOR_PROBE_IDS.WEB)!;
+    const cmd = webProbe.buildCommand(
+      { nonce: 'aabbccddeeff' },
+      profile,
+      { execMode: 'sudo', binDir: '/usr/local/hestia/bin' },
+    );
+    expect(cmd).toContain('/etc/nginx/conf.d/*.inc');
+    expect(cmd).toContain('/etc/nginx/sites-enabled/*');
+    expect(cmd).toContain('/home/*/conf/web/*/nginx*.conf');
+    expect(cmd).toContain('RemoteIPTrustedProxyList');
+    expect(cmd).toContain('RemoteIPInternalProxyList');
+    expect(cmd).toContain('head -n 400');
+  });
+
   it('hestia_host_hardening_advisor tool sorts strictly by riskScore, respects acceptedChecks, switches 2-way toolkit/manual remediation, frames [UNTRUSTED DATA], and requires SSH', async () => {
     const setupTool = async (options: {
       readonly toolkitInstalled: boolean;

@@ -224,6 +224,17 @@ function buildAdvisorWebCommand(
   const grepBin = resolveProbeBinary(profile, 'grep');
   const headBin = resolveProbeBinary(profile, 'head');
 
+  const nginxRealIpPaths =
+    '/etc/nginx/nginx.conf /etc/nginx/conf.d/*.conf /etc/nginx/conf.d/*.inc /etc/nginx/snippets/* /etc/nginx/sites-enabled/* /home/*/conf/web/*/nginx*.conf';
+  const apacheRealIpPaths =
+    '/etc/apache2/mods-enabled/remoteip.conf /etc/apache2/conf-enabled/*.conf /etc/apache2/sites-enabled/* /home/*/conf/web/*/apache2*.conf';
+  const nginxRealIpCmd = `(${grepBin} -h -E '^[[:space:]]*(set_real_ip_from|real_ip_header|real_ip_recursive)[[:space:]]' ${nginxRealIpPaths} 2>/dev/null | ${headBin} -n 400 || true)`;
+  const apacheRealIpCmd =
+    `(apache_rip=$(${grepBin} -h -E '^[[:space:]]*(RemoteIPHeader|RemoteIPTrustedProxy|RemoteIPInternalProxy|RemoteIPTrustedProxyList|RemoteIPInternalProxyList)[[:space:]]' ${apacheRealIpPaths} 2>/dev/null | ${headBin} -n 400 || true); ` +
+    `if [ -n "$apache_rip" ]; then printf '%s\\n' "$apache_rip"; ` +
+    `printf '%s\\n' "$apache_rip" | awk '/^[[:space:]]*RemoteIP(Trusted|Internal)ProxyList[[:space:]]+/ { sub(/#.*/, ""); print $2 }' | tr -d "\\"';" | while IFS= read -r p; do ` +
+    `case "$p" in *..*) continue;; /etc/apache2/*|/etc/nginx/*|/usr/local/hestia/*) if [ -r "$p" ] && [ -f "$p" ]; then ${grepBin} -h -E -v '^[[:space:]]*(#|$)' "$p" 2>/dev/null | ${headBin} -n 200 | sed 's/^/RemoteIPTrustedProxy /' || true; fi;; esac; done; fi)`;
+
   return [
     sectionEcho(params.nonce, 'NGINX_CFG'),
     `if [ -f /etc/nginx/nginx.conf ]; then echo 'NGINX_PRESENT'; ${grepBin} -h -E '^[[:space:]]*(server_tokens|ssl_protocols|limit_req_zone)[[:space:]]' /etc/nginx/nginx.conf /etc/nginx/conf.d/*.conf 2>/dev/null | ${headBin} -n 50 || true; else echo 'NGINX_ABSENT'; fi`,
@@ -235,6 +246,8 @@ function buildAdvisorWebCommand(
     `(find /home/*/web/*/public_html -maxdepth 2 -name 'wp-config.php' 2>/dev/null | ${headBin} -n 50 || true)`,
     sectionEcho(params.nonce, 'WP_XMLRPC_BLOCKS'),
     `(${grepBin} -rlE 'location[[:space:]]+.*xmlrpc\\.php' /home/*/conf/web/*/nginx*.conf /etc/nginx/conf.d/*.conf /usr/local/hestia/data/templates/web/nginx/ 2>/dev/null | ${headBin} -n 100 || true)`,
+    sectionEcho(params.nonce, 'REAL_IP_CFG'),
+    `${nginxRealIpCmd}; ${apacheRealIpCmd}`,
   ].join('; ');
 }
 

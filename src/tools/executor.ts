@@ -38,8 +38,16 @@ import {
   scrubSslResultPrivateKeys,
 } from '../security/redact.js';
 import { createTransport } from '../transport/factory.js';
+import { getCurrentAbortSignal, runWithAbortSignal } from '../transport/ssh/semaphore.js';
 import type { PlatformProfile } from '../platform/profile.js';
-import type { ExecutionResult, HestiaTransport } from '../transport/types.js';
+import type {
+  ExecutionRequest,
+  ExecutionResult,
+  HestiaTransport,
+  OverlayExecutionRequest,
+  ToolkitExecutionRequest,
+} from '../transport/types.js';
+import { isInTaskContext } from './mcp-context.js';
 import { redactJsonValue, safeJsonParseStrict } from './shared.js';
 import type { ToolkitScriptName } from './useful-tools/catalog.js';
 import { detectToolkitCapabilities } from './useful-tools/detect.js';
@@ -56,6 +64,8 @@ export type TransportFactory = (target: TargetConfig) => HestiaTransport;
 
 export interface ExecutorMcpContext {
   readonly clientSupportsElicitation: boolean;
+  readonly isTask?: boolean;
+  readonly signal?: AbortSignal;
   readonly inputResponses?: InputResponses | Record<string, unknown>;
   readonly requestState?: string;
   readonly reportProgress?: (
@@ -75,6 +85,7 @@ export interface ExecuteHestiaCommandInput {
   readonly confirm?: boolean;
   readonly confirmationToken?: string;
   readonly autoJson?: boolean;
+  readonly signal?: AbortSignal;
   readonly mcpContext?: ExecutorMcpContext;
 }
 
@@ -122,6 +133,7 @@ export interface ExecuteOverlayInput {
   readonly dryRun?: boolean;
   readonly confirm?: boolean;
   readonly confirmationToken?: string;
+  readonly signal?: AbortSignal;
   readonly mcpContext?: ExecutorMcpContext;
 }
 
@@ -142,6 +154,7 @@ export interface ExecuteToolkitMutationInput {
   readonly dryRun?: boolean;
   readonly confirm?: boolean;
   readonly confirmationToken?: string;
+  readonly signal?: AbortSignal;
   readonly mcpContext?: ExecutorMcpContext;
 }
 
@@ -150,6 +163,7 @@ export interface HestiaExecutor {
   resolveTargetTransport(
     targetId?: string,
     commandLabel?: string,
+    signal?: AbortSignal,
   ): Promise<ResolvedTargetContext | ResolvedTargetError>;
   executeOverlayCommand(input: ExecuteOverlayInput): Promise<CallToolResult | InputRequiredResult>;
   executeToolkitMutation(
@@ -388,6 +402,7 @@ export function createHestiaExecutor(options: CreateHestiaExecutorOptions): Hest
   async function detectTargetVersion(
     target: TargetConfig,
     transport: HestiaTransport,
+    signal?: AbortSignal,
   ): Promise<string | null> {
     const cached = detectedVersions.get(target.id);
     if (cached) {
@@ -395,11 +410,18 @@ export function createHestiaExecutor(options: CreateHestiaExecutorOptions): Hest
     }
 
     const probe = (async () => {
-      if (!transport.detectVersion) {
+      if (!transport.detectVersion || signal?.aborted) {
         return null;
       }
       try {
-        const version = await transport.detectVersion(target.policy.timeoutMs);
+        const version = await runWithAbortSignal(signal, () =>
+          (
+            transport.detectVersion as (
+              timeoutMs?: number,
+              signal?: AbortSignal,
+            ) => Promise<string | null>
+          )(target.policy.timeoutMs, signal),
+        );
         return typeof version === 'string' && version.trim().length > 0
           ? version.trim()
           : null;
@@ -419,7 +441,9 @@ export function createHestiaExecutor(options: CreateHestiaExecutorOptions): Hest
   async function resolveTargetTransportInternal(
     rawTargetId?: string,
     commandLabel = 'unknown',
+    signal?: AbortSignal,
   ): Promise<ResolvedTargetContext | ResolvedTargetError> {
+    const effectiveSignal = signal ?? getCurrentAbortSignal();
     const requested = rawTargetId?.trim() || registry.getDefaultTargetId();
     const target = registry.find(requested);
 
@@ -441,9 +465,27 @@ export function createHestiaExecutor(options: CreateHestiaExecutorOptions): Hest
       };
     }
 
+    if (effectiveSignal?.aborted) {
+      const reason = `Command "${commandLabel}" was aborted before resolving target "${target.id}".`;
+      return {
+        ok: false,
+        errorResult: {
+          content: [{ type: 'text', text: reason }],
+          structuredContent: {
+            ok: false,
+            targetId: target.id,
+            command: commandLabel,
+            reasonCode: 'TASK_CANCELLED',
+            reason,
+          },
+          isError: true,
+        },
+      };
+    }
+
     const secrets = collectTargetSecrets(target);
     const transport = getOrCreateTransport(target);
-    const detectedVersion = await detectTargetVersion(target, transport);
+    const detectedVersion = await detectTargetVersion(target, transport, effectiveSignal);
     const versionDriftWarning = buildVersionDriftWarning(
       detectedVersion,
       target.expectedVersion,
@@ -456,6 +498,45 @@ export function createHestiaExecutor(options: CreateHestiaExecutorOptions): Hest
       detectedVersion,
       versionDriftWarning,
       secrets,
+    };
+  }
+
+  function checkPreTaskElicitationDenied(options: {
+    readonly targetId?: string;
+    readonly commandName: string;
+    readonly risk?: RiskClass;
+    readonly dryRun?: boolean;
+    readonly mcpContext?: ExecutorMcpContext;
+  }): CallToolResult | undefined {
+    const isTask = options.mcpContext?.isTask === true || isInTaskContext();
+    if (!isTask || options.dryRun) {
+      return undefined;
+    }
+    if (options.risk !== 'destructive' && options.risk !== 'system') {
+      return undefined;
+    }
+    const requested = options.targetId?.trim() || registry.getDefaultTargetId();
+    const target = registry.find(requested);
+    if (!target) {
+      return undefined;
+    }
+    const riskAllowed =
+      (options.risk === 'destructive' && target.policy.allowDestructive) ||
+      (options.risk === 'system' && target.policy.allowSystem);
+    if (!riskAllowed || target.policy.allowNonInteractiveConfirm) {
+      return undefined;
+    }
+    const reason = `Interactive elicitation is not supported inside asynchronous tasks for ${options.risk} command "${options.commandName}"; run the tool synchronously via tools/call or enable HESTIACP_ALLOW_NON_INTERACTIVE_CONFIRM=true with confirm=true and a 2-step confirmationToken.`;
+    return {
+      content: [{ type: 'text', text: reason }],
+      structuredContent: {
+        ok: false,
+        targetId: target.id,
+        command: options.commandName,
+        reasonCode: 'ELICITATION_UNSUPPORTED_IN_TASK',
+        reason,
+      },
+      isError: true,
     };
   }
 
@@ -487,7 +568,9 @@ export function createHestiaExecutor(options: CreateHestiaExecutorOptions): Hest
       confirmationToken,
       mcpContext,
     } = options;
-    const clientSupportsElicitation = mcpContext?.clientSupportsElicitation === true;
+    const isTask = mcpContext?.isTask === true || isInTaskContext();
+    const clientSupportsElicitation =
+      mcpContext?.clientSupportsElicitation === true && !isTask;
 
     if (clientSupportsElicitation) {
       const respView = inputResponse(mcpContext?.inputResponses, 'confirm');
@@ -562,17 +645,20 @@ export function createHestiaExecutor(options: CreateHestiaExecutorOptions): Hest
     }
 
     if (!target.policy.allowNonInteractiveConfirm) {
-      const reason = `Command "${binding.commandName}" (${binding.risk}) requires an MCP client supporting human-in-the-loop elicitation. Set HESTIACP_ALLOW_NON_INTERACTIVE_CONFIRM=true only for explicitly supervised automation.`;
+      const reasonCode = isTask ? 'ELICITATION_UNSUPPORTED_IN_TASK' : 'ELICITATION_REQUIRED';
+      const reason = isTask
+        ? `Interactive elicitation is not supported inside asynchronous tasks for ${binding.risk} command "${binding.commandName}"; run the tool synchronously via tools/call or enable HESTIACP_ALLOW_NON_INTERACTIVE_CONFIRM=true with confirm=true and a 2-step confirmationToken.`
+        : `Command "${binding.commandName}" (${binding.risk}) requires an MCP client supporting human-in-the-loop elicitation. Set HESTIACP_ALLOW_NON_INTERACTIVE_CONFIRM=true only for explicitly supervised automation.`;
       return {
-        decision: 'elicitation_required',
-        reasonCode: 'ELICITATION_REQUIRED',
+        decision: isTask ? 'deny' : 'elicitation_required',
+        reasonCode,
         failureResult: {
           content: [{ type: 'text', text: reason }],
           structuredContent: {
             ok: false,
             targetId: target.id,
             command: binding.commandName,
-            reasonCode: 'ELICITATION_REQUIRED',
+            reasonCode,
             reason,
             detectedVersion,
             ...(versionDriftWarning ? { versionDriftWarning } : {}),
@@ -678,8 +764,25 @@ export function createHestiaExecutor(options: CreateHestiaExecutorOptions): Hest
       const commandTrimmed = input.commandName.trim();
       const toolLabel = input.toolName ?? commandTrimmed;
       const catalogCommand = getCommand(commandTrimmed);
+      const effectiveSignal =
+        input.signal ?? input.mcpContext?.signal ?? getCurrentAbortSignal();
 
-      const resolved = await resolveTargetTransportInternal(input.targetId, input.commandName);
+      const preTaskDenied = checkPreTaskElicitationDenied({
+        targetId: input.targetId,
+        commandName: commandTrimmed,
+        risk: catalogCommand?.risk ?? input.expectedRisk,
+        dryRun: input.dryRun,
+        mcpContext: input.mcpContext,
+      });
+      if (preTaskDenied) {
+        return preTaskDenied;
+      }
+
+      const resolved = await resolveTargetTransportInternal(
+        input.targetId,
+        input.commandName,
+        effectiveSignal,
+      );
       if (!resolved.ok) {
         const requestedTarget = input.targetId?.trim() || registry.getDefaultTargetId();
         recordAuditEventSafe({
@@ -811,7 +914,9 @@ export function createHestiaExecutor(options: CreateHestiaExecutorOptions): Hest
       const redactedPreview = redactText(rawPreview.posixCommandPreview, allSecrets);
       const isHighRisk =
         invocation.command.risk === 'destructive' || invocation.command.risk === 'system';
-      const clientSupportsElicitation = input.mcpContext?.clientSupportsElicitation === true;
+      const isTask = input.mcpContext?.isTask === true || isInTaskContext();
+      const clientSupportsElicitation =
+        input.mcpContext?.clientSupportsElicitation === true && !isTask;
 
       const highRiskBinding: OperationBinding | undefined = isHighRisk
         ? {
@@ -915,14 +1020,20 @@ export function createHestiaExecutor(options: CreateHestiaExecutorOptions): Hest
             // Ignore progress notification failures.
           }
         }
-        const result = await transport.execute({
-          targetId: invocation.targetId,
-          command: invocation.command,
-          args: invocation.args,
-          redactedArgs: safeRedactedArgs,
-          timeoutMs: invocation.timeoutMs,
-          maxOutputBytes: invocation.maxOutputBytes,
-        });
+        if (effectiveSignal?.aborted) {
+          throw new Error(`Command ${invocation.command.name} aborted before transport execution.`);
+        }
+        const result = await runWithAbortSignal(effectiveSignal, () =>
+          transport.execute({
+            targetId: invocation.targetId,
+            command: invocation.command,
+            args: invocation.args,
+            redactedArgs: safeRedactedArgs,
+            timeoutMs: invocation.timeoutMs,
+            maxOutputBytes: invocation.maxOutputBytes,
+            ...(effectiveSignal ? { signal: effectiveSignal } : {}),
+          } as ExecutionRequest),
+        );
         if (emitProgress) {
           try {
             await reportProgress!(
@@ -1007,10 +1118,24 @@ export function createHestiaExecutor(options: CreateHestiaExecutorOptions): Hest
       const commandLabel = input.definition.name;
       const toolLabel = input.toolName ?? `overlay:${commandLabel}`;
       const risk = input.definition.risk;
+      const effectiveSignal =
+        input.signal ?? input.mcpContext?.signal ?? getCurrentAbortSignal();
+
+      const preTaskDenied = checkPreTaskElicitationDenied({
+        targetId: input.targetId,
+        commandName: commandLabel,
+        risk,
+        dryRun: input.dryRun,
+        mcpContext: input.mcpContext,
+      });
+      if (preTaskDenied) {
+        return preTaskDenied;
+      }
 
       const resolved = await resolveTargetTransportInternal(
         input.targetId,
         commandLabel,
+        effectiveSignal,
       );
       if (!resolved.ok) {
         const requestedTarget = input.targetId?.trim() || registry.getDefaultTargetId();
@@ -1184,10 +1309,11 @@ export function createHestiaExecutor(options: CreateHestiaExecutorOptions): Hest
             }
           : undefined;
 
+      const isTask = input.mcpContext?.isTask === true || isInTaskContext();
       if (input.dryRun) {
         const issued =
           highRiskBinding &&
-          !input.mcpContext?.clientSupportsElicitation &&
+          (!input.mcpContext?.clientSupportsElicitation || isTask) &&
           target.policy.allowNonInteractiveConfirm
             ? confirmationManager.issueToken(highRiskBinding)
             : undefined;
@@ -1263,14 +1389,20 @@ export function createHestiaExecutor(options: CreateHestiaExecutorOptions): Hest
             // Ignore progress notification failures.
           }
         }
-        const result = await transport.executeOverlayCommand({
-          targetId: target.id,
-          name: input.definition.name,
-          binaryPath: input.definition.binaryPath,
-          args,
-          timeoutMs,
-          maxOutputBytes: target.policy.maxOutputBytes,
-        });
+        if (effectiveSignal?.aborted) {
+          throw new Error(`Overlay command ${input.definition.name} aborted before transport execution.`);
+        }
+        const result = await runWithAbortSignal(effectiveSignal, () =>
+          transport.executeOverlayCommand!({
+            targetId: target.id,
+            name: input.definition.name,
+            binaryPath: input.definition.binaryPath,
+            args,
+            timeoutMs,
+            maxOutputBytes: target.policy.maxOutputBytes,
+            ...(effectiveSignal ? { signal: effectiveSignal } : {}),
+          } as OverlayExecutionRequest),
+        );
         if (emitProgress) {
           try {
             await reportProgress!(
@@ -1453,8 +1585,25 @@ export function createHestiaExecutor(options: CreateHestiaExecutorOptions): Hest
       const startedAt = Date.now();
       const argsHash = computeArgsHash(input.args);
       const toolLabel = input.toolName ?? `toolkit:${input.scriptName}`;
+      const effectiveSignal =
+        input.signal ?? input.mcpContext?.signal ?? getCurrentAbortSignal();
 
-      const resolved = await resolveTargetTransportInternal(input.targetId, input.scriptName);
+      const preTaskDenied = checkPreTaskElicitationDenied({
+        targetId: input.targetId,
+        commandName: input.scriptName,
+        risk: input.risk,
+        dryRun: input.dryRun,
+        mcpContext: input.mcpContext,
+      });
+      if (preTaskDenied) {
+        return preTaskDenied;
+      }
+
+      const resolved = await resolveTargetTransportInternal(
+        input.targetId,
+        input.scriptName,
+        effectiveSignal,
+      );
       if (!resolved.ok) {
         const requestedTarget = input.targetId?.trim() || registry.getDefaultTargetId();
         recordAuditEventSafe({
@@ -1627,10 +1776,11 @@ export function createHestiaExecutor(options: CreateHestiaExecutorOptions): Hest
             }
           : undefined;
 
+      const isTask = input.mcpContext?.isTask === true || isInTaskContext();
       if (input.dryRun) {
         const issued =
           highRiskBinding &&
-          !input.mcpContext?.clientSupportsElicitation &&
+          (!input.mcpContext?.clientSupportsElicitation || isTask) &&
           target.policy.allowNonInteractiveConfirm
             ? confirmationManager.issueToken(highRiskBinding)
             : undefined;
@@ -1704,13 +1854,18 @@ export function createHestiaExecutor(options: CreateHestiaExecutorOptions): Hest
       }
 
       try {
-        const detection = await detectToolkitCapabilities({
-          targetId: target.id,
-          transport,
-          detectedVersion,
-          timeoutMs: target.policy.timeoutMs,
-          secrets,
-        });
+        if (effectiveSignal?.aborted) {
+          throw new Error(`Toolkit script ${input.scriptName} aborted before execution.`);
+        }
+        const detection = await runWithAbortSignal(effectiveSignal, () =>
+          detectToolkitCapabilities({
+            targetId: target.id,
+            transport,
+            detectedVersion,
+            timeoutMs: target.policy.timeoutMs,
+            secrets,
+          }),
+        );
 
         if (!detection.installedScripts.includes(input.scriptName)) {
           const reason = `Companion script "${input.scriptName}" is not installed in ${target.binDir} on target "${target.id}". Install webxtekstudio/hestiacp-toolkit on the host to enable this tool.`;
@@ -1752,13 +1907,19 @@ export function createHestiaExecutor(options: CreateHestiaExecutorOptions): Hest
           }
         }
 
-        const result = await transport.executeToolkitCommand({
-          targetId: target.id,
-          scriptName: input.scriptName,
-          args: input.args,
-          timeoutMs,
-          maxOutputBytes: target.policy.maxOutputBytes,
-        });
+        if (effectiveSignal?.aborted) {
+          throw new Error(`Toolkit script ${input.scriptName} aborted before transport execution.`);
+        }
+        const result = await runWithAbortSignal(effectiveSignal, () =>
+          transport.executeToolkitCommand!({
+            targetId: target.id,
+            scriptName: input.scriptName,
+            args: input.args,
+            timeoutMs,
+            maxOutputBytes: target.policy.maxOutputBytes,
+            ...(effectiveSignal ? { signal: effectiveSignal } : {}),
+          } as ToolkitExecutionRequest),
+        );
 
         if (input.mcpContext?.reportProgress) {
           try {

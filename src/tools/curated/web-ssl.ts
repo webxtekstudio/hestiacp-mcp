@@ -40,6 +40,13 @@ const WEB_SSL_TOOLS: readonly CuratedToolDefinition[] = [
     description: 'List available PHP-FPM / backend templates installed on the HestiaCP server via v-list-web-templates-backend.',
     commandName: 'v-list-web-templates-backend',
   },
+  {
+    kind: 'none',
+    name: 'hestia_list_web_proxy_templates',
+    title: 'List Web Proxy Templates',
+    description: 'List available Nginx reverse-proxy templates installed on the HestiaCP server via v-list-web-templates-proxy.',
+    commandName: 'v-list-web-templates-proxy',
+  },
 ];
 
 /**

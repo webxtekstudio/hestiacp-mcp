@@ -26,6 +26,10 @@ const JSON_SECRET_PATTERN = new RegExp(
   'gi',
 );
 
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 function collectSecretVariants(extraSecrets: readonly string[] | undefined): string[] {
   if (!extraSecrets || extraSecrets.length === 0) {
     return [];
@@ -42,6 +46,10 @@ function collectSecretVariants(extraSecrets: readonly string[] | undefined): str
     if (typeof raw !== 'string') continue;
     if (raw.length < 3) continue;
     addVariant(raw);
+    const posixEscaped = raw.replaceAll("'", "'\\''");
+    if (posixEscaped !== raw) {
+      addVariant(posixEscaped);
+    }
     try {
       const encoded = encodeURIComponent(raw);
       if (encoded !== raw) {
@@ -64,6 +72,62 @@ function collectSecretVariants(extraSecrets: readonly string[] | undefined): str
 }
 
 /**
+ * Redacts 1-2 character secrets only in explicit argument/key-value delimiters
+ * so short secrets do not corrupt unrelated output tokens.
+ */
+function redactShortSecrets(
+  text: string,
+  extraSecrets: readonly string[] | undefined,
+): string {
+  if (!extraSecrets || extraSecrets.length === 0) {
+    return text;
+  }
+
+  let output = text;
+  for (const raw of extraSecrets) {
+    if (typeof raw !== 'string' || raw.length === 0 || raw.length >= 3) {
+      continue;
+    }
+
+    const posixEscaped = raw.replaceAll("'", "'\\''");
+    const quotedTokenRegex = new RegExp(
+      `(^|\\s)'${escapeRegExp(posixEscaped)}'(?=$|\\s|[,;])`,
+      'g',
+    );
+    output = output.replace(quotedTokenRegex, `$1'${REDACTED_MARKER}'`);
+
+    const encodedVariants = new Set<string>([raw]);
+    try {
+      encodedVariants.add(encodeURIComponent(raw));
+      encodedVariants.add(new URLSearchParams({ v: raw }).toString().slice(2));
+    } catch {
+      // Ignore malformed surrogate sequences.
+    }
+
+    const argPattern = [...encodedVariants]
+      .filter((v) => v.length > 0)
+      .sort((a, b) => b.length - a.length)
+      .map(escapeRegExp)
+      .join('|');
+    if (argPattern.length > 0) {
+      const apiArgRegex = new RegExp(
+        `(\\barg\\d+=)(?:${argPattern})(?=&|\\s|$)`,
+        'g',
+      );
+      output = output.replace(apiArgRegex, `$1${REDACTED_MARKER}`);
+    }
+
+    const kvPosixRegex = new RegExp(
+      `(\\b(?:${SECRET_KEY_NAMES})[ \\t]*[:=][ \\t]*)'${escapeRegExp(posixEscaped)}'`,
+      'gi',
+    );
+    output = output.replace(kvPosixRegex, `$1'${REDACTED_MARKER}'`);
+  }
+
+  return output;
+}
+
+/**
  * Redacts explicit secret values and common credential patterns from text.
  */
 export function redactText(
@@ -79,6 +143,7 @@ export function redactText(
   for (const secret of collectSecretVariants(extraSecrets)) {
     output = output.replaceAll(secret, REDACTED_MARKER);
   }
+  output = redactShortSecrets(output, extraSecrets);
 
   output = output.replace(PEM_BLOCK_PATTERN, REDACTED_MARKER);
   output = output.replace(OTPAUTH_PATTERN, REDACTED_MARKER);

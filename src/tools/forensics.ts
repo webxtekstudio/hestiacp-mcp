@@ -1,5 +1,6 @@
 import type { McpServer, ToolAnnotations } from '@modelcontextprotocol/server';
 import { z } from 'zod';
+import { TOOL_OUTPUT_SCHEMAS } from '../protocol/output-schemas.js';
 import { redactError, redactText } from '../security/redact.js';
 import { DIAGNOSTIC_LOG_IDS, type DiagnosticLogId } from '../security/types.js';
 import { validateArgValue } from '../security/validators.js';
@@ -10,6 +11,10 @@ import {
   DOCROOT_EXPOSURE_TOOL_COUNT,
   registerDocrootExposureTool,
 } from './host/docroot-exposure.js';
+import {
+  PHP_ERROR_DIGEST_TOOL_COUNT,
+  registerPhpErrorDigestTool,
+} from './host/php-error-digest.js';
 import {
   registerWebTemplateAuditTool,
   WEB_TEMPLATE_AUDIT_TOOL_COUNT,
@@ -32,7 +37,10 @@ import {
 registerOpsProbes();
 
 export const FORENSICS_TOOL_COUNT =
-  8 + DOCROOT_EXPOSURE_TOOL_COUNT + WEB_TEMPLATE_AUDIT_TOOL_COUNT;
+  8 +
+  DOCROOT_EXPOSURE_TOOL_COUNT +
+  WEB_TEMPLATE_AUDIT_TOOL_COUNT +
+  PHP_ERROR_DIGEST_TOOL_COUNT;
 
 const FORENSICS_READ_ANNOTATIONS: ToolAnnotations = {
   readOnlyHint: true,
@@ -1243,6 +1251,7 @@ export function registerForensicsTools(
           .describe('Optional domain to summarize (otherwise aggregates recent lines across domain access logs).'),
         targetId: targetIdField,
       }),
+      outputSchema: TOOL_OUTPUT_SCHEMAS.hestia_web_attack_digest,
       annotations: FORENSICS_READ_ANNOTATIONS,
     },
     async ({ domain, targetId }) => {
@@ -1323,6 +1332,7 @@ export function registerForensicsTools(
               detectedVersion,
               ...(versionDriftWarning ? { versionDriftWarning } : {}),
             },
+            ...(accessRes.ok ? {} : { isError: true }),
           };
         }
 
@@ -1608,4 +1618,5 @@ export function registerForensicsTools(
 
   registerDocrootExposureTool(server, executor);
   registerWebTemplateAuditTool(server, executor);
+  registerPhpErrorDigestTool(server, executor);
 }

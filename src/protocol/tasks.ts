@@ -5,23 +5,55 @@ import {
   type CreateTaskResult,
   type GetTaskPayloadResult,
   type GetTaskResult,
+  isInputRequiredResult,
   type ListTasksResult,
   type McpServer,
   ProtocolError,
   ProtocolErrorCode,
+  type RegisteredTool,
+  type ServerContext,
+  type StandardSchemaV1,
   type Task,
   type TaskStatus,
 } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import type { TargetRegistry } from '../config/target-registry.js';
 import { redactError, redactText } from '../security/redact.js';
+import { runWithTaskContext } from '../tools/mcp-context.js';
+import { runWithAbortSignal } from '../transport/ssh/semaphore.js';
 import { collectAllSecrets } from './logging.js';
 
 export const MAX_TASKS = 32;
 export const TASK_TTL_MS = 15 * 60 * 1000;
+export const MIN_TASK_TTL_MS = 1_000;
+export const MAX_TASK_TTL_MS = 3_600_000;
+export const DEFAULT_MAX_TOOL_INPUT_ELEMENTS = 32_768;
 const DEFAULT_POLL_INTERVAL_MS = 1_000;
 const LIST_PAGE_SIZE = 32;
 const FORBIDDEN_JSON_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const HIGH_RISK_TASK_TOOLS: ReadonlySet<string> = new Set([
+  'hestia_restore_user',
+  'hestia_restic_run_daily',
+]);
+
+export const LONG_RUNNING_TASK_TOOLS: ReadonlySet<string> = new Set([
+  'hestia_backup_user',
+  'hestia_backup_user_restic',
+  'hestia_restore_user',
+  'hestia_rebuild_user',
+  'hestia_dump_database',
+  'hestia_list_restic_files',
+  'hestia_verify_backups',
+  'hestia_security_audit',
+  'hestia_system_report',
+  'hestia_restic_export_tar',
+  'hestia_restic_run_daily',
+  'hestia_vhost_http_probe',
+  'hestia_fleet_health_matrix',
+  'hestia_disk_usage_breakdown',
+  'hestia_dns_alignment_audit',
+  'hestia_php_error_digest',
+]);
 
 const TaskStatusZod = z.enum([
   'working',
@@ -54,7 +86,108 @@ const TaskIdParamsZod = z.object({
   taskId: z.string().min(1),
 });
 
+const CreateTaskToolParamsZod = z.object({
+  name: z.string().min(1).max(128),
+  arguments: z.record(z.string(), z.unknown()).optional(),
+  ttl: z.number().int().positive().max(MAX_TASK_TTL_MS).optional(),
+});
+
+const CreateTaskResultZod = z.object({
+  task: TaskWireSchema,
+});
+
 const GetTaskPayloadResultZod = z.object({}).passthrough();
+
+interface RegisteredTaskToolEntry {
+  readonly name: string;
+  readonly handle: RegisteredTool;
+}
+
+function countToolInputElements(value: unknown, max: number): number {
+  let count = 0;
+  const stack: unknown[] = [value];
+  while (stack.length > 0) {
+    const node = stack.pop();
+    if (node === null || typeof node !== 'object') {
+      continue;
+    }
+    if (Array.isArray(node)) {
+      for (const child of node) {
+        count += 1;
+        if (count > max) {
+          return count;
+        }
+        if (child !== null && typeof child === 'object') {
+          stack.push(child);
+        }
+      }
+    } else {
+      for (const key in node) {
+        if (!Object.prototype.hasOwnProperty.call(node, key)) {
+          continue;
+        }
+        count += 1;
+        if (count > max) {
+          return count;
+        }
+        const child = (node as Record<string, unknown>)[key];
+        if (child !== null && typeof child === 'object') {
+          stack.push(child);
+        }
+      }
+    }
+  }
+  return count;
+}
+
+function resolveMaxToolInputElements(value: number | undefined): number | undefined {
+  if (value === Infinity) {
+    return undefined;
+  }
+  if (value === undefined) {
+    return DEFAULT_MAX_TOOL_INPUT_ELEMENTS;
+  }
+  if (typeof value !== 'number' || Number.isNaN(value) || value < 1) {
+    throw new RangeError(
+      `maxToolInputElements must be a number of at least 1, or Infinity, got ${String(value)}`,
+    );
+  }
+  return value;
+}
+
+async function validateAgainstSchema(
+  schema: unknown,
+  value: unknown,
+): Promise<{ readonly ok: true; readonly data: unknown } | { readonly ok: false; readonly error: string }> {
+  if (schema === undefined || schema === null) {
+    return { ok: true, data: value };
+  }
+  const std = (schema as StandardSchemaV1<unknown, unknown>)['~standard'];
+  if (std && typeof std.validate === 'function') {
+    const outcome = await std.validate(value);
+    if (!outcome.issues) {
+      return { ok: true, data: outcome.value };
+    }
+    const messages = outcome.issues.map((issue) => {
+      const path =
+        issue.path && issue.path.length > 0
+          ? `${issue.path.map((p) => (typeof p === 'object' && p !== null && 'key' in p ? String(p.key) : String(p))).join('.')}: `
+          : '';
+      return `${path}${issue.message}`;
+    });
+    return { ok: false, error: messages.join('; ') };
+  }
+  if (typeof (schema as { safeParseAsync?: unknown }).safeParseAsync === 'function') {
+    const res = await (
+      schema as { safeParseAsync: (v: unknown) => Promise<{ success: boolean; data?: unknown; error?: { message: string } }> }
+    ).safeParseAsync(value);
+    if (res.success) {
+      return { ok: true, data: res.data };
+    }
+    return { ok: false, error: res.error?.message ?? 'Validation failed.' };
+  }
+  return { ok: true, data: value };
+}
 
 export interface TaskRunnerContext {
   readonly taskId: string;
@@ -76,6 +209,7 @@ export interface McpTaskManagerOptions {
   readonly maxTasks?: number;
   readonly defaultTtlMs?: number;
   readonly extraSecrets?: readonly string[];
+  readonly maxToolInputElements?: number;
 }
 
 interface ManagedTaskRecord {
@@ -84,6 +218,7 @@ interface ManagedTaskRecord {
   readonly secrets: readonly string[];
   readonly completionPromise: Promise<CallToolResult>;
   resolveCompletion: (result: CallToolResult) => void;
+  settled: boolean;
   payload?: CallToolResult;
   ttlTimer?: ReturnType<typeof setTimeout>;
   createdAtMs: number;
@@ -162,15 +297,19 @@ export class McpTaskManager {
   private readonly maxTasks: number;
   private readonly defaultTtlMs: number;
   private readonly extraSecrets: readonly string[];
+  private readonly maxToolInputElements: number | undefined;
   private readonly tasks = new Map<string, ManagedTaskRecord>();
+  private readonly unsettledTaskIds = new Set<string>();
+  private readonly registeredTaskTools = new Map<string, RegisteredTaskToolEntry>();
   private closed = false;
 
   constructor(server: McpServer, options: McpTaskManagerOptions = {}) {
     this.server = server;
     this.registry = options.registry;
     this.maxTasks = options.maxTasks ?? MAX_TASKS;
-    this.defaultTtlMs = options.defaultTtlMs ?? TASK_TTL_MS;
+    this.defaultTtlMs = Math.max(MIN_TASK_TTL_MS, options.defaultTtlMs ?? TASK_TTL_MS);
     this.extraSecrets = options.extraSecrets ?? [];
+    this.maxToolInputElements = resolveMaxToolInputElements(options.maxToolInputElements);
 
     if (!this.server.isConnected() && !this.server.server.getCapabilities().tasks) {
       this.server.server.registerCapabilities({
@@ -211,6 +350,14 @@ export class McpTaskManager {
     );
 
     this.server.server.setRequestHandler(
+      'tasks/create',
+      { params: CreateTaskToolParamsZod, result: CreateTaskResultZod },
+      async (params, ctx): Promise<CreateTaskResult> => {
+        return this.createToolTask(params.name, params.arguments ?? {}, ctx, params.ttl);
+      },
+    );
+
+    this.server.server.setRequestHandler(
       'tasks/cancel',
       { params: TaskIdParamsZod, result: TaskWireSchema },
       async (params): Promise<CancelTaskResult> => {
@@ -219,13 +366,201 @@ export class McpTaskManager {
     );
   }
 
+  /**
+   * Returns an McpServer-compatible Proxy that advertises `execution: { taskSupport: 'optional' }`
+   * on eligible long-running tools and captures their handlers for `tasks/create`.
+   */
+  wrapServer(
+    server: McpServer,
+    eligibleTools: ReadonlySet<string> = LONG_RUNNING_TASK_TOOLS,
+  ): McpServer {
+    return new Proxy(server, {
+      get: (target, prop, receiver) => {
+        if (prop === 'registerTool') {
+          return (
+            name: string,
+            config: Parameters<McpServer['registerTool']>[1],
+            cb: Parameters<McpServer['registerTool']>[2],
+          ): RegisteredTool => {
+            const isEligible = eligibleTools.has(name);
+            const handle = target.registerTool(name, config, cb);
+            if (isEligible) {
+              handle.execution = {
+                taskSupport: 'optional',
+                ...handle.execution,
+              };
+              this.registeredTaskTools.set(name, {
+                name,
+                handle,
+              });
+            }
+            return handle;
+          };
+        }
+        const value = Reflect.get(target, prop, receiver);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+  }
+
+  /**
+   * Validates inputs and launches an eligible registered tool as an asynchronous MCP task.
+   */
+  async createToolTask(
+    name: string,
+    rawArgs: Record<string, unknown> = {},
+    ctx?: ServerContext,
+    ttlMs?: number,
+  ): Promise<CreateTaskResult> {
+    const entry = this.registeredTaskTools.get(name);
+    const liveTools = (
+      this.server as unknown as { _registeredTools?: Record<string, RegisteredTool> }
+    )._registeredTools;
+    if (!entry || (liveTools && liveTools[name] !== entry.handle)) {
+      throw new ProtocolError(
+        ProtocolErrorCode.InvalidParams,
+        `Tool "${name}" is not registered or does not support asynchronous tasks.`,
+      );
+    }
+    if (!entry.handle.enabled) {
+      throw new ProtocolError(
+        ProtocolErrorCode.InvalidParams,
+        `Tool "${name}" is currently disabled.`,
+      );
+    }
+
+    if (
+      this.maxToolInputElements !== undefined &&
+      countToolInputElements(rawArgs, this.maxToolInputElements) > this.maxToolInputElements
+    ) {
+      throw new ProtocolError(
+        ProtocolErrorCode.InvalidParams,
+        `Invalid arguments for tool ${name}: arguments contain more than the maximum of ${this.maxToolInputElements} elements`,
+      );
+    }
+
+    const liveInputSchema = entry.handle.inputSchema;
+    const validatedInput = await validateAgainstSchema(liveInputSchema, rawArgs);
+    if (!validatedInput.ok) {
+      throw new ProtocolError(
+        ProtocolErrorCode.InvalidParams,
+        `Invalid arguments for tool ${name}: ${validatedInput.error}`,
+      );
+    }
+
+    const validatedRecord =
+      validatedInput.data && typeof validatedInput.data === 'object'
+        ? (validatedInput.data as Record<string, unknown>)
+        : undefined;
+    if (HIGH_RISK_TASK_TOOLS.has(name) && validatedRecord?.['dryRun'] !== true) {
+      const requestedTarget =
+        typeof validatedRecord?.['targetId'] === 'string' &&
+        validatedRecord['targetId'].trim().length > 0
+          ? validatedRecord['targetId'].trim()
+          : this.registry?.getDefaultTargetId();
+      const target = requestedTarget ? this.registry?.find(requestedTarget) : undefined;
+      if (target && target.policy.allowSystem && !target.policy.allowNonInteractiveConfirm) {
+        throw new ProtocolError(
+          ProtocolErrorCode.InvalidParams,
+          `Interactive elicitation is not supported inside asynchronous tasks for "${name}"; run the tool synchronously via tools/call or enable HESTIACP_ALLOW_NON_INTERACTIVE_CONFIRM=true with confirm=true and a 2-step confirmationToken.`,
+        );
+      }
+    }
+
+    return this.runAsTask(
+      async ({ signal, updateStatus }) => {
+        updateStatus(`Running ${name}`);
+        const baseMcpReq = ctx?.mcpReq;
+        const callbackCtx = {
+          ...(ctx ?? {}),
+          isTask: true,
+          signal,
+          mcpReq: {
+            ...(baseMcpReq ?? {}),
+            signal,
+            inputResponses: undefined,
+            droppedInputResponseKeys: undefined,
+            requestState: () => undefined,
+          },
+        } as unknown as ServerContext;
+
+        const liveExecutor = entry.handle.executor;
+        const liveOutputSchema = entry.handle.outputSchema;
+        const rawResult = await runWithTaskContext(() =>
+          liveExecutor(validatedInput.data, callbackCtx),
+        );
+        if (isInputRequiredResult(rawResult)) {
+          const reason =
+            'Interactive elicitation is not supported inside asynchronous tasks; run the tool synchronously via tools/call or enable HESTIACP_ALLOW_NON_INTERACTIVE_CONFIRM=true with confirm=true and a 2-step confirmationToken.';
+          return {
+            content: [{ type: 'text', text: reason }],
+            structuredContent: {
+              ok: false,
+              reasonCode: 'ELICITATION_UNSUPPORTED_IN_TASK',
+              reason,
+            },
+            isError: true,
+          };
+        }
+        if (liveOutputSchema && !rawResult.isError) {
+          if (rawResult.structuredContent === undefined) {
+            const reason = `Output validation error: Tool ${name} has an output schema but no structured content was provided.`;
+            return {
+              content: [{ type: 'text', text: reason }],
+              structuredContent: {
+                ok: false,
+                reasonCode: 'OUTPUT_VALIDATION_ERROR',
+                reason,
+              },
+              isError: true,
+            };
+          }
+          const validatedOutput = await validateAgainstSchema(
+            liveOutputSchema,
+            rawResult.structuredContent,
+          );
+          if (!validatedOutput.ok) {
+            const reason = `Output validation error: Invalid structured content for tool ${name}: ${validatedOutput.error}`;
+            return {
+              content: [{ type: 'text', text: reason }],
+              structuredContent: {
+                ok: false,
+                reasonCode: 'OUTPUT_VALIDATION_ERROR',
+                reason,
+              },
+              isError: true,
+            };
+          }
+        }
+        return rawResult;
+      },
+      {
+        label: `Tool ${name}`,
+        ...(ttlMs !== undefined ? { ttlMs } : {}),
+      },
+    );
+  }
+
   private pruneExpired(nowMs: number = Date.now()): void {
     for (const [taskId, record] of this.tasks.entries()) {
+      if (!isTerminalStatus(record.task.status) || !record.settled) {
+        continue;
+      }
       const ttl = record.task.ttl;
       if (ttl !== null && nowMs - record.lastUpdatedAtMs >= ttl) {
         this.deleteTaskRecord(taskId, record, 'Task expired after TTL.');
       }
     }
+  }
+
+  private getCapacityUsed(): number {
+    let used = this.tasks.size;
+    for (const taskId of this.unsettledTaskIds) {
+      if (!this.tasks.has(taskId)) {
+        used += 1;
+      }
+    }
+    return used;
   }
 
   private deleteTaskRecord(taskId: string, record: ManagedTaskRecord, reason: string): void {
@@ -252,31 +587,33 @@ export class McpTaskManager {
   }
 
   private evictIfAtCapacity(): void {
-    if (this.tasks.size < this.maxTasks) {
-      return;
-    }
-    let oldestTerminalId: string | undefined;
-    let oldestTerminalUpdatedAt = Number.POSITIVE_INFINITY;
+    while (this.getCapacityUsed() >= this.maxTasks) {
+      let oldestTerminalId: string | undefined;
+      let oldestTerminalUpdatedAt = Number.POSITIVE_INFINITY;
 
-    for (const [taskId, record] of this.tasks.entries()) {
-      if (isTerminalStatus(record.task.status) && record.lastUpdatedAtMs < oldestTerminalUpdatedAt) {
-        oldestTerminalUpdatedAt = record.lastUpdatedAtMs;
-        oldestTerminalId = taskId;
+      for (const [taskId, record] of this.tasks.entries()) {
+        if (
+          isTerminalStatus(record.task.status) &&
+          record.settled &&
+          record.lastUpdatedAtMs < oldestTerminalUpdatedAt
+        ) {
+          oldestTerminalUpdatedAt = record.lastUpdatedAtMs;
+          oldestTerminalId = taskId;
+        }
       }
-    }
 
-    if (oldestTerminalId) {
+      if (!oldestTerminalId) {
+        throw new ProtocolError(
+          ProtocolErrorCode.InternalError,
+          `Maximum active task limit (${this.maxTasks}) reached.`,
+        );
+      }
+
       const target = this.tasks.get(oldestTerminalId);
       if (target) {
         this.deleteTaskRecord(oldestTerminalId, target, 'Evicted due to task capacity.');
       }
-      return;
     }
-
-    throw new ProtocolError(
-      ProtocolErrorCode.InternalError,
-      `Maximum active task limit (${this.maxTasks}) reached.`,
-    );
   }
 
   private scheduleTtlExpiry(taskId: string, record: ManagedTaskRecord): void {
@@ -290,7 +627,7 @@ export class McpTaskManager {
     }
     record.ttlTimer = setTimeout(() => {
       const current = this.tasks.get(taskId);
-      if (current) {
+      if (current && isTerminalStatus(current.task.status) && current.settled) {
         this.deleteTaskRecord(taskId, current, 'Task expired after TTL.');
       }
     }, ttl);
@@ -324,7 +661,14 @@ export class McpTaskManager {
       ...this.extraSecrets,
       ...(options.extraSecrets ?? []),
     ]);
-    const ttl = options.ttlMs !== undefined ? Math.max(1, options.ttlMs) : this.defaultTtlMs;
+    const requestedTtl =
+      options.ttlMs !== undefined && Number.isFinite(options.ttlMs)
+        ? Math.trunc(options.ttlMs)
+        : undefined;
+    const ttl =
+      requestedTtl !== undefined
+        ? Math.max(MIN_TASK_TTL_MS, Math.min(MAX_TASK_TTL_MS, requestedTtl))
+        : this.defaultTtlMs;
     const pollInterval = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
     const nowIso = new Date(nowMs).toISOString();
     const initialStatusMessage = options.label
@@ -353,11 +697,13 @@ export class McpTaskManager {
       secrets,
       completionPromise,
       resolveCompletion,
+      settled: false,
       createdAtMs: nowMs,
       lastUpdatedAtMs: nowMs,
     };
 
     this.tasks.set(taskId, record);
+    this.unsettledTaskIds.add(taskId);
 
     const updateStatus = (statusMessage: string): void => {
       if (this.closed || isTerminalStatus(record.task.status)) {
@@ -372,69 +718,87 @@ export class McpTaskManager {
       };
     };
 
-    void Promise.resolve()
-      .then(() =>
-        runner({
-          taskId,
-          signal: abortController.signal,
-          updateStatus,
-        }),
-      )
-      .then(
-        (rawResult) => {
-          if (this.closed || isTerminalStatus(record.task.status) || abortController.signal.aborted) {
-            return;
-          }
-          const doneMs = Date.now();
-          const redacted = redactCallToolResult(rawResult, record.secrets);
-          const nextStatus: TaskStatus = redacted.isError ? 'failed' : 'completed';
-          const statusMsg =
-            nextStatus === 'failed'
-              ? redacted.content
-                  .filter((b): b is { type: 'text'; text: string } => b.type === 'text')
-                  .map((b) => b.text)
-                  .join(' ')
-                  .slice(0, 500) || 'Task failed.'
-              : record.task.statusMessage;
+    const onRejected = (error: unknown): void => {
+      if (this.closed || isTerminalStatus(record.task.status) || abortController.signal.aborted) {
+        return;
+      }
+      const doneMs = Date.now();
+      const redactedReason = redactError(error, record.secrets);
+      const failureResult: CallToolResult = {
+        content: [{ type: 'text', text: redactedReason }],
+        structuredContent: {
+          ok: false,
+          reasonCode: 'TASK_FAILED',
+          reason: redactedReason,
+        },
+        isError: true,
+      };
+      record.settled = true;
+      this.unsettledTaskIds.delete(taskId);
+      record.lastUpdatedAtMs = doneMs;
+      record.task = {
+        ...record.task,
+        status: 'failed',
+        lastUpdatedAt: new Date(doneMs).toISOString(),
+        statusMessage: redactedReason,
+      };
+      record.payload = failureResult;
+      record.resolveCompletion(failureResult);
+      this.scheduleTtlExpiry(taskId, record);
+    };
 
-          record.lastUpdatedAtMs = doneMs;
-          record.task = {
-            ...record.task,
-            status: nextStatus,
-            lastUpdatedAt: new Date(doneMs).toISOString(),
-            ...(statusMsg ? { statusMessage: statusMsg } : {}),
-          };
-          record.payload = redacted;
-          record.resolveCompletion(redacted);
-          this.scheduleTtlExpiry(taskId, record);
-        },
-        (error: unknown) => {
-          if (this.closed || isTerminalStatus(record.task.status) || abortController.signal.aborted) {
-            return;
-          }
-          const doneMs = Date.now();
-          const redactedReason = redactError(error, record.secrets);
-          const failureResult: CallToolResult = {
-            content: [{ type: 'text', text: redactedReason }],
-            structuredContent: {
-              ok: false,
-              reasonCode: 'TASK_FAILED',
-              reason: redactedReason,
-            },
-            isError: true,
-          };
-          record.lastUpdatedAtMs = doneMs;
-          record.task = {
-            ...record.task,
-            status: 'failed',
-            lastUpdatedAt: new Date(doneMs).toISOString(),
-            statusMessage: redactedReason,
-          };
-          record.payload = failureResult;
-          record.resolveCompletion(failureResult);
-          this.scheduleTtlExpiry(taskId, record);
-        },
-      );
+    void Promise.resolve()
+      .then(() => {
+        if (this.closed || isTerminalStatus(record.task.status) || abortController.signal.aborted) {
+          return undefined;
+        }
+        return runWithAbortSignal(abortController.signal, () =>
+          runner({
+            taskId,
+            signal: abortController.signal,
+            updateStatus,
+          }),
+        );
+      })
+      .then((rawResult) => {
+        if (
+          !rawResult ||
+          this.closed ||
+          isTerminalStatus(record.task.status) ||
+          abortController.signal.aborted
+        ) {
+          return;
+        }
+        const doneMs = Date.now();
+        const redacted = redactCallToolResult(rawResult, record.secrets);
+        const nextStatus: TaskStatus = redacted.isError ? 'failed' : 'completed';
+        const statusMsg =
+          nextStatus === 'failed'
+            ? redacted.content
+                .filter((b): b is { type: 'text'; text: string } => b.type === 'text')
+                .map((b) => b.text)
+                .join(' ')
+                .slice(0, 500) || 'Task failed.'
+            : record.task.statusMessage;
+
+        record.settled = true;
+        this.unsettledTaskIds.delete(taskId);
+        record.lastUpdatedAtMs = doneMs;
+        record.task = {
+          ...record.task,
+          status: nextStatus,
+          lastUpdatedAt: new Date(doneMs).toISOString(),
+          ...(statusMsg ? { statusMessage: statusMsg } : {}),
+        };
+        record.payload = redacted;
+        record.resolveCompletion(redacted);
+        this.scheduleTtlExpiry(taskId, record);
+      })
+      .catch(onRejected)
+      .finally(() => {
+        record.settled = true;
+        this.unsettledTaskIds.delete(taskId);
+      });
 
     return { ...record.task };
   }

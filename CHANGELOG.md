@@ -2,7 +2,26 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [1.1.0] - 2026-12-04
+
+### Added
+- **Async MCP Task Execution & Typed Output Schemas (`src/protocol/tasks.ts`, `src/protocol/output-schemas.ts`, `src/server.ts`, `src/transport/http-server.ts`):**
+  - Wired `McpTaskManager` via `wrapServer(server)` and `tasks/create` (`tasks/list`, `tasks/get`, `tasks/result`, `tasks/cancel`) across `16` long-running tools (`LONG_RUNNING_TASK_TOOLS`), automatically advertising `execution: { taskSupport: "optional" }` on stateful `stdio` (disabled in stateless per-request `--http`), enforcing `32_768` input element bounds, propagating `AbortSignal` cancellation into SSH/API transports with unsettled-runner capacity accounting, restricting TTL pruning to terminal tasks, preventing pre-task elicitation side effects, and guarding `onFulfilled` rejections.
+  - Expanded `TOOL_OUTPUT_SCHEMAS` from `13` to `22` tools by adding typed Zod `outputSchema` definitions for `hestia_health_snapshot`, `hestia_ssl_expiry_audit`, `hestia_mail_deliverability_audit`, `hestia_mariadb_health`, `hestia_vhost_http_probe`, `hestia_web_attack_digest`, `hestia_disk_usage_breakdown`, `hestia_dns_alignment_audit`, and `hestia_php_error_digest`.
+- **Curated HestiaCP Lifecycle, Web, Mail, DNS, DB & Restore Tools (`src/tools/curated/`, `src/security/validators.ts`, `src/security/redact.ts`, `src/cli/sudoers.ts`):**
+  - Added `3` curated read-only tools (`CURATED_TOOL_COUNT` `28` -> `31`): `hestia_list_web_proxy_templates` (`v-list-web-templates-proxy`), `hestia_get_mail_domain_dkim_dns` (`v-list-mail-domain-dkim-dns`), and `hestia_list_restic_files` (`v-list-user-files-restic`), plus matching literal entries in `generateLiteralSudoers()` and `examples/sudoers.hestiacp-mcp.example` (including explicit `""` on zero-argument rules and tightened read formats).
+  - Added `13` curated write tools (`WRITE_CURATED_TOOL_COUNT` `17` -> `30`): `hestia_add_user`, `hestia_set_user_suspension`, `hestia_change_user_package`, `hestia_change_web_domain_proxy_tpl`, `hestia_enable_web_domain_ssl_policy`, `hestia_purge_nginx_cache`, `hestia_add_web_domain_redirect`, `hestia_add_mail_account_alias`, `hestia_change_mail_account_password`, `hestia_set_mail_account_suspension`, `hestia_add_dns_domain`, `hestia_change_database_password`, and `hestia_dump_database` (with strict basename/compression, redirect/extensions, alias/package/template, and POSIX-escaped secret redaction hardening).
+  - Added `4` curated destructive tools (`DESTRUCTIVE_CURATED_TOOL_COUNT` `3` -> `7`): `hestia_disable_web_domain_ssl_policy`, `hestia_delete_web_domain_redirect`, `hestia_delete_mail_account_alias`, and `hestia_delete_mail_account`.
+  - Added `1` curated system tool (`SYSTEM_CURATED_TOOL_COUNT` `6` -> `7`): `hestia_restore_user` (`v-schedule-user-restore` / `v-restore-user`) with hardened archive filename and `udir` validation plus confirmation gating.
+- **SRE & Forensics Extensions + Hardening Advisor (`src/tools/serverops/`, `src/tools/host/php-error-digest.ts`, `src/advisor/`):**
+  - Added `hestia_disk_usage_breakdown` (`serverops` read-only: user/quota/mailbox attribution + SSH root FS, `/backup`, `/var/log`, MariaDB/PostgreSQL, `/home/*/backup` staging leftovers, and symlink-safe top backup archives with `du -x` / `timeout`).
+  - Added `hestia_dns_alignment_audit` (`serverops` read-only: public `A`/`AAAA`/`MX` exchange/`mail.<domain>` `A`+`AAAA`/RFC 8659 `issue`+`issuewild` `CAA` with parent-zone fallback cross-check against canonicalized host IPs and Cloudflare IPv4+IPv6 ranges, dual-stack mismatch detection, `lookup_error` vs `NXDOMAIN` separation, bounded enumeration concurrency, and per-audit `dns.Resolver` cancellation).
+  - Added `hestia_php_error_digest` (`forensics` read-only: PHP-FPM `pm.max_children` and domain PHP fatal/parse/memory/timeout digest over SSH with nonced markers, `set -f`, narrowed FastCGI timeout matching, and Apache `[client ...]` IP redaction).
+  - Added `HX-WEB-007` to `hestia_host_hardening_advisor` auditing reverse-proxy / Cloudflare real-IP trust (`set_real_ip_from`, `real_ip_header`, `real_ip_recursive`, `mod_remoteip` including `RemoteIPTrustedProxyList`) with semantic IPv4/IPv6 CIDR and split-world checks across Nginx and Apache independently.
+  - Updated surface totals to `36` (`minimal`), `37` (`dynamic` initial: `36` + `hestia_manage_toolsets`), `77` (`ops`), `88` (default read-only), `122` (`allowWrite`), and `154` (full opt-in).
+
+### Changed
+- Improved `SUDO_LITERAL_UNSUPPORTED` guidance in `hestia_host_ids_ban_control` to surface `hestia_harden_unban` (`v-harden-server --unban`) when unbanning CrowdSec decisions in SSH `sudo` mode.
 
 ## [1.0.2] - 2026-12-03
 

@@ -6,12 +6,12 @@
 
 | Profile / Env | Enabled Toolsets | Policy Flags | Total Tools |
 | :--- | :--- | :--- | :--- |
-| `HESTIACP_TOOLSETS=minimal` | `core`, `knowledge` (+ read meta-tools) | Read-only | `33` |
-| `HESTIACP_TOOLSETS=dynamic` | Starter: `core`, `knowledge` (+ `hestia_manage_toolsets`) | Read-only | `34` initial (toggles up to `83`) |
-| `HESTIACP_TOOLSETS=ops` | `core`, `diagnostics`, `forensics`, `serverops`, `host`, `upgrade`, `knowledge` (+ read meta-tools) | Read-only | `71` |
-| Default (`all`) | All toolsets (mutations gated off by default) | Read-only | `82` |
-| Default + `HESTIACP_ALLOW_WRITE=true` | All toolsets | `write` enabled | `103` |
-| Full Opt-In (`all`) | All toolsets | `write` + `destructive` + `system` | `130` |
+| `HESTIACP_TOOLSETS=minimal` | `core`, `knowledge` (+ read meta-tools) | Read-only | `36` |
+| `HESTIACP_TOOLSETS=dynamic` | Starter: `core`, `knowledge` (+ `hestia_manage_toolsets`) | Read-only | `37` initial (`36` + `hestia_manage_toolsets`, toggles up to `89`) |
+| `HESTIACP_TOOLSETS=ops` | `core`, `diagnostics`, `forensics`, `serverops`, `host`, `upgrade`, `knowledge` (+ read meta-tools) | Read-only | `77` |
+| Default (`all`) | All toolsets (mutations gated off by default) | Read-only | `88` |
+| Default + `HESTIACP_ALLOW_WRITE=true` | All toolsets | `write` enabled | `122` |
+| Full Opt-In (`all`) | All toolsets | `write` + `destructive` + `system` | `154` |
 
 Note: `overlay` registers up to `3` additional tools (`hestia_list_overlay_commands`, `hestia_run_overlay_command`, `hestia_read_overlay_status`) only when `HESTIACP_OVERLAY_DIR` defines commands or status files. In `dynamic` mode (`HESTIACP_TOOLSETS=dynamic` or `HESTIACP_DYNAMIC_TOOLSETS=true`), `hestia_manage_toolsets` is registered alongside `tools.listChanged: true` and can toggle pre-registered non-mutation toolsets at runtime without ever bypassing policy flags for `mutations`.
 
@@ -19,16 +19,16 @@ Note: `overlay` registers up to `3` additional tools (`hestia_list_overlay_comma
 
 ## Toolsets Overview
 
-### 1. `core` + Meta-Tools (28 Read, 26 Curated Mutations, 4+3 Meta-Tools, +1 Dynamic Control)
+### 1. `core` + Meta-Tools (31 Read, 44 Curated Mutations, 4+3 Meta-Tools, +1 Dynamic Control)
 
-**Curated Read-Only (`28` tools, always enabled in `minimal`, `dynamic`, `ops`, `all`):**
+**Curated Read-Only (`31` tools, always enabled in `minimal`, `dynamic`, `ops`, `all`):**
 - **System & Network (7):** `hestia_get_system_overview`, `hestia_list_services`, `hestia_get_sys_config`, `hestia_list_sys_ips`, `hestia_list_firewall_rules`, `hestia_list_firewall_bans`, `hestia_list_php_versions`
 - **Users (4):** `hestia_list_users`, `hestia_get_user`, `hestia_list_user_packages`, `hestia_get_user_stats`
-- **Web & SSL (5):** `hestia_list_web_domains`, `hestia_get_web_domain`, `hestia_get_web_domain_ssl`, `hestia_list_web_templates`, `hestia_list_web_backend_templates`
+- **Web & SSL (6):** `hestia_list_web_domains`, `hestia_get_web_domain`, `hestia_get_web_domain_ssl`, `hestia_list_web_templates`, `hestia_list_web_backend_templates`, `hestia_list_web_proxy_templates`
 - **DNS (2):** `hestia_list_dns_domains`, `hestia_list_dns_records`
-- **Mail & SSL (4):** `hestia_list_mail_domains`, `hestia_list_mail_accounts`, `hestia_get_mail_account` (`MD5` hash redacted), `hestia_get_mail_domain_ssl` (private key redacted)
+- **Mail & SSL (5):** `hestia_list_mail_domains`, `hestia_list_mail_accounts`, `hestia_get_mail_account` (`MD5` hash redacted), `hestia_get_mail_domain_ssl` (private key redacted), `hestia_get_mail_domain_dkim_dns`
 - **Databases & Cron (3):** `hestia_list_databases`, `hestia_get_db_status`, `hestia_list_cron_jobs`
-- **Backups (3):** `hestia_list_backups`, `hestia_list_restic_backups`, `hestia_list_backup_exclusions`
+- **Backups (4):** `hestia_list_backups`, `hestia_list_restic_backups`, `hestia_list_restic_files`, `hestia_list_backup_exclusions`
 
 **Catalog & Runtime Meta-Tools (`4` read always registered; `hestia_manage_toolsets` in dynamic mode; `3` mutation runners opt-in):**
 - `hestia_search_commands`: Search the 526-command HestiaCP catalog by keyword, domain, risk class, or blocked status.
@@ -40,10 +40,10 @@ Note: `overlay` registers up to `3` additional tools (`hestia_list_overlay_comma
 - `hestia_run_destructive` (`allowDestructive` + human confirmation): Execute `destructive`-classified catalog commands.
 - `hestia_run_system` (`allowSystem` + human confirmation): Execute `system`-classified catalog commands.
 
-**Curated Mutations (`26` tools, requires `mutations` toolset + matching policy flag):**
-- **Write (`17`, `allowWrite`):** `hestia_add_web_domain`, `hestia_add_web_domain_alias`, `hestia_add_letsencrypt_domain`, `hestia_rebuild_web_domain`, `hestia_suspend_web_domain`, `hestia_unsuspend_web_domain`, `hestia_change_web_domain_php`, `hestia_change_web_domain_tpl`, `hestia_add_dns_record`, `hestia_change_dns_record`, `hestia_add_mail_domain`, `hestia_add_mail_account`, `hestia_change_mail_account_quota`, `hestia_add_database`, `hestia_backup_user`, `hestia_backup_user_restic`, `hestia_rebuild_user`
-- **Destructive (`3`, `allowDestructive` + confirmation):** `hestia_delete_web_domain`, `hestia_delete_dns_record`, `hestia_delete_database`
-- **System (`6`, `allowSystem` + confirmation):** `hestia_restart_service`, `hestia_delete_firewall_ban`, `hestia_add_firewall_ban`, `hestia_add_cron_job`, `hestia_update_firewall`, `hestia_update_letsencrypt_ssl`
+**Curated Mutations (`44` tools, requires `mutations` toolset + matching policy flag):**
+- **Write (`30`, `allowWrite`):** `hestia_add_user`, `hestia_set_user_suspension`, `hestia_change_user_package`, `hestia_add_web_domain`, `hestia_add_web_domain_alias`, `hestia_add_letsencrypt_domain`, `hestia_rebuild_web_domain`, `hestia_suspend_web_domain`, `hestia_unsuspend_web_domain`, `hestia_change_web_domain_php`, `hestia_change_web_domain_tpl`, `hestia_change_web_domain_proxy_tpl`, `hestia_enable_web_domain_ssl_policy`, `hestia_purge_nginx_cache`, `hestia_add_web_domain_redirect`, `hestia_add_dns_domain`, `hestia_add_dns_record`, `hestia_change_dns_record`, `hestia_add_mail_domain`, `hestia_add_mail_account`, `hestia_add_mail_account_alias`, `hestia_change_mail_account_password`, `hestia_change_mail_account_quota`, `hestia_set_mail_account_suspension`, `hestia_add_database`, `hestia_change_database_password`, `hestia_dump_database`, `hestia_backup_user`, `hestia_backup_user_restic`, `hestia_rebuild_user`
+- **Destructive (`7`, `allowDestructive` + confirmation):** `hestia_delete_web_domain`, `hestia_disable_web_domain_ssl_policy`, `hestia_delete_web_domain_redirect`, `hestia_delete_dns_record`, `hestia_delete_mail_account_alias`, `hestia_delete_mail_account`, `hestia_delete_database`
+- **System (`7`, `allowSystem` + confirmation):** `hestia_restart_service`, `hestia_delete_firewall_ban`, `hestia_add_firewall_ban`, `hestia_add_cron_job`, `hestia_update_firewall`, `hestia_update_letsencrypt_ssl`, `hestia_restore_user`
 
 ---
 
@@ -58,7 +58,7 @@ Typed, shell-safe SSH tools for general Linux host administration and cross-sign
 - `hestia_host_network_inspect`: Inspect interfaces (`ip -br addr`), routes (`ip route`), listening sockets (`ss -tuln` without `-p`), and filtered `/etc/resolv.conf` (`nameserver`/`search`/`domain` lines).
 - `hestia_host_schedule_and_apt_inspect`: Inspect cron directory `stat` metadata (never raw cron contents), simulated `apt-get -s upgrade` counts, `apt-mark showhold`, last APT `End-Date`, and `/var/run/reboot-required` state.
 - `hestia_host_tls_audit`: Inspect local service TLS certificates on `:8083`, `:465`, `:587` (`-starttls smtp`), `:993`, and optional `:443` for a verified hosted domain using server-validated IP resolution (`127.0.0.1` fallback).
-- `hestia_host_hardening_advisor`: Native read-only hardening advisor evaluating correlated effective-state checks (`HX-<CAT>-NNN` across `SSH`, `KRN`, `FW`, `FS`, `PATCH`, `WEB`) using the target's `PlatformProfile` and `advisor.acceptedChecks`. Returns findings sorted by descending deterministic `riskScore` (`severity x exposure x exploitability`), evidence, `lockoutRisk` warnings, and 2-way remediations (toolkit command when `v-harden-server` is installed, else distro-specific manual steps). Linked to MCP App `ui://hestiacp/hardening-advisor.html`.
+- `hestia_host_hardening_advisor`: Native read-only hardening advisor evaluating correlated effective-state checks (`HX-<CAT>-NNN` across `SSH`, `KRN`, `FW`, `FS`, `PATCH`, `WEB`, including `HX-WEB-007` proxy real-IP / Cloudflare origin trust hygiene) using the target's `PlatformProfile` and `advisor.acceptedChecks`. Returns findings sorted by descending deterministic `riskScore` (`severity x exposure x exploitability`), evidence, `lockoutRisk` warnings, and 2-way remediations (toolkit command when `v-harden-server` is installed, else distro-specific manual steps). Linked to MCP App `ui://hestiacp/hardening-advisor.html`.
 - `hestia_host_access_inventory`: Audit login-shell accounts (`/etc/passwd`), `UID 0` accounts, `sudo`/`adm` group members, SSH `authorized_keys` SHA-256 fingerprints (`ssh-keygen -lf`, never raw key material), cross-user key reuse, keys missing `from=` restrictions, non-Hestia shell accounts, inactive accounts (`> 90` days), and top auth-failure source IPs cross-referenced against active Fail2Ban/CrowdSec bans.
 - `hestia_host_tuning_advisor`: Measure per-version PHP-FPM average RSS and `pm.max_children` exhaustion hits, calculate recommended `max_children` with memory headroom, compare MariaDB `innodb_buffer_pool_size` against data footprint, inspect swap/`vm.swappiness` and recent OOM kills, and check NTP sync (`timedatectl`).
 
@@ -70,7 +70,7 @@ Typed, shell-safe SSH tools for general Linux host administration and cross-sign
 
 ---
 
-### 3. `diagnostics`, `forensics` & `serverops` (27 Read-Only Tools)
+### 3. `diagnostics`, `forensics` & `serverops` (30 Read-Only Tools)
 
 - **`diagnostics` (`6` tools):**
   - `hestia_tail_log`: Tail logs from 17 allowlisted service, toolkit, and domain logs over SSH, rounding `lines` up to fixed literal buckets (`50 | 100 | 200 | 500`, returning `linesBucket`).
@@ -79,7 +79,7 @@ Typed, shell-safe SSH tools for general Linux host administration and cross-sign
   - `hestia_ssl_expiry_audit`: Audit web and mail TLS certificate expiration dates with private keys stripped.
   - `hestia_backup_freshness`: Analyze per-user backup RPO age from `v-list-user-backups`, highlight users with zero backups, classify local vs off-host/remote/B2/Restic backups, check latest Restic snapshot/verification state when toolkit scripts exist, and forecast days until `/backup` fills.
   - `hestia_backup_archive_inspect`: Inspect restore-readiness of a `/backup/<archiveName>` tarball (`tar` mode via `stat` and `tar -tf` bounded to 200 entries, never extracting files to disk) or `v-restic-manager --status` (`restic` mode, returning `RESTIC_NOT_INSTALLED` when absent). Reports `hasWebFiles`, `hasDatabaseDumps`, `hasMailData`, `hasCronData`, `hasDnsData`, `hasUserConfig`, and `restoreReady`.
-- **`forensics` (`10` tools):**
+- **`forensics` (`11` tools):**
   - `hestia_search_logs`: Bounded fixed-string (`grep -F -i`) search across allowlisted logs with line bucketing (`50 | 100 | 200 | 500`, returning `linesBucket`).
   - `hestia_cross_log_correlate`: Correlate an IP, domain, or fixed query across logs, firewall bans, CrowdSec, and Fail2Ban.
   - `hestia_security_posture`: Inspect `sshd -T`, explicit `sysctl -n` parameters, IPv6 firewall guard, and pending APT security upgrades.
@@ -87,16 +87,19 @@ Typed, shell-safe SSH tools for general Linux host administration and cross-sign
   - `hestia_fail2ban_jails`: Inspect active Fail2Ban jails and per-jail banned IPs.
   - `hestia_php_fpm_status`: Inspect active PHP-FPM services, worker `comm` counts, and INI limits.
   - `hestia_web_attack_digest`: Aggregate 5xx spikes, `wp-login.php`/`xmlrpc.php` probes, and top source IPs from access logs.
+  - `hestia_php_error_digest`: Aggregate PHP-FPM `pm.max_children` hits, PHP fatal/parse errors, `memory_limit` exhaustion, and FastCGI/execution timeouts across PHP-FPM and recent domain error logs over SSH using nonced probe markers and client IP redaction.
   - `hestia_wordpress_audit`: Metadata-only permissions, XML-RPC Nginx guard, exposed archive check, and server-side SHA-256 `duplicateSalts` detection (computes SHA-256 of `wp-config.php` salt lines on-host so zero salt secrets leave the server).
   - `hestia_docroot_exposure_scan`: Bounded metadata scan across user docroots for `.env*`, `.git/`, `*.sql`, `*.bak*`, `*.zip`/`*.tar.gz`, private keys, `root:root` files, and world-writable `.htaccess`, plus pinned-IP HTTP `HEAD` confirmation (`exposed` vs `present-but-blocked` vs `not-probed`, zero body reads, zero caller-supplied IPs).
   - `hestia_web_template_audit`: Audit per-domain `TPL`, `BACKEND`, and `PROXY` assignments against `/usr/local/hestia/data/templates/web`, list metadata-only custom Nginx/Apache/Snginx drop-in filenames under `/home/<user>/conf/web` (`find` maxdepth 2, never reading file contents), and classify `rebuildRisk` (`high` / `medium` / `low`).
-- **`serverops` (`11` tools):**
+- **`serverops` (`13` tools):**
   - `hestia_deep_host_diagnostics`: Inodes, mount flags, Linux PSI pressure, NTP sync, reboot-required state, 24h OOM kills, and `/var/log` size.
   - `hestia_threat_hunt_snapshot`: Metadata-only sockets, fileless/deleted executables, kernel-thread masquerade check, `/etc/ld.so.preload` stat, `/tmp` executables, PHP in `wp-content/uploads`, and 48h persistence changes.
   - `hestia_mail_deliverability_audit`: Exim paniclog size, frozen/queued counts, ClamAV signature freshness, SPF/DMARC/DKIM/MX, and IPv4 DNSBL checks.
   - `hestia_vhost_http_probe`: Batched, nonce-isolated HTTPS vhost probes (`VHOST_BATCH_SIZE = 8`, max 40 domains) pinning `--resolve <domain>:443:<verifiedHostIp>` (`127.0.0.1` fallback) without following redirects.
   - `hestia_mariadb_health`: Daemon liveness, connection utilization, slow queries, uptime, and 24h crash markers.
   - `hestia_postgres_health`: Check `pg_isready`, PostgreSQL version, active/total/`max_connections`, buffer cache hit ratio, and top 50 database sizes over SSH, or return `status: "not_installed"` (`POSTGRES_NOT_INSTALLED`) cleanly on MariaDB-only hosts.
+  - `hestia_disk_usage_breakdown`: Attribute server disk usage across HestiaCP users (web, DB, mail, home dirs, quotas), top mailboxes, and (over SSH) root filesystem, system directories (`/backup`, `/var/log`, MariaDB/PostgreSQL), `/home/*/backup` staging leftovers, and top backup archives.
+  - `hestia_dns_alignment_audit`: Cross-check hosted HestiaCP web/mail domains against public DNS (`A`, `AAAA`, `MX` exchange targets, `mail.<domain>` `A`/`AAAA`, and RFC 8659 `issue`/`issuewild` `CAA` with parent-zone fallback) and canonicalized server IPs to flag external/orphan records, partial dual-stack mismatches, Cloudflare IPv4/IPv6-proxied mail targets, DNS lookup errors (`ETIMEOUT`/`ESERVFAIL` distinguished from `NXDOMAIN`), and Let's Encrypt CAA blockers. Supports bounded enumeration concurrency, early `maxDomains` stop, and per-audit `dns.Resolver` cancellation via `AbortSignal` / `longRunningTimeoutMs`.
   - `hestia_fleet_health_matrix`: Bounded-concurrency multi-target reachability, version drift, services, and firewall bans. Linked to MCP App `ui://hestiacp/fleet-matrix.html`.
   - `hestia_recent_audit_events`: Inspect the bounded 200-entry redacted in-memory audit ledger.
   - `hestia_host_scorecard`: 0-100 deterministic health and hardening scorecard (`healthy` / `degraded` / `critical`) powered by the shared `hestia_host_hardening_advisor` engine + live service/resource telemetry (preserving `api-partial` fallback). Linked to MCP App `ui://hestiacp/scorecard.html`.
@@ -118,8 +121,8 @@ Typed, shell-safe SSH tools for general Linux host administration and cross-sign
 
 ## MCP Protocol v1.0 Capabilities
 
-- **Typed `outputSchema` (`TOOL_OUTPUT_SCHEMAS`):** Key JSON-returning tools (`hestia_get_capabilities`, `hestia_host_scorecard`, `hestia_host_hardening_advisor`, `hestia_ops_snapshot`, `hestia_ops_diff`, `hestia_fleet_health_matrix`, `hestia_docroot_exposure_scan`, `hestia_host_access_inventory`, `hestia_host_tuning_advisor`, `hestia_backup_freshness`, `hestia_backup_archive_inspect`, `hestia_web_template_audit`, `hestia_postgres_health`) expose Zod `outputSchema` definitions matching their `structuredContent`.
-- **MCP Tasks (`McpTaskManager`):** Supports `tasks/get`, `tasks/list`, `tasks/result`, and `tasks/cancel` for bounded asynchronous operation tracking (`MAX_TASKS = 32`, `TASK_TTL_MS = 15m`) with automatic secret redaction on task payloads and errors.
+- **Typed `outputSchema` (`TOOL_OUTPUT_SCHEMAS`, `22` tools):** Key JSON-returning tools (`hestia_get_capabilities`, `hestia_host_scorecard`, `hestia_host_hardening_advisor`, `hestia_ops_snapshot`, `hestia_ops_diff`, `hestia_fleet_health_matrix`, `hestia_docroot_exposure_scan`, `hestia_host_access_inventory`, `hestia_host_tuning_advisor`, `hestia_backup_freshness`, `hestia_backup_archive_inspect`, `hestia_web_template_audit`, `hestia_postgres_health`, `hestia_health_snapshot`, `hestia_ssl_expiry_audit`, `hestia_mail_deliverability_audit`, `hestia_mariadb_health`, `hestia_vhost_http_probe`, `hestia_web_attack_digest`, `hestia_disk_usage_breakdown`, `hestia_dns_alignment_audit`, `hestia_php_error_digest`) expose Zod `outputSchema` definitions matching their `structuredContent`.
+- **MCP Tasks (`McpTaskManager`):** Supports `tasks/create`, `tasks/get`, `tasks/list`, `tasks/result`, and `tasks/cancel` on stateful `stdio` sessions (disabled in stateless per-request `--http` mode) for bounded asynchronous operation tracking (`MAX_TASKS = 32`, `TASK_TTL_MS = 15m`) with `AbortSignal` cancellation propagation, `32_768` input element bounds, automatic secret redaction on task payloads and errors, synchronous input validation before task creation, and `execution: { taskSupport: "optional" }` advertised on 16 long-running tools (`LONG_RUNNING_TASK_TOOLS`: `hestia_backup_user`, `hestia_backup_user_restic`, `hestia_restore_user`, `hestia_rebuild_user`, `hestia_dump_database`, `hestia_list_restic_files`, `hestia_verify_backups`, `hestia_security_audit`, `hestia_system_report`, `hestia_restic_export_tar`, `hestia_restic_run_daily`, `hestia_vhost_http_probe`, `hestia_fleet_health_matrix`, `hestia_disk_usage_breakdown`, `hestia_dns_alignment_audit`, `hestia_php_error_digest`).
 - **MCP Logging (`McpLogBridge`):** Implements `logging/setLevel` across RFC 5424 levels (`debug`, `info`, `notice`, `warning`, `error`, `critical`, `alert`, `emergency`; default `warning`) and emits secret-redacted `notifications/message` events.
 
 ---

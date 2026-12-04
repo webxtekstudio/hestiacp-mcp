@@ -40,6 +40,14 @@ const MAIL_TOOLS: readonly CuratedToolDefinition[] = [
     commandName: 'v-list-mail-domain-ssl',
     redactPrivateKeys: true,
   },
+  {
+    kind: 'userDomain',
+    name: 'hestia_get_mail_domain_dkim_dns',
+    title: 'Get Mail Domain DKIM DNS Records',
+    description:
+      'Read DKIM public DNS TXT records for a specific mail domain via v-list-mail-domain-dkim-dns.',
+    commandName: 'v-list-mail-domain-dkim-dns',
+  },
 ];
 
 /**

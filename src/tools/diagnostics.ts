@@ -1,6 +1,7 @@
 import type { CallToolResult, McpServer, ToolAnnotations } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { getHestiaExitCode } from '../catalog/exit-codes.js';
+import { TOOL_OUTPUT_SCHEMAS } from '../protocol/output-schemas.js';
 import { redactError, redactText } from '../security/redact.js';
 import { DIAGNOSTIC_LOG_IDS } from '../security/types.js';
 import { validateArgValue } from '../security/validators.js';
@@ -524,6 +525,7 @@ export function registerDiagnosticTools(
       inputSchema: z.object({
         targetId: targetIdField,
       }),
+      outputSchema: TOOL_OUTPUT_SCHEMAS.hestia_health_snapshot,
       annotations: DIAGNOSTIC_READ_ANNOTATIONS,
     },
     async ({ targetId }) => {
@@ -773,6 +775,7 @@ export function registerDiagnosticTools(
           .describe('Maximum number of SSL-enabled domains to inspect (1-100, default 50).'),
         targetId: targetIdField,
       }),
+      outputSchema: TOOL_OUTPUT_SCHEMAS.hestia_ssl_expiry_audit,
       annotations: DIAGNOSTIC_READ_ANNOTATIONS,
     },
     async ({ user, warnDays, includeMail, maxDomains, targetId }, ctx) => {

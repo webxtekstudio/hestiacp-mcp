@@ -3,6 +3,8 @@ import { Client, InMemoryTransport } from '@modelcontextprotocol/client';
 import { McpServer } from '@modelcontextprotocol/server';
 import { afterEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
+import { TargetRegistry } from '../src/config/target-registry.js';
+import { createHestiaMcpServer } from '../src/server.js';
 import {
   MAX_HTTP_REQUEST_BODY_BYTES,
   startHttpMcpServer,
@@ -412,6 +414,69 @@ describe('Stateless Streamable HTTP MCP Transport', () => {
         MCP_APP_URIS.fleetMatrix,
       ]),
     );
+  });
+
+  it('disables tasks capability, taskSupport metadata, and tasks/* methods in stateless HTTP mode (V-11)', async () => {
+    const registry = TargetRegistry.fromEnv({});
+    const srv = await startHttpMcpServer({
+      host: '127.0.0.1',
+      port: 0,
+      authToken: TEST_AUTH_TOKEN,
+      createServer: () => createHestiaMcpServer({ registry }),
+    });
+    servers.push(srv);
+
+    const postRpc = async (id: number, method: string, params: Record<string, unknown>) => {
+      const res = await fetch(`${srv.url}/mcp`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json, text/event-stream',
+          Authorization: `Bearer ${TEST_AUTH_TOKEN}`,
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
+      });
+      const ct = res.headers.get('content-type') ?? '';
+      const raw = await res.text();
+      const msgs = ct.includes('text/event-stream')
+        ? parseSseJsonMessages(raw)
+        : [JSON.parse(raw) as Record<string, unknown>];
+      return { status: res.status, message: msgs.find((m) => m['id'] === id) };
+    };
+
+    const init = await postRpc(1, 'initialize', {
+      protocolVersion: '2025-11-25',
+      capabilities: {},
+      clientInfo: { name: 'http-test', version: '1.0.0' },
+    });
+    expect(init.status).toBe(200);
+    const initCaps = (init.message?.['result'] as { capabilities?: Record<string, unknown> })
+      ?.capabilities;
+    expect(initCaps?.['tasks']).toBeUndefined();
+
+    const toolsList = await postRpc(2, 'tools/list', {});
+    expect(toolsList.status).toBe(200);
+    const listedTools =
+      (toolsList.message?.['result'] as {
+        tools?: Array<{ name: string; execution?: Record<string, unknown> }>;
+      })?.tools ?? [];
+    expect(listedTools.length).toBeGreaterThan(0);
+    for (const tool of listedTools) {
+      expect(tool.execution?.['taskSupport']).toBeUndefined();
+    }
+
+    const tasksList = await postRpc(3, 'tasks/list', {});
+    expect((tasksList.message?.['error'] as { code?: number })?.code).toBe(-32601);
+
+    const tasksCreate = await postRpc(4, 'tasks/create', {
+      name: 'hestia_fleet_health_matrix',
+      arguments: {},
+    });
+    expect((tasksCreate.message?.['error'] as { code?: number })?.code).toBe(-32601);
+
+    const noTasksServer = createHestiaMcpServer({ registry, enableTasks: false });
+    expect(noTasksServer.server.getCapabilities().tasks).toBeUndefined();
+    await noTasksServer.close();
   });
 });
 

@@ -1103,7 +1103,7 @@ export const GENERATED_CATALOG: CommandCatalog = {
           "name": "ALIAS",
           "position": 4,
           "required": true,
-          "type": "domain"
+          "type": "identifier"
         }
       ],
       "minArgs": 4,
@@ -6146,7 +6146,7 @@ export const GENERATED_CATALOG: CommandCatalog = {
           "name": "ALIAS",
           "position": 4,
           "required": true,
-          "type": "domain"
+          "type": "identifier"
         }
       ],
       "minArgs": 4,

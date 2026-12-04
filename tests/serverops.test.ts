@@ -149,13 +149,15 @@ describe('serverops read-only tools', () => {
     return { client };
   }
 
-  it('registers all 11 ServerOps tools with readOnlyHint annotations', async () => {
+  it('registers all 13 ServerOps tools with readOnlyHint annotations', async () => {
     const { client } = await setupSshServerOps(() => ({ exitCode: 0, stdout: '', stderr: '' }));
     const listed = await client.listTools();
     expect(listed.tools).toHaveLength(SERVEROPS_TOOL_COUNT);
-    expect(SERVEROPS_TOOL_COUNT).toBe(11);
+    expect(SERVEROPS_TOOL_COUNT).toBe(13);
     expect(listed.tools.map((t) => t.name).sort()).toEqual([
       'hestia_deep_host_diagnostics',
+      'hestia_disk_usage_breakdown',
+      'hestia_dns_alignment_audit',
       'hestia_fleet_health_matrix',
       'hestia_host_scorecard',
       'hestia_mail_deliverability_audit',
@@ -1433,5 +1435,42 @@ describe('serverops read-only tools', () => {
     };
     expect(sc.findings.some((f) => f.id === 'HX-SSH-002')).toBe(false);
     expect(sc.score).toBe(100);
+  });
+
+  it('hestia_mail_deliverability_audit converts negative sentinel values to null so outputSchema .nonnegative() passes (V-23)', async () => {
+    const { client } = await setupSshServerOps((cmd) => {
+      if (cmd.includes('---PANICLOG_BYTES---')) {
+        return {
+          exitCode: 0,
+          stdout: [
+            '---PANICLOG_BYTES---',
+            '-1',
+            '---EXIM_FROZEN---',
+            '-2',
+            '---EXIM_QUEUE---',
+            '-3',
+            '---CLAMAV_MTIME---',
+            '-1',
+            '---HOST_IPS---',
+            '127.0.0.1 203.0.113.10',
+          ].join('\n'),
+          stderr: '',
+        };
+      }
+      return { exitCode: 0, stdout: '', stderr: '' };
+    });
+
+    const res = await client.callTool({
+      name: 'hestia_mail_deliverability_audit',
+      arguments: { checkRbl: false },
+    });
+    expect(res.isError).not.toBe(true);
+    expect(res.structuredContent).toMatchObject({
+      ok: true,
+      paniclogBytes: null,
+      eximFrozenCount: null,
+      eximQueueCount: null,
+      clamavDbAgeDays: null,
+    });
   });
 });

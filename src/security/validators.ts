@@ -1,5 +1,9 @@
 import { isIPv6 } from 'node:net';
 import { z } from 'zod';
+import {
+  type CatalogArgValidatorName,
+  getCommandArgValidatorOverride,
+} from '../catalog/overrides.js';
 import type { ArgSpec, ArgType, CommandSpec } from '../catalog/types.js';
 import { REDACTED_MARKER } from './redact.js';
 import type { ValidatedArg } from './types.js';
@@ -19,6 +23,31 @@ const SNAPSHOT_ID_REGEX = /^(?:latest|[a-fA-F0-9]{6,64})$/;
 const IDENTIFIER_REGEX = /^[a-zA-Z0-9_.*@/][a-zA-Z0-9_.*@/:,+-]{0,127}$/;
 const PORT_SINGLE_REGEX = /^[1-9][0-9]{0,4}$/;
 const PORT_RANGE_REGEX = /^([1-9][0-9]{0,4})-([1-9][0-9]{0,4})$/;
+
+export const DUMP_FILE_BASENAME_REGEX = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
+export const DUMP_COMPRESSION_VALUES = [
+  'gzip',
+  'zstd',
+  'bzip2',
+  'xz',
+  '1',
+  '2',
+  '3',
+  '4',
+  '5',
+  '6',
+  '7',
+  '8',
+  '9',
+] as const;
+export const PROXY_EXTENSIONS_REGEX = /^[a-zA-Z0-9]+(?:,[a-zA-Z0-9]+)*$/;
+export const MAIL_LOCAL_PART_REGEX = /^[a-zA-Z0-9][a-zA-Z0-9._+-]{0,127}$/;
+export const TEMPLATE_OR_PACKAGE_REGEX = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
+export const BACKUP_ARCHIVE_NAME_REGEX =
+  /^[a-zA-Z0-9][a-zA-Z0-9._-]{2,127}\.tar(?:\.(?:gz|zst|bz2|xz))?$/;
+export const RESTORE_UDIR_REGEX =
+  /^[a-zA-Z0-9][a-zA-Z0-9._-]*(?:,[a-zA-Z0-9][a-zA-Z0-9._-]*)*$/;
+const REDIRECT_FORBIDDEN_CHARS_REGEX = /[\s;{}'"`\\#$()|<>]/;
 
 function isSafeBaseString(value: string): boolean {
   if (value.length === 0 || value.length > MAX_ARG_LENGTH) {
@@ -134,6 +163,106 @@ function isValidPath(value: string): boolean {
   return true;
 }
 
+export function isValidDumpFileBasename(value: string): boolean {
+  return (
+    isSafeBaseString(value) &&
+    DUMP_FILE_BASENAME_REGEX.test(value) &&
+    !value.includes('..')
+  );
+}
+
+export function isValidRedirectTarget(value: string): boolean {
+  if (!isSafeBaseString(value) || value.length > 255) {
+    return false;
+  }
+  if (REDIRECT_FORBIDDEN_CHARS_REGEX.test(value) || value.includes('..')) {
+    return false;
+  }
+  if (isValidDomain(value, false)) {
+    return true;
+  }
+  if (/^https?:\/\//i.test(value)) {
+    try {
+      const parsed = new URL(value);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        return false;
+      }
+      if (parsed.username !== '' || parsed.password !== '') {
+        return false;
+      }
+      const host = parsed.hostname;
+      if (host.startsWith('[') && host.endsWith(']')) {
+        return isIPv6(host.slice(1, -1));
+      }
+      return isValidCanonicalIpv4(host) || isValidDomain(host, false);
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+export function isValidProxyExtensions(value: string): boolean {
+  return (
+    isSafeBaseString(value) &&
+    value.length <= 512 &&
+    PROXY_EXTENSIONS_REGEX.test(value)
+  );
+}
+
+export function isValidMailAccount(value: string): boolean {
+  return (
+    isSafeBaseString(value) &&
+    value.length <= 128 &&
+    MAIL_LOCAL_PART_REGEX.test(value) &&
+    !value.endsWith('.') &&
+    !value.includes('..')
+  );
+}
+
+export function isValidMailAlias(value: string): boolean {
+  if (!isSafeBaseString(value) || value.length > 128) {
+    return false;
+  }
+  const atIndex = value.indexOf('@');
+  if (atIndex === -1) {
+    return isValidMailAccount(value);
+  }
+  if (atIndex === 0 || atIndex !== value.lastIndexOf('@')) {
+    return false;
+  }
+  const local = value.slice(0, atIndex);
+  const domain = value.slice(atIndex + 1);
+  return isValidMailAccount(local) && isValidDomain(domain, false);
+}
+
+export function isValidTemplateOrPackageName(value: string): boolean {
+  return (
+    isSafeBaseString(value) &&
+    value.length <= 128 &&
+    TEMPLATE_OR_PACKAGE_REGEX.test(value) &&
+    !value.includes('..')
+  );
+}
+
+export function isValidBackupArchiveName(value: string): boolean {
+  return (
+    isSafeBaseString(value) &&
+    value.length <= 128 &&
+    BACKUP_ARCHIVE_NAME_REGEX.test(value) &&
+    !value.includes('..')
+  );
+}
+
+export function isValidRestoreUdir(value: string): boolean {
+  return (
+    isSafeBaseString(value) &&
+    value.length <= 255 &&
+    RESTORE_UDIR_REGEX.test(value) &&
+    !value.includes('..')
+  );
+}
+
 function isValidPortSpec(value: string): boolean {
   if (!isSafeBaseString(value)) {
     return false;
@@ -194,6 +323,82 @@ export const ARG_VALIDATORS: Readonly<Record<ArgType, z.ZodType<string>>> = {
   ),
   secret: baseSafeStringSchema,
   textSafe: baseSafeStringSchema,
+};
+
+export const dumpFileSchema = baseSafeStringSchema.refine(
+  (val) => isValidDumpFileBasename(val),
+  { message: 'Database dump file must be a safe basename without "/", "..", or leading "."/"-".' },
+);
+
+export const dumpCompressionSchema = baseSafeStringSchema.pipe(z.enum(DUMP_COMPRESSION_VALUES));
+
+export const redirectTargetSchema = baseSafeStringSchema
+  .max(255, 'Redirect target exceeds maximum length of 255.')
+  .refine((val) => isValidRedirectTarget(val), {
+    message:
+      'Redirect target must be a valid domain or http(s):// URL without whitespace, quotes, or config metacharacters.',
+  });
+
+export const proxyExtensionsSchema = baseSafeStringSchema
+  .max(512, 'Proxy extensions exceed maximum length of 512.')
+  .refine((val) => isValidProxyExtensions(val), {
+    message: 'Proxy extensions must be a comma-separated list of alphanumeric extension tokens.',
+  });
+
+export const mailAccountSchema = baseSafeStringSchema
+  .max(128, 'Mail account exceeds maximum length of 128.')
+  .refine((val) => isValidMailAccount(val), {
+    message:
+      'Invalid mailbox local-part (disallows "/", ":", ",", "*", "..", and leading "." or "-").',
+  });
+
+export const mailAliasSchema = baseSafeStringSchema
+  .max(128, 'Mail alias exceeds maximum length of 128.')
+  .refine((val) => isValidMailAlias(val), {
+    message:
+      'Invalid mail alias (must be a safe local-part or email without "/", ":", ",", "*", "..", or leading "."/"-").',
+  });
+
+export const templateOrPackageSchema = baseSafeStringSchema
+  .max(128, 'Template or package name exceeds maximum length of 128.')
+  .refine((val) => isValidTemplateOrPackageName(val), {
+    message:
+      'Invalid template or package name (must start with [a-zA-Z0-9] and omit "/", ":", ",", "*", "..").',
+  });
+
+export const backupArchiveSchema = baseSafeStringSchema
+  .max(128, 'Backup archive filename exceeds maximum length of 128.')
+  .refine((val) => isValidBackupArchiveName(val), {
+    message:
+      'backup must be a valid HestiaCP archive filename (e.g., admin.2026-12-03_01-00-00.tar) without slashes, leading "."/"-", or "..".',
+  });
+
+export const restoreUdirSchema = baseSafeStringSchema
+  .max(255, 'udir exceeds maximum length of 255.')
+  .refine((val) => isValidRestoreUdir(val), {
+    message:
+      'udir must be "yes", "no", or safe relative directory names without leading "/", "..", whitespace, or control characters.',
+  });
+
+export const CATALOG_ARG_VALIDATORS: Readonly<Record<CatalogArgValidatorName, z.ZodType<string>>> = {
+  dumpFile: dumpFileSchema,
+  dumpCompression: dumpCompressionSchema,
+  redirectTarget: redirectTargetSchema,
+  proxyExtensions: proxyExtensionsSchema,
+  mailAccount: mailAccountSchema,
+  mailAlias: mailAliasSchema,
+  templateOrPackage: templateOrPackageSchema,
+  backupArchive: backupArchiveSchema,
+  restoreUdir: restoreUdirSchema,
+};
+
+const GLOBAL_ARG_NAME_VALIDATORS: Readonly<Record<string, CatalogArgValidatorName>> = {
+  ACCOUNT: 'mailAccount',
+  TEMPLATE: 'templateOrPackage',
+  PACKAGE: 'templateOrPackage',
+  NEW_PACKAGE: 'templateOrPackage',
+  OLD_NAME: 'templateOrPackage',
+  NEW_NAME: 'templateOrPackage',
 };
 
 export type ValidateArgResult =
@@ -289,6 +494,21 @@ export function validateCommandArgs(
         `Argument #${i + 1} (${positionalSpec.name}, type=${positionalSpec.type}): ${result.error}`,
       );
       continue;
+    }
+
+    const strictRule =
+      getCommandArgValidatorOverride(spec.name, positionalSpec.name) ??
+      GLOBAL_ARG_NAME_VALIDATORS[positionalSpec.name.toUpperCase()];
+    if (strictRule) {
+      const strictParsed = CATALOG_ARG_VALIDATORS[strictRule].safeParse(result.value);
+      if (!strictParsed.success) {
+        const msg =
+          strictParsed.error.issues[0]?.message ?? `Invalid ${strictRule} argument.`;
+        errors.push(
+          `Argument #${i + 1} (${positionalSpec.name}, rule=${strictRule}): ${msg}`,
+        );
+        continue;
+      }
     }
 
     const isSecret = positionalSpec.type === 'secret';

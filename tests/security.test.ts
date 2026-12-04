@@ -187,6 +187,74 @@ describe('security/validators', () => {
       expect(badSecret.errors.join(' ')).not.toContain('SuperSecret#1');
     }
   });
+
+  it('enforces catalog validator overrides for V-01, V-02, V-06, and V-08 without breaking legitimate identifiers', () => {
+    // Legitimate identifier values remain allowed on general identifier args (timezone, cron).
+    const tzCmd = getCommand('v-change-sys-timezone')!;
+    expect(validateCommandArgs(tzCmd, ['Europe/Lisbon']).ok).toBe(true);
+    const cronCmd = getCommand('v-add-cron-job')!;
+    expect(validateCommandArgs(cronCmd, ['opsuser', '*/5', '0', '*', '*', '*', '/bin/true']).ok).toBe(true);
+
+    // V-01: v-dump-database file basename & compression enum
+    const dumpCmd = getCommand('v-dump-database')!;
+    expect(validateCommandArgs(dumpCmd, ['opsuser', 'opsuser_db', 'dump_1.sql', 'zstd']).ok).toBe(true);
+    expect(validateCommandArgs(dumpCmd, ['opsuser', 'opsuser_db', '', '9']).ok).toBe(true);
+    expect(validateCommandArgs(dumpCmd, ['opsuser', 'opsuser_db', '/etc/cron.d/pwn']).ok).toBe(false);
+    expect(validateCommandArgs(dumpCmd, ['opsuser', 'opsuser_db', '.hidden.sql']).ok).toBe(false);
+    expect(validateCommandArgs(dumpCmd, ['opsuser', 'opsuser_db', 'foo..bar.sql']).ok).toBe(false);
+    expect(validateCommandArgs(dumpCmd, ['opsuser', 'opsuser_db', 'dump.sql', 'gzip; id']).ok).toBe(false);
+
+    // V-02: redirect and proxy extensions
+    const redirectCmd = getCommand('v-add-web-domain-redirect')!;
+    expect(validateCommandArgs(redirectCmd, ['opsuser', 'example.com', 'www.example.com', '301']).ok).toBe(true);
+    expect(validateCommandArgs(redirectCmd, ['opsuser', 'example.com', 'https://www.example.com/app?a=1', '301']).ok).toBe(true);
+    expect(
+      validateCommandArgs(redirectCmd, ['opsuser', 'example.com', 'example.com; } location /x { alias /etc/; } #', '301']).ok,
+    ).toBe(false);
+    expect(validateCommandArgs(redirectCmd, ['opsuser', 'example.com', 'https://example.com/#frag', '301']).ok).toBe(false);
+    expect(validateCommandArgs(redirectCmd, ['opsuser', 'example.com', 'javascript:alert(1)', '301']).ok).toBe(false);
+
+    const proxyTplCmd = getCommand('v-change-web-domain-proxy-tpl')!;
+    expect(validateCommandArgs(proxyTplCmd, ['opsuser', 'example.com', 'caching', 'jpg,png,webp']).ok).toBe(true);
+    expect(validateCommandArgs(proxyTplCmd, ['opsuser', 'example.com', 'caching', 'jpg) { return 200 ok;']).ok).toBe(false);
+    expect(validateCommandArgs(proxyTplCmd, ['opsuser', 'example.com', 'foo/bar']).ok).toBe(false);
+
+    // V-06: ALIAS, ACCOUNT, TEMPLATE, PACKAGE strict validation
+    const aliasCmd = getCommand('v-add-mail-account-alias')!;
+    expect(validateCommandArgs(aliasCmd, ['opsuser', 'example.com', 'info', 'sales']).ok).toBe(true);
+    expect(validateCommandArgs(aliasCmd, ['opsuser', 'example.com', 'ops+1', 'sales@example.com']).ok).toBe(true);
+    expect(validateCommandArgs(aliasCmd, ['opsuser', 'example.com', 'info', 'sales:root@localhost']).ok).toBe(false);
+    expect(validateCommandArgs(aliasCmd, ['opsuser', 'example.com', 'info', 'a,b']).ok).toBe(false);
+    expect(validateCommandArgs(aliasCmd, ['opsuser', 'example.com', 'info', '*']).ok).toBe(false);
+    expect(validateCommandArgs(aliasCmd, ['opsuser', 'example.com', 'info', '/etc/passwd']).ok).toBe(false);
+    expect(validateCommandArgs(aliasCmd, ['opsuser', 'example.com', '.info', 'sales']).ok).toBe(false);
+    expect(validateCommandArgs(aliasCmd, ['opsuser', 'example.com', 'info:x', 'sales']).ok).toBe(false);
+
+    const pkgCmd = getCommand('v-change-user-package')!;
+    expect(validateCommandArgs(pkgCmd, ['opsuser', 'default']).ok).toBe(true);
+    expect(validateCommandArgs(pkgCmd, ['opsuser', '/etc/passwd']).ok).toBe(false);
+    expect(validateCommandArgs(pkgCmd, ['opsuser', '.hidden']).ok).toBe(false);
+    expect(validateCommandArgs(pkgCmd, ['opsuser', 'pkg:evil']).ok).toBe(false);
+
+    // V-08: v-restore-user / v-schedule-user-restore archive & udir
+    for (const restoreName of ['v-restore-user', 'v-schedule-user-restore'] as const) {
+      const restoreCmd = getCommand(restoreName)!;
+      expect(validateCommandArgs(restoreCmd, ['opsuser', 'opsuser.2026-12-03_01-00-00.tar']).ok).toBe(true);
+      expect(
+        validateCommandArgs(restoreCmd, ['opsuser', 'opsuser.2026-12-03_01-00-00.tar.zst', 'yes', 'no', 'no', 'yes', 'no', 'Documents,dir2']).ok,
+      ).toBe(true);
+      expect(validateCommandArgs(restoreCmd, ['opsuser', '---.tar']).ok).toBe(false);
+      expect(validateCommandArgs(restoreCmd, ['opsuser', '..evil.tar']).ok).toBe(false);
+      expect(validateCommandArgs(restoreCmd, ['opsuser', '.hidden.tar']).ok).toBe(false);
+      expect(validateCommandArgs(restoreCmd, ['opsuser', '/etc/passwd']).ok).toBe(false);
+      expect(
+        validateCommandArgs(restoreCmd, ['opsuser', 'opsuser.2026-12-03_01-00-00.tar', 'yes', 'no', 'no', 'yes', 'no', '/etc; id']).ok,
+      ).toBe(false);
+      expect(
+        validateCommandArgs(restoreCmd, ['opsuser', 'opsuser.2026-12-03_01-00-00.tar', 'yes', 'no', 'no', 'yes', 'no', '.ssh']).ok,
+      ).toBe(false);
+    }
+  });
 });
 
 describe('security/posix-quote', () => {
@@ -287,6 +355,31 @@ describe('security/redact', () => {
     expect(text).not.toContain(target.accessKey);
     expect(text).not.toContain(target.secretKey);
     expect(text).toContain(REDACTED_MARKER);
+  });
+
+  it('redacts POSIX single-quote escaped secrets and 1-2 char secrets without corrupting unrelated output', () => {
+    const quoteSecret = "p@ss'word";
+    const posixCmd = `Command failed: sudo -n /usr/local/hestia/bin/v-add-user 'bob' ${posixQuote(quoteSecret)} 'bob@example.com'`;
+    const redactedQuote = redactText(posixCmd, [quoteSecret]);
+    expect(redactedQuote).not.toContain("p@ss'\\''word");
+    expect(redactedQuote).not.toContain(quoteSecret);
+    expect(redactedQuote).toContain(REDACTED_MARKER);
+
+    // 1-2 char secrets must be redacted in CLI/API arg contexts without corrupting JSON/words/exit codes.
+    const shortSecrets = ['pw', 'x', 'ok', '0', "a'"];
+    const cleanJson = '{"status":"ok","command":"v-add-user","exitCode":0,"stdout":"pasta"}';
+    expect(redactText(cleanJson, shortSecrets)).toBe(cleanJson);
+
+    const shortCli =
+      "sudo -n /usr/local/hestia/bin/v-add-user 'bob' 'pw' 'bob@example.com' && v-change-mail-account-password 'bob' 'example.com' 'info' 'a'\\'''";
+    const redactedShortCli = redactText(shortCli, shortSecrets);
+    expect(redactedShortCli).not.toContain("'pw'");
+    expect(redactedShortCli).not.toContain("a'\\''");
+    expect(redactedShortCli).toContain(`'${REDACTED_MARKER}'`);
+
+    const shortApi = 'cmd=v-add-user&arg1=bob&arg2=pw&arg3=bob%40example.com';
+    const redactedShortApi = redactText(shortApi, shortSecrets);
+    expect(redactedShortApi).toBe('cmd=v-add-user&arg1=bob&arg2=[REDACTED]&arg3=bob%40example.com');
   });
 });
 

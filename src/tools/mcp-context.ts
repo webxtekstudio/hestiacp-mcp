@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import {
   CLIENT_CAPABILITIES_META_KEY,
   type ClientCapabilities,
@@ -6,6 +7,23 @@ import {
 } from '@modelcontextprotocol/server';
 import { redactText } from '../security/redact.js';
 import type { ExecutorMcpContext } from './executor.js';
+
+const taskContextStorage = new AsyncLocalStorage<boolean>();
+
+/**
+ * Marks the current asynchronous execution scope as running inside an MCP task
+ * so tool handlers strip interactive elicitation inputs and reject elicitation-gated calls cleanly.
+ */
+export function runWithTaskContext<T>(fn: () => T): T {
+  return taskContextStorage.run(true, fn);
+}
+
+/**
+ * Returns true if the current execution scope is running inside an MCP task.
+ */
+export function isInTaskContext(): boolean {
+  return taskContextStorage.getStore() === true;
+}
 
 export type ProgressReporter = (
   progress: number,
@@ -92,11 +110,15 @@ export function buildExecutorMcpContext(
   ctx?: ServerContext,
   onProgress?: ProgressReporter,
 ): ExecutorMcpContext {
-  const inputResponses = ctx?.mcpReq?.inputResponses;
+  const isTask =
+    isInTaskContext() || Boolean((ctx as { isTask?: boolean } | undefined)?.isTask);
+  const inputResponses = isTask ? undefined : ctx?.mcpReq?.inputResponses;
   const rawState =
-    typeof ctx?.mcpReq?.requestState === 'function'
+    !isTask && typeof ctx?.mcpReq?.requestState === 'function'
       ? ctx.mcpReq.requestState<string>()
       : undefined;
+  const signal =
+    ctx?.mcpReq?.signal ?? (ctx as { signal?: AbortSignal } | undefined)?.signal;
   const hasProgressToken =
     ctx?.mcpReq?._meta?.progressToken !== undefined &&
     typeof ctx?.mcpReq?.notify === 'function';
@@ -108,6 +130,8 @@ export function buildExecutorMcpContext(
 
   return {
     clientSupportsElicitation: clientSupportsFormElicitation(server, ctx),
+    ...(isTask ? { isTask: true } : {}),
+    ...(signal ? { signal } : {}),
     ...(inputResponses ? { inputResponses } : {}),
     ...(typeof rawState === 'string' ? { requestState: rawState } : {}),
     ...(reportProgress ? { reportProgress } : {}),

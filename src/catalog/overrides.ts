@@ -1,5 +1,16 @@
 import type { ArgType, CommandDomain, RiskClass } from './types.js';
 
+export type CatalogArgValidatorName =
+  | 'dumpFile'
+  | 'dumpCompression'
+  | 'redirectTarget'
+  | 'proxyExtensions'
+  | 'mailAccount'
+  | 'mailAlias'
+  | 'templateOrPackage'
+  | 'backupArchive'
+  | 'restoreUdir';
+
 export interface CommandOverride {
   readonly summary?: string;
   readonly rawOptions?: string;
@@ -9,6 +20,7 @@ export interface CommandOverride {
   readonly supportsJson?: boolean;
   readonly argTypeOverrides?: Readonly<Record<string, ArgType>>;
   readonly argPositionTypeOverrides?: Readonly<Record<number, ArgType>>;
+  readonly argValidatorOverrides?: Readonly<Record<string, CatalogArgValidatorName>>;
   readonly blockedReason?: string;
   readonly notes?: string;
 }
@@ -216,6 +228,64 @@ export const COMMAND_OVERRIDES: Readonly<Record<string, CommandOverride>> = {
     domain: 'system',
     risk: 'read',
   },
+  'v-add-mail-account-alias': {
+    argTypeOverrides: {
+      ALIAS: 'identifier',
+    },
+    argValidatorOverrides: {
+      ACCOUNT: 'mailAccount',
+      ALIAS: 'mailAlias',
+    },
+  },
+  'v-delete-mail-account-alias': {
+    argTypeOverrides: {
+      ALIAS: 'identifier',
+    },
+    argValidatorOverrides: {
+      ACCOUNT: 'mailAccount',
+      ALIAS: 'mailAlias',
+    },
+  },
+  'v-dump-database': {
+    argValidatorOverrides: {
+      FILE: 'dumpFile',
+      COMPRESSION: 'dumpCompression',
+    },
+  },
+  'v-add-web-domain-redirect': {
+    argValidatorOverrides: {
+      REDIRECT: 'redirectTarget',
+    },
+  },
+  'v-add-web-domain': {
+    argValidatorOverrides: {
+      PROXY_EXTENSIONS: 'proxyExtensions',
+    },
+  },
+  'v-add-web-domain-proxy': {
+    argValidatorOverrides: {
+      TEMPLATE: 'templateOrPackage',
+      EXTENSIONS: 'proxyExtensions',
+    },
+  },
+  'v-change-web-domain-proxy-tpl': {
+    argValidatorOverrides: {
+      TEMPLATE: 'templateOrPackage',
+      EXTENSIONS: 'proxyExtensions',
+    },
+  },
+  'v-restore-user': {
+    argValidatorOverrides: {
+      BACKUP: 'backupArchive',
+      UDIR: 'restoreUdir',
+    },
+  },
+  'v-schedule-user-restore': {
+    argValidatorOverrides: {
+      BACKUP: 'backupArchive',
+      UDIR: 'restoreUdir',
+    },
+  },
 };
 
 const SECRET_TOKENS = new Set([
@@ -368,6 +438,19 @@ export function inferArgType(tokenName: string): ArgType {
 
 function getCommandOverride(name: string): CommandOverride | undefined {
   return Object.hasOwn(COMMAND_OVERRIDES, name) ? COMMAND_OVERRIDES[name] : undefined;
+}
+
+export function getCommandArgValidatorOverride(
+  commandName: string,
+  argName: string,
+): CatalogArgValidatorName | undefined {
+  const overrides = getCommandOverride(commandName)?.argValidatorOverrides;
+  if (!overrides) return undefined;
+  if (Object.hasOwn(overrides, argName)) {
+    return overrides[argName];
+  }
+  const upper = argName.toUpperCase();
+  return Object.hasOwn(overrides, upper) ? overrides[upper] : undefined;
 }
 
 export function classifyDomain(name: string): CommandDomain {

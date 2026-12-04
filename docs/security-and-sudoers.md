@@ -15,7 +15,7 @@
 ## Stateless Streamable HTTP & MCP Apps Isolation
 
 - **Stateless Streamable HTTP (`--http` / `HESTIACP_HTTP_ENABLED`):**
-  - Binds `127.0.0.1:3100` by default (`HESTIACP_HTTP_HOST`, `HESTIACP_HTTP_PORT`) with `WebStandardStreamableHTTPServerTransport` in stateless mode (`sessionIdGenerator: undefined`).
+  - Binds `127.0.0.1:3100` by default (`HESTIACP_HTTP_HOST`, `HESTIACP_HTTP_PORT`) with `WebStandardStreamableHTTPServerTransport` in stateless mode (`sessionIdGenerator: undefined`), and disables `capabilities.tasks` since each HTTP request closes its server instance upon completion.
   - Refuses to start unless `HESTIACP_HTTP_AUTH_TOKEN` contains at least `32` non-whitespace characters; `/mcp` requests verify `Authorization: Bearer <token>` via SHA-256 + `timingSafeEqual` (`401 Unauthorized` with `WWW-Authenticate: Bearer` on failure).
   - Enforces `validateHostHeader` and `validateOriginHeader` (`403 Forbidden` on mismatch; supports extra origins via `HESTIACP_HTTP_ALLOWED_ORIGINS`), caps request bodies at `1 MiB` (`413 Payload Too Large`), sets `X-Content-Type-Options: nosniff` and `Cache-Control: no-store`, bounds `requestTimeout` (`30s`) / `headersTimeout` (`15s`), and exposes secret-free `GET /healthz`.
 - **MCP Apps CSP & DOM isolation (`ui://hestiacp/*.html`):**
@@ -41,14 +41,15 @@ Ubuntu 22.04 ships `sudo 1.9.9` (no PCRE regex support) and Ubuntu 26.04 ships `
 
 1. **Zero PCRE regexes or mid-argument globs:**
    - Never use `^...$` PCRE rules or mid-argument `*` globs.
-   - Standalone trailing `*` appears ONLY on allowlisted `/usr/local/hestia/bin/v-*` commands.
+   - All zero-argument commands append explicit `""` so `sudo >= 1.9.9` and `sudo-rs` reject unexpected arguments or flags.
+   - Standalone trailing `*` appears ONLY on allowlisted variable-argument `/usr/local/hestia/bin/v-*` commands (fixed-format reads are pinned to `json`).
    - Never use `NOPASSWD: ALL`, `/bin/sh`, `/usr/bin/mariadb`, or wildcard `/usr/sbin/sysctl *`. Sysctl reads use explicit per-key `/usr/sbin/sysctl -n <key>` literals.
    - Log tailing (`hestia_tail_log`, `hestia_search_logs`) and `journalctl` (`hestia_host_journal_read`) round line counts up to fixed buckets (`50 | 100 | 200 | 500` for `tail`, `50 | 100 | 200` for `journalctl`) so every invocation maps to an exact literal rule.
    - IPv6 firewall guard detection uses `/usr/sbin/ip6tables -S INPUT` and `/usr/sbin/nft list tables ip6`.
 2. **Read-only journald access:** Add `hestia-mcp` to the `systemd-journal` group (`usermod -aG systemd-journal hestia-mcp`) so `hestia_host_journal_read` avoids unnecessary `sudo` overhead.
 3. **Variable-IP IDS mutations (`SUDO_LITERAL_UNSUPPORTED`):**
    - `fail2ban-client set <jail> unbanip <ip>` and `cscli decisions add/delete --ip <ip>` take arbitrary IP arguments that cannot be represented in literal sudoers without wildcards.
-   - When `HESTIACP_SSH_EXEC_MODE=sudo` is active, `hestia_host_ids_ban_control` fails closed with `reasonCode: "SUDO_LITERAL_UNSUPPORTED"` and directs operators to either `HESTIACP_SSH_EXEC_MODE=direct` or HestiaCP's own `hestia_delete_firewall_ban` (`v-delete-firewall-ban`) / `hestia_add_firewall_ban` (`v-add-firewall-ban`).
+   - When `HESTIACP_SSH_EXEC_MODE=sudo` is active, `hestia_host_ids_ban_control` fails closed with `reasonCode: "SUDO_LITERAL_UNSUPPORTED"` and directs operators to either `hestia_harden_unban` (`v-harden-server --unban` when companion `hestiacp-toolkit` is installed for CrowdSec unbans), `HESTIACP_SSH_EXEC_MODE=direct`, or HestiaCP's own `hestia_delete_firewall_ban` (`v-delete-firewall-ban`) / `hestia_add_firewall_ban` (`v-add-firewall-ban`).
    - Similarly, per-message Exim queue actions (`thaw_message`, `deliver_message`, `remove_message`) require `direct` mode, while `flush_queue` (`exim4 -qff`) has a literal rule.
 4. **Opt-in Host Control mutations:** Commented out by default (uncommented with `--include-mutations`). Uses explicit `/usr/bin/systemctl <verb> <unit>` literals (omitting `ssh`/`sshd`/`systemd-journald`/`rsyslog`, omitting `stop` on `hestia`/`fail2ban`/`crowdsec`/`cron`, and omitting `reload` on non-reloadable services), exact `journalctl --vacuum-*` literals, `/usr/bin/apt-get update` (`refresh_package_lists`), and `/usr/bin/apt-get clean`.
 

@@ -2161,10 +2161,14 @@ export function registerHostMutationTools(
         canonicalArgs,
         checkTargetUnsupported: (target) => {
           if (target.transport === 'ssh' && target.sshExecMode === 'sudo') {
+            const toolkitHint =
+              provider === 'crowdsec' && action === 'unban'
+                ? ' If companion hestiacp-toolkit is installed, use hestia_harden_unban (v-harden-server --unban); otherwise use'
+                : ' Use';
             return {
               reasonCode: 'SUDO_LITERAL_UNSUPPORTED',
               reason:
-                'hestia_host_ids_ban_control is unsupported in SSH sudo mode because literal sudoers rules cannot safely authorize arbitrary IP arguments without wildcards or PCRE regexes. Use HESTIACP_SSH_EXEC_MODE=direct for fail2ban/crowdsec CLI control, or use hestia_delete_firewall_ban (v-delete-firewall-ban) / hestia_add_firewall_ban (v-add-firewall-ban).',
+                `hestia_host_ids_ban_control is unsupported in SSH sudo mode because literal sudoers rules cannot safely authorize arbitrary IP arguments without wildcards or PCRE regexes.${toolkitHint} HESTIACP_SSH_EXEC_MODE=direct for fail2ban/crowdsec CLI control, or use hestia_delete_firewall_ban (v-delete-firewall-ban) / hestia_add_firewall_ban (v-add-firewall-ban).`,
             };
           }
           return undefined;

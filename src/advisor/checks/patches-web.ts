@@ -10,6 +10,264 @@ import type { AdvisorCheckEvaluation } from '../types.js';
 
 const SECONDS_PER_DAY = 86_400;
 const APT_STALE_DAYS = 7;
+const IPV4_MAX = 0xffff_ffffn;
+const IPV6_MAX = (1n << 128n) - 1n;
+const IPV4_MAPPED_V6_START = 0x0000_0000_0000_0000_0000_ffff_0000_0000n;
+const IPV4_MAPPED_V6_END = 0x0000_0000_0000_0000_0000_ffff_ffff_ffffn;
+const IPV6_ULA_START = 0xfc00n << 112n;
+const IPV6_ULA_END = (0xfe00n << 112n) - 1n;
+const IPV6_LINK_LOCAL_START = 0xfe80n << 112n;
+const IPV6_LINK_LOCAL_END = (0xfec0n << 112n) - 1n;
+
+const VALID_REAL_IP_HEADERS = new Set([
+  'cf-connecting-ip',
+  'true-client-ip',
+  'x-forwarded-for',
+  'x-real-ip',
+  'fastly-client-ip',
+  'fly-client-ip',
+  'do-connecting-ip',
+  'x-cluster-client-ip',
+  'forwarded',
+  'proxy_protocol',
+]);
+
+interface CidrRange {
+  readonly family: 'ipv4' | 'ipv6';
+  readonly prefix: number;
+  readonly start: bigint;
+  readonly end: bigint;
+  readonly raw: string;
+}
+
+function stripInlineHashComment(line: string): string {
+  let quote: '"' | "'" | null = null;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i]!;
+    if (quote) {
+      if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === '#') {
+      return line.slice(0, i).trim();
+    }
+  }
+  return line.trim();
+}
+
+function cleanDirectiveArg(raw: string): string {
+  let v = raw.trim();
+  if (v.endsWith(';')) {
+    v = v.slice(0, -1).trim();
+  }
+  if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) {
+    v = v.slice(1, -1).trim();
+  }
+  if (v.endsWith(';')) {
+    v = v.slice(0, -1).trim();
+  }
+  return v;
+}
+
+function parseIpv4ToBigInt(addr: string): bigint | null {
+  const parts = addr.split('.');
+  if (parts.length !== 4) {
+    return null;
+  }
+  let acc = 0n;
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) {
+      return null;
+    }
+    const n = Number.parseInt(part, 10);
+    if (!Number.isFinite(n) || n < 0 || n > 255) {
+      return null;
+    }
+    acc = (acc << 8n) | BigInt(n);
+  }
+  return acc;
+}
+
+function parseIpv6Groups(segment: string): bigint[] | null {
+  if (segment.length === 0) {
+    return [];
+  }
+  const parts = segment.split(':');
+  const groups: bigint[] = [];
+  for (let i = 0; i < parts.length; i += 1) {
+    const part = parts[i]!;
+    if (part.includes('.')) {
+      if (i !== parts.length - 1) {
+        return null;
+      }
+      const v4 = parseIpv4ToBigInt(part);
+      if (v4 === null) {
+        return null;
+      }
+      groups.push((v4 >> 16n) & 0xffffn, v4 & 0xffffn);
+    } else if (/^[0-9a-fA-F]{1,4}$/.test(part)) {
+      groups.push(BigInt(Number.parseInt(part, 16)));
+    } else {
+      return null;
+    }
+  }
+  return groups;
+}
+
+function parseIpv6ToBigInt(rawAddr: string): bigint | null {
+  let addr = rawAddr.trim();
+  const zoneIdx = addr.indexOf('%');
+  if (zoneIdx !== -1) {
+    addr = addr.slice(0, zoneIdx);
+  }
+  if (addr.startsWith('[') && addr.endsWith(']')) {
+    addr = addr.slice(1, -1);
+  }
+  if (addr.length === 0) {
+    return null;
+  }
+
+  const dblIdx = addr.indexOf('::');
+  let allGroups: bigint[];
+  if (dblIdx === -1) {
+    const groups = parseIpv6Groups(addr);
+    if (!groups || groups.length !== 8) {
+      return null;
+    }
+    allGroups = groups;
+  } else {
+    if (addr.indexOf('::', dblIdx + 2) !== -1) {
+      return null;
+    }
+    const left = parseIpv6Groups(addr.slice(0, dblIdx));
+    const right = parseIpv6Groups(addr.slice(dblIdx + 2));
+    if (!left || !right || left.length + right.length > 8) {
+      return null;
+    }
+    const zeroPadCount = 8 - (left.length + right.length);
+    allGroups = [...left, ...Array<bigint>(zeroPadCount).fill(0n), ...right];
+  }
+
+  let acc = 0n;
+  for (const g of allGroups) {
+    acc = (acc << 16n) | g;
+  }
+  return acc;
+}
+
+function parseCidrRange(rawToken: string):
+  | { readonly kind: 'cidr'; readonly range: CidrRange }
+  | { readonly kind: 'wildcard_literal'; readonly raw: string }
+  | { readonly kind: 'unix' }
+  | { readonly kind: 'other'; readonly raw: string } {
+  const token = cleanDirectiveArg(rawToken);
+  if (!token) {
+    return { kind: 'other', raw: '' };
+  }
+  const lower = token.toLowerCase();
+  if (lower === 'unix:') {
+    return { kind: 'unix' };
+  }
+  if (lower === '*' || lower === 'all' || lower === 'any') {
+    return { kind: 'wildcard_literal', raw: token };
+  }
+  if (token === '0/0') {
+    return {
+      kind: 'cidr',
+      range: { family: 'ipv4', prefix: 0, start: 0n, end: IPV4_MAX, raw: token },
+    };
+  }
+
+  const slashIdx = token.indexOf('/');
+  const addrPart = slashIdx === -1 ? token : token.slice(0, slashIdx);
+  const prefixPart = slashIdx === -1 ? null : token.slice(slashIdx + 1);
+
+  if (prefixPart !== null && !/^\d{1,3}$/.test(prefixPart)) {
+    return { kind: 'other', raw: token };
+  }
+
+  const v4 = parseIpv4ToBigInt(addrPart);
+  if (v4 !== null) {
+    const prefix = prefixPart === null ? 32 : Number.parseInt(prefixPart, 10);
+    if (prefix < 0 || prefix > 32) {
+      return { kind: 'other', raw: token };
+    }
+    const hostMask = prefix === 0 ? IPV4_MAX : (1n << BigInt(32 - prefix)) - 1n;
+    const netMask = IPV4_MAX ^ hostMask;
+    const start = v4 & netMask;
+    return {
+      kind: 'cidr',
+      range: { family: 'ipv4', prefix, start, end: start | hostMask, raw: token },
+    };
+  }
+
+  const v6 = parseIpv6ToBigInt(addrPart);
+  if (v6 !== null) {
+    const prefix = prefixPart === null ? 128 : Number.parseInt(prefixPart, 10);
+    if (prefix < 0 || prefix > 128) {
+      return { kind: 'other', raw: token };
+    }
+    const hostMask = prefix === 0 ? IPV6_MAX : (1n << BigInt(128 - prefix)) - 1n;
+    const netMask = IPV6_MAX ^ hostMask;
+    const start = v6 & netMask;
+    return {
+      kind: 'cidr',
+      range: { family: 'ipv6', prefix, start, end: start | hostMask, raw: token },
+    };
+  }
+
+  return { kind: 'other', raw: token };
+}
+
+function coversEntireSpace(ranges: readonly CidrRange[], maxVal: bigint): boolean {
+  if (ranges.length === 0) {
+    return false;
+  }
+  const sorted = [...ranges].sort((a, b) => (a.start < b.start ? -1 : a.start > b.start ? 1 : 0));
+  if (sorted[0]!.start !== 0n) {
+    return false;
+  }
+  let curEnd = sorted[0]!.end;
+  for (let i = 1; i < sorted.length; i += 1) {
+    const next = sorted[i]!;
+    if (next.start > curEnd + 1n) {
+      return false;
+    }
+    if (next.end > curEnd) {
+      curEnd = next.end;
+    }
+    if (curEnd >= maxVal) {
+      return true;
+    }
+  }
+  return curEnd >= maxVal;
+}
+
+function isOverlyBroadCidr(range: CidrRange): boolean {
+  if (range.prefix === 0) {
+    return true;
+  }
+  if (range.family === 'ipv4') {
+    return range.prefix < 8;
+  }
+  // Allow RFC 4193 ULA (fc00::/7) and link-local (fe80::/10) while catching /1../15 global space
+  if (range.start >= IPV6_ULA_START && range.end <= IPV6_ULA_END && range.prefix >= 7) {
+    return false;
+  }
+  if (range.start >= IPV6_LINK_LOCAL_START && range.end <= IPV6_LINK_LOCAL_END && range.prefix >= 10) {
+    return false;
+  }
+  if (range.start <= IPV4_MAPPED_V6_START && range.end >= IPV4_MAPPED_V6_END) {
+    return true;
+  }
+  return range.prefix < 16;
+}
 const REQUIRED_PHP_DISABLED_FUNCTIONS = [
   'exec',
   'passthru',
@@ -291,8 +549,8 @@ export function evaluatePatchChecks(
 }
 
 /**
- * Evaluates web stack hardening checks (`HX-WEB-001`..`HX-WEB-006`) including correlated
- * PHP-FPM `open_basedir` tenant pool risk and metadata-only WordPress `xmlrpc.php` coverage.
+ * Evaluates web stack hardening checks (`HX-WEB-001`..`HX-WEB-007`) including correlated
+ * PHP-FPM `open_basedir` tenant pool risk, WordPress `xmlrpc.php`, and proxy real-IP trust.
  */
 export function evaluateWebChecks(
   sections: Readonly<Record<string, readonly string[]>>,
@@ -528,6 +786,234 @@ export function evaluateWebChecks(
         expected: 'All WordPress docroots protected by Nginx xmlrpc.php block',
       },
     });
+  }
+
+  // HX-WEB-007: Proxy Real-IP / Cloudflare origin trust hygiene (Nginx & Apache evaluated independently)
+  if (sections['REAL_IP_CFG'] === undefined) {
+    evals.push({
+      id: 'HX-WEB-007',
+      status: 'skip',
+      evidence: {
+        command: 'grep set_real_ip_from/real_ip_header/RemoteIP* nginx & apache2 configs',
+        actual: 'Real-IP configuration not probed',
+        expected: 'Bounded trusted proxy CIDRs paired with real_ip_header (never 0.0.0.0/0 or ::/0)',
+      },
+    });
+  } else {
+    const realIpLines = (sections['REAL_IP_CFG'] ?? [])
+      .map((l) => stripInlineHashComment(redactText(l.trim(), secrets)))
+      .filter((l) => l.length > 0);
+
+    const nginxTrustedTokens: string[] = [];
+    const nginxHeaders: string[] = [];
+    const nginxRecursiveValues: string[] = [];
+    let nginxBlankHeader = false;
+    let nginxSeenDirective = false;
+
+    const apacheTrustedTokens: string[] = [];
+    const apacheHeaders: string[] = [];
+    const apacheProxyListPaths: string[] = [];
+    let apacheBlankHeader = false;
+    let apacheSeenDirective = false;
+
+    for (const line of realIpLines) {
+      const nCidr = line.match(/^set_real_ip_from(?:\s+(.*))?$/i);
+      if (nCidr) {
+        nginxSeenDirective = true;
+        const val = cleanDirectiveArg(nCidr[1] ?? '');
+        if (val) {
+          nginxTrustedTokens.push(val);
+        }
+        continue;
+      }
+
+      const nHeader = line.match(/^real_ip_header(?:\s+(.*))?$/i);
+      if (nHeader) {
+        nginxSeenDirective = true;
+        const val = cleanDirectiveArg(nHeader[1] ?? '');
+        if (!val) {
+          nginxBlankHeader = true;
+        } else {
+          nginxHeaders.push(val);
+        }
+        continue;
+      }
+
+      const nRecursive = line.match(/^real_ip_recursive(?:\s+(.*))?$/i);
+      if (nRecursive) {
+        nginxSeenDirective = true;
+        const val = cleanDirectiveArg(nRecursive[1] ?? '').toLowerCase();
+        if (val) {
+          nginxRecursiveValues.push(val);
+        }
+        continue;
+      }
+
+      const aProxy = line.match(/^(?:RemoteIPTrustedProxy|RemoteIPInternalProxy)(?:\s+(.*))?$/i);
+      if (aProxy) {
+        apacheSeenDirective = true;
+        const body = (aProxy[1] ?? '').trim();
+        for (const rawTok of body.split(/\s+/)) {
+          const tok = cleanDirectiveArg(rawTok);
+          if (tok) {
+            apacheTrustedTokens.push(tok);
+          }
+        }
+        continue;
+      }
+
+      const aList = line.match(/^(?:RemoteIPTrustedProxyList|RemoteIPInternalProxyList)(?:\s+(.*))?$/i);
+      if (aList) {
+        apacheSeenDirective = true;
+        const listPath = cleanDirectiveArg(aList[1] ?? '');
+        if (listPath) {
+          apacheProxyListPaths.push(listPath);
+        }
+        continue;
+      }
+
+      const aHeader = line.match(/^RemoteIPHeader(?:\s+(.*))?$/i);
+      if (aHeader) {
+        apacheSeenDirective = true;
+        const val = cleanDirectiveArg(aHeader[1] ?? '');
+        if (!val) {
+          apacheBlankHeader = true;
+        } else {
+          apacheHeaders.push(val);
+        }
+      }
+    }
+
+    const allParsed = [...nginxTrustedTokens, ...apacheTrustedTokens].map((tok) => ({
+      raw: tok,
+      parsed: parseCidrRange(tok),
+    }));
+
+    const wildcardReasons: string[] = [];
+    const ipv4Ranges: CidrRange[] = [];
+    const ipv6Ranges: CidrRange[] = [];
+
+    for (const item of allParsed) {
+      if (item.parsed.kind === 'wildcard_literal') {
+        wildcardReasons.push(item.raw);
+      } else if (item.parsed.kind === 'cidr') {
+        if (item.parsed.range.family === 'ipv4') {
+          ipv4Ranges.push(item.parsed.range);
+        } else {
+          ipv6Ranges.push(item.parsed.range);
+        }
+        if (isOverlyBroadCidr(item.parsed.range)) {
+          wildcardReasons.push(item.parsed.range.raw);
+        }
+      }
+    }
+
+    if (coversEntireSpace(ipv4Ranges, IPV4_MAX)) {
+      wildcardReasons.push('split-world IPv4 full space (0.0.0.0/0 equivalent)');
+    }
+    if (coversEntireSpace(ipv6Ranges, IPV6_MAX)) {
+      wildcardReasons.push('split-world IPv6 full space (::/0 equivalent)');
+    }
+
+    const uniqueWildcardReasons = [...new Set(wildcardReasons)];
+    const nginxAny = nginxSeenDirective;
+    const apacheAny = apacheSeenDirective;
+
+    if (uniqueWildcardReasons.length > 0) {
+      evals.push({
+        id: 'HX-WEB-007',
+        status: 'fail',
+        severityOverride: 'high',
+        evidence: {
+          command: 'grep set_real_ip_from/real_ip_header/RemoteIP* nginx & apache2 configs',
+          actual: `Wildcard or overly broad proxy trust detected: ${uniqueWildcardReasons.slice(0, 8).join(', ')}`,
+          expected: 'Only bounded proxy CIDRs (e.g., Cloudflare IP ranges), never /0 or full-space split CIDRs',
+        },
+      });
+    } else if (!nginxAny && !apacheAny) {
+      evals.push({
+        id: 'HX-WEB-007',
+        status: 'skip',
+        evidence: {
+          command: 'grep set_real_ip_from/real_ip_header/RemoteIP* nginx & apache2 configs',
+          actual: 'No Nginx real_ip or Apache remoteip directives configured',
+          expected: 'Bounded proxy CIDRs paired with real_ip_header when behind Cloudflare/reverse proxy',
+        },
+        notes:
+          'Direct-origin host with no reverse-proxy real-IP directives; configure set_real_ip_from + real_ip_header (or Apache RemoteIP*) if domains are proxied.',
+      });
+    } else {
+      const nginxIncomplete =
+        nginxAny && (nginxTrustedTokens.length === 0 || (nginxHeaders.length === 0 && !nginxBlankHeader));
+      const apacheHasTrustSource = apacheTrustedTokens.length > 0 || apacheProxyListPaths.length > 0;
+      const apacheIncomplete =
+        apacheAny && (!apacheHasTrustSource || (apacheHeaders.length === 0 && !apacheBlankHeader));
+
+      const invalidHeaders = [...nginxHeaders, ...apacheHeaders].filter(
+        (h) => !/^[A-Za-z0-9_-]+$/.test(h) || !VALID_REAL_IP_HEADERS.has(h.toLowerCase()),
+      );
+      const invalidRecursive = nginxRecursiveValues.filter((v) => v !== 'on' && v !== 'off');
+      const usesXffNginx = nginxHeaders.some((h) => h.toLowerCase() === 'x-forwarded-for');
+      const recursiveOn =
+        nginxRecursiveValues.includes('on') && !nginxRecursiveValues.includes('off');
+      const xffMissingRecursive = usesXffNginx && !recursiveOn;
+
+      if (nginxIncomplete || apacheIncomplete) {
+        evals.push({
+          id: 'HX-WEB-007',
+          status: 'fail',
+          evidence: {
+            command: 'grep set_real_ip_from/real_ip_header/RemoteIP* nginx & apache2 configs',
+            actual: `Incomplete proxy trust (nginxCidrs=${nginxTrustedTokens.length}, nginxHeaders=${nginxHeaders.length}, apacheCidrs=${apacheTrustedTokens.length}, apacheLists=${apacheProxyListPaths.length}, apacheHeaders=${apacheHeaders.length})`,
+            expected: 'Both bounded trusted proxy CIDRs and a valid real-IP header directive configured',
+          },
+        });
+      } else if (nginxBlankHeader || apacheBlankHeader || invalidHeaders.length > 0) {
+        evals.push({
+          id: 'HX-WEB-007',
+          status: 'fail',
+          evidence: {
+            command: 'grep set_real_ip_from/real_ip_header/RemoteIP* nginx & apache2 configs',
+            actual:
+              nginxBlankHeader || apacheBlankHeader
+                ? 'Blank real_ip_header / RemoteIPHeader directive configured'
+                : `Unrecognized or spoofable real-IP header configured: ${invalidHeaders.join(', ')}`,
+            expected:
+              'Explicit recognized proxy header (e.g., CF-Connecting-IP, X-Forwarded-For with real_ip_recursive on, X-Real-IP)',
+          },
+        });
+      } else if (invalidRecursive.length > 0 || xffMissingRecursive) {
+        evals.push({
+          id: 'HX-WEB-007',
+          status: 'fail',
+          evidence: {
+            command: 'grep set_real_ip_from/real_ip_header/RemoteIP* nginx & apache2 configs',
+            actual:
+              invalidRecursive.length > 0
+                ? `Invalid real_ip_recursive value: ${invalidRecursive.join(', ')}`
+                : `real_ip_header X-Forwarded-For configured without "real_ip_recursive on;" (values=${nginxRecursiveValues.join(',') || 'omitted'})`,
+            expected: 'real_ip_recursive on; when using X-Forwarded-For with trusted proxy hops',
+          },
+        });
+      } else {
+        const notes: string[] = [];
+        if (apacheProxyListPaths.length > 0 && apacheTrustedTokens.length === 0) {
+          notes.push(
+            `Apache references external proxy list (${apacheProxyListPaths.join(', ')}) whose entries were not inline-expanded.`,
+          );
+        }
+        evals.push({
+          id: 'HX-WEB-007',
+          status: 'pass',
+          evidence: {
+            command: 'grep set_real_ip_from/real_ip_header/RemoteIP* nginx & apache2 configs',
+            actual: `Bounded proxy trust configured (nginxCidrs=${nginxTrustedTokens.length}, nginxHeaders=${nginxHeaders.join(',') || 'none'}, realIpRecursive=${nginxRecursiveValues.join(',') || 'default'}, apacheCidrs=${apacheTrustedTokens.length}, apacheLists=${apacheProxyListPaths.length}, apacheHeaders=${apacheHeaders.join(',') || 'none'})`,
+            expected: 'Bounded trusted proxy CIDRs paired with valid real-IP header directive',
+          },
+          ...(notes.length > 0 ? { notes: notes.join(' ') } : {}),
+        });
+      }
+    }
   }
 
   return evals;

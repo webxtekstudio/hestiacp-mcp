@@ -4,8 +4,20 @@ import type {
   EffectiveSurfaceCapabilities,
   TargetRegistry,
 } from '../../config/target-registry.js';
+import {
+  backupArchiveSchema,
+  dumpCompressionSchema,
+  dumpFileSchema,
+  mailAccountSchema,
+  mailAliasSchema,
+  proxyExtensionsSchema,
+  redirectTargetSchema,
+  restoreUdirSchema,
+  templateOrPackageSchema,
+} from '../../security/validators.js';
 import type { HestiaExecutor } from '../executor.js';
 import { buildExecutorMcpContext } from '../mcp-context.js';
+import { invalidArgsResult } from '../shared.js';
 
 const WRITE_ANNOTATIONS: ToolAnnotations = {
   readOnlyHint: false,
@@ -48,6 +60,9 @@ const confirmationTokenField = z
 const userField = z.string().min(1).max(64).describe('HestiaCP account username.');
 const domainField = z.string().min(1).max(255).describe('Domain name.');
 const restartField = z.enum(['yes', 'no']).optional().describe('Restart affected services ("yes" or "no").');
+const packageOrTemplateField = templateOrPackageSchema.refine((val) => val.length <= 64, {
+  message: 'Template or package name exceeds maximum length of 64.',
+});
 
 export function packPositionalArgs(values: readonly (string | undefined)[]): string[] {
   const packed = [...values];
@@ -57,9 +72,9 @@ export function packPositionalArgs(values: readonly (string | undefined)[]): str
   return packed.map((item) => (item === undefined ? '' : item));
 }
 
-export const WRITE_CURATED_TOOL_COUNT = 17;
-export const DESTRUCTIVE_CURATED_TOOL_COUNT = 3;
-export const SYSTEM_CURATED_TOOL_COUNT = 6;
+export const WRITE_CURATED_TOOL_COUNT = 30;
+export const DESTRUCTIVE_CURATED_TOOL_COUNT = 7;
+export const SYSTEM_CURATED_TOOL_COUNT = 7;
 
 export function countCuratedMutationTools(caps: EffectiveSurfaceCapabilities): number {
   return (
@@ -92,7 +107,7 @@ export function registerCuratedMutationTools(
           ip: z.string().max(64).optional().describe('Optional IPv4/IPv6 address.'),
           restart: restartField,
           aliases: z.string().max(512).optional().describe('Optional comma-separated domain aliases or "none".'),
-          proxyExtensions: z.string().max(512).optional().describe('Optional comma-separated Nginx proxy extensions.'),
+          proxyExtensions: proxyExtensionsSchema.optional().describe('Optional comma-separated Nginx proxy extensions.'),
           dryRun: dryRunField,
           targetId: targetIdField,
         }),
@@ -250,7 +265,7 @@ export function registerCuratedMutationTools(
         inputSchema: z.object({
           user: userField,
           domain: domainField,
-          account: z.string().min(1).max(128).describe('Mailbox local-part username.'),
+          account: mailAccountSchema.describe('Mailbox local-part username.'),
           password: z.string().min(1).max(256).describe('Mailbox password (never echoed in output or previews).'),
           quota: z.string().max(32).optional().describe('Optional mailbox quota in MB or "unlimited".'),
           dryRun: dryRunField,
@@ -330,7 +345,7 @@ export function registerCuratedMutationTools(
         inputSchema: z.object({
           user: userField,
           domain: domainField,
-          template: z.string().min(1).max(64).describe('PHP backend template name (e.g., PHP-8_3, PHP-8_4, default).'),
+          template: packageOrTemplateField.describe('PHP backend template name (e.g., PHP-8_3, PHP-8_4, default).'),
           restart: restartField,
           dryRun: dryRunField,
           targetId: targetIdField,
@@ -356,7 +371,7 @@ export function registerCuratedMutationTools(
         inputSchema: z.object({
           user: userField,
           domain: domainField,
-          template: z.string().min(1).max(64).describe('Web template name (e.g., default, wordpress, caching).'),
+          template: packageOrTemplateField.describe('Web template name (e.g., default, wordpress, caching).'),
           restart: restartField,
           dryRun: dryRunField,
           targetId: targetIdField,
@@ -382,7 +397,7 @@ export function registerCuratedMutationTools(
         inputSchema: z.object({
           user: userField,
           domain: domainField,
-          account: z.string().min(1).max(128).describe('Mailbox local-part username.'),
+          account: mailAccountSchema.describe('Mailbox local-part username.'),
           quota: z.string().min(1).max(32).describe('Mailbox quota in MB or "unlimited".'),
           dryRun: dryRunField,
           targetId: targetIdField,
@@ -550,6 +565,364 @@ export function registerCuratedMutationTools(
           autoJson: false,
         }),
     );
+
+    server.registerTool(
+      'hestia_add_user',
+      {
+        title: 'Add HestiaCP User',
+        description:
+          'Create a new HestiaCP user account (v-add-user). Passwords are automatically redacted. Requires HESTIACP_ALLOW_WRITE=true.',
+        inputSchema: z.object({
+          user: userField,
+          password: z.string().min(1).max(256).describe('Account password (never echoed in output or previews).'),
+          email: z.string().min(3).max(254).describe('Contact email address.'),
+          pkg: packageOrTemplateField.optional().describe('Optional hosting package name (e.g., default).'),
+          firstName: z.string().max(64).optional().describe('Optional first name.'),
+          lastName: z.string().max(64).optional().describe('Optional last name.'),
+          dryRun: dryRunField,
+          targetId: targetIdField,
+        }),
+        annotations: WRITE_ANNOTATIONS,
+      },
+      async ({ user, password, email, pkg, firstName, lastName, dryRun, targetId }) =>
+        executor.execute({
+          targetId,
+          commandName: 'v-add-user',
+          rawArgs: packPositionalArgs([user, password, email, pkg, firstName, lastName]),
+          expectedRisk: 'write',
+          dryRun,
+          autoJson: false,
+        }),
+    );
+
+    server.registerTool(
+      'hestia_set_user_suspension',
+      {
+        title: 'Suspend or Unsuspend User',
+        description:
+          'Suspend or unsuspend a HestiaCP user account (v-suspend-user / v-unsuspend-user). Requires HESTIACP_ALLOW_WRITE=true.',
+        inputSchema: z.object({
+          user: userField,
+          action: z.enum(['suspend', 'unsuspend']).describe('Suspension state transition.'),
+          restart: restartField,
+          dryRun: dryRunField,
+          targetId: targetIdField,
+        }),
+        annotations: WRITE_ANNOTATIONS,
+      },
+      async ({ user, action, restart, dryRun, targetId }) =>
+        executor.execute({
+          targetId,
+          commandName: action === 'suspend' ? 'v-suspend-user' : 'v-unsuspend-user',
+          rawArgs: packPositionalArgs([user, restart]),
+          expectedRisk: 'write',
+          dryRun,
+          autoJson: false,
+        }),
+    );
+
+    server.registerTool(
+      'hestia_change_user_package',
+      {
+        title: 'Change User Hosting Package',
+        description:
+          'Assign a different HestiaCP hosting package to an existing user (v-change-user-package). Requires HESTIACP_ALLOW_WRITE=true.',
+        inputSchema: z.object({
+          user: userField,
+          pkg: packageOrTemplateField.describe('Target hosting package name.'),
+          force: z.enum(['yes', 'no']).optional().describe('Force package assignment even if usage exceeds limits.'),
+          dryRun: dryRunField,
+          targetId: targetIdField,
+        }),
+        annotations: WRITE_ANNOTATIONS,
+      },
+      async ({ user, pkg, force, dryRun, targetId }) =>
+        executor.execute({
+          targetId,
+          commandName: 'v-change-user-package',
+          rawArgs: packPositionalArgs([user, pkg, force]),
+          expectedRisk: 'write',
+          dryRun,
+          autoJson: false,
+        }),
+    );
+
+    server.registerTool(
+      'hestia_change_web_domain_proxy_tpl',
+      {
+        title: 'Change Web Domain Proxy Template',
+        description:
+          'Switch the Nginx proxy template and optional cached extensions for a web domain (v-change-web-domain-proxy-tpl). Requires HESTIACP_ALLOW_WRITE=true.',
+        inputSchema: z.object({
+          user: userField,
+          domain: domainField,
+          template: packageOrTemplateField.describe('Proxy template name (e.g., default, hosting, caching).'),
+          extensions: proxyExtensionsSchema.optional().describe('Optional comma-separated proxy static extensions.'),
+          restart: restartField,
+          dryRun: dryRunField,
+          targetId: targetIdField,
+        }),
+        annotations: WRITE_ANNOTATIONS,
+      },
+      async ({ user, domain, template, extensions, restart, dryRun, targetId }) =>
+        executor.execute({
+          targetId,
+          commandName: 'v-change-web-domain-proxy-tpl',
+          rawArgs: packPositionalArgs([user, domain, template, extensions, restart]),
+          expectedRisk: 'write',
+          dryRun,
+          autoJson: false,
+        }),
+    );
+
+    server.registerTool(
+      'hestia_enable_web_domain_ssl_policy',
+      {
+        title: 'Enable Web Domain SSL Policy',
+        description:
+          'Enable HTTPS redirect forcing (v-add-web-domain-ssl-force) or HSTS (v-add-web-domain-ssl-hsts) on a web domain. Requires HESTIACP_ALLOW_WRITE=true.',
+        inputSchema: z.object({
+          user: userField,
+          domain: domainField,
+          policy: z.enum(['force_https', 'hsts']).describe('SSL enforcement policy to enable.'),
+          restart: restartField,
+          quiet: z.enum(['yes', 'no']).optional().describe('Suppress verbose output ("yes" or "no").'),
+          dryRun: dryRunField,
+          targetId: targetIdField,
+        }),
+        annotations: WRITE_ANNOTATIONS,
+      },
+      async ({ user, domain, policy, restart, quiet, dryRun, targetId }) =>
+        executor.execute({
+          targetId,
+          commandName: policy === 'force_https' ? 'v-add-web-domain-ssl-force' : 'v-add-web-domain-ssl-hsts',
+          rawArgs: packPositionalArgs([user, domain, restart, quiet]),
+          expectedRisk: 'write',
+          dryRun,
+          autoJson: false,
+        }),
+    );
+
+    server.registerTool(
+      'hestia_purge_nginx_cache',
+      {
+        title: 'Purge Nginx / FastCGI Cache',
+        description:
+          'Purge Nginx proxy or FastCGI cache for a web domain (v-purge-nginx-cache). Requires HESTIACP_ALLOW_WRITE=true.',
+        inputSchema: z.object({
+          user: userField,
+          domain: domainField,
+          dryRun: dryRunField,
+          targetId: targetIdField,
+        }),
+        annotations: WRITE_ANNOTATIONS,
+      },
+      async ({ user, domain, dryRun, targetId }) =>
+        executor.execute({
+          targetId,
+          commandName: 'v-purge-nginx-cache',
+          rawArgs: [user, domain],
+          expectedRisk: 'write',
+          dryRun,
+          autoJson: false,
+        }),
+    );
+
+    server.registerTool(
+      'hestia_add_web_domain_redirect',
+      {
+        title: 'Add Web Domain Redirect',
+        description:
+          'Configure a canonical HTTP redirect for a web domain (v-add-web-domain-redirect). Requires HESTIACP_ALLOW_WRITE=true.',
+        inputSchema: z.object({
+          user: userField,
+          domain: domainField,
+          redirect: redirectTargetSchema.describe('Target redirect host or URL (e.g., www.example.com).'),
+          httpCode: z.enum(['301', '302', '303', '307', '308']).describe('HTTP redirect status code.'),
+          restart: restartField,
+          dryRun: dryRunField,
+          targetId: targetIdField,
+        }),
+        annotations: WRITE_ANNOTATIONS,
+      },
+      async ({ user, domain, redirect, httpCode, restart, dryRun, targetId }) =>
+        executor.execute({
+          targetId,
+          commandName: 'v-add-web-domain-redirect',
+          rawArgs: packPositionalArgs([user, domain, redirect, httpCode, restart]),
+          expectedRisk: 'write',
+          dryRun,
+          autoJson: false,
+        }),
+    );
+
+    server.registerTool(
+      'hestia_add_mail_account_alias',
+      {
+        title: 'Add Mail Account Alias',
+        description:
+          'Add an email alias to an existing mailbox (v-add-mail-account-alias). Requires HESTIACP_ALLOW_WRITE=true.',
+        inputSchema: z.object({
+          user: userField,
+          domain: domainField,
+          account: mailAccountSchema.describe('Mailbox local-part username.'),
+          alias: mailAliasSchema.describe('Alias local-part or email address.'),
+          dryRun: dryRunField,
+          targetId: targetIdField,
+        }),
+        annotations: WRITE_ANNOTATIONS,
+      },
+      async ({ user, domain, account, alias, dryRun, targetId }) =>
+        executor.execute({
+          targetId,
+          commandName: 'v-add-mail-account-alias',
+          rawArgs: [user, domain, account, alias],
+          expectedRisk: 'write',
+          dryRun,
+          autoJson: false,
+        }),
+    );
+
+    server.registerTool(
+      'hestia_change_mail_account_password',
+      {
+        title: 'Change Mail Account Password',
+        description:
+          'Update the password for an existing mailbox (v-change-mail-account-password). Passwords are automatically redacted. Requires HESTIACP_ALLOW_WRITE=true.',
+        inputSchema: z.object({
+          user: userField,
+          domain: domainField,
+          account: mailAccountSchema.describe('Mailbox local-part username.'),
+          password: z.string().min(1).max(256).describe('New mailbox password (never echoed in output or previews).'),
+          dryRun: dryRunField,
+          targetId: targetIdField,
+        }),
+        annotations: WRITE_ANNOTATIONS,
+      },
+      async ({ user, domain, account, password, dryRun, targetId }) =>
+        executor.execute({
+          targetId,
+          commandName: 'v-change-mail-account-password',
+          rawArgs: [user, domain, account, password],
+          expectedRisk: 'write',
+          dryRun,
+          autoJson: false,
+        }),
+    );
+
+    server.registerTool(
+      'hestia_set_mail_account_suspension',
+      {
+        title: 'Suspend or Unsuspend Mail Account',
+        description:
+          'Suspend or unsuspend an individual mailbox (v-suspend-mail-account / v-unsuspend-mail-account). Requires HESTIACP_ALLOW_WRITE=true.',
+        inputSchema: z.object({
+          user: userField,
+          domain: domainField,
+          account: mailAccountSchema.describe('Mailbox local-part username.'),
+          action: z.enum(['suspend', 'unsuspend']).describe('Suspension state transition.'),
+          dryRun: dryRunField,
+          targetId: targetIdField,
+        }),
+        annotations: WRITE_ANNOTATIONS,
+      },
+      async ({ user, domain, account, action, dryRun, targetId }) =>
+        executor.execute({
+          targetId,
+          commandName: action === 'suspend' ? 'v-suspend-mail-account' : 'v-unsuspend-mail-account',
+          rawArgs: [user, domain, account],
+          expectedRisk: 'write',
+          dryRun,
+          autoJson: false,
+        }),
+    );
+
+    server.registerTool(
+      'hestia_add_dns_domain',
+      {
+        title: 'Add DNS Zone',
+        description:
+          'Create a new hosted DNS zone with primary IP and optional nameservers (v-add-dns-domain). Requires HESTIACP_ALLOW_WRITE=true.',
+        inputSchema: z.object({
+          user: userField,
+          domain: domainField,
+          ip: z.string().min(1).max(64).describe('Primary IPv4/IPv6 address for the DNS zone.'),
+          nameservers: z
+            .array(z.string().min(1).max(255))
+            .max(8)
+            .optional()
+            .describe('Optional list of up to 8 authoritative nameserver hostnames (NS1..NS8).'),
+          restart: restartField,
+          dryRun: dryRunField,
+          targetId: targetIdField,
+        }),
+        annotations: WRITE_ANNOTATIONS,
+      },
+      async ({ user, domain, ip, nameservers, restart, dryRun, targetId }) => {
+        const nsPadded = Array.from({ length: 8 }, (_, idx) => nameservers?.[idx]);
+        return executor.execute({
+          targetId,
+          commandName: 'v-add-dns-domain',
+          rawArgs: packPositionalArgs([user, domain, ip, ...nsPadded, restart]),
+          expectedRisk: 'write',
+          dryRun,
+          autoJson: false,
+        });
+      },
+    );
+
+    server.registerTool(
+      'hestia_change_database_password',
+      {
+        title: 'Change Database Password',
+        description:
+          'Rotate the password for an existing MariaDB/MySQL or PostgreSQL database user (v-change-database-password). Passwords are automatically redacted. Requires HESTIACP_ALLOW_WRITE=true.',
+        inputSchema: z.object({
+          user: userField,
+          database: z.string().min(1).max(64).describe('Database name.'),
+          dbPass: z.string().min(1).max(256).describe('New database password (never echoed in output or previews).'),
+          dryRun: dryRunField,
+          targetId: targetIdField,
+        }),
+        annotations: WRITE_ANNOTATIONS,
+      },
+      async ({ user, database, dbPass, dryRun, targetId }) =>
+        executor.execute({
+          targetId,
+          commandName: 'v-change-database-password',
+          rawArgs: [user, database, dbPass],
+          expectedRisk: 'write',
+          dryRun,
+          autoJson: false,
+        }),
+    );
+
+    server.registerTool(
+      'hestia_dump_database',
+      {
+        title: 'Dump Database',
+        description:
+          'Dump a HestiaCP database to a file via v-dump-database. Uses long-running timeout. Requires HESTIACP_ALLOW_WRITE=true.',
+        inputSchema: z.object({
+          user: userField,
+          database: z.string().min(1).max(64).describe('Database name to dump.'),
+          file: dumpFileSchema.optional().describe('Optional target dump filename (safe basename without path separators).'),
+          compression: dumpCompressionSchema.optional().describe('Optional compression format or level (gzip, zstd, bzip2, xz, or 1-9).'),
+          dryRun: dryRunField,
+          targetId: targetIdField,
+        }),
+        annotations: WRITE_ANNOTATIONS,
+      },
+      async ({ user, database, file, compression, dryRun, targetId }) =>
+        executor.execute({
+          targetId,
+          commandName: 'v-dump-database',
+          rawArgs: packPositionalArgs([user, database, file, compression]),
+          expectedRisk: 'write',
+          dryRun,
+          autoJson: false,
+        }),
+    );
   }
 
   if (caps.allowDestructive) {
@@ -637,6 +1010,133 @@ export function registerCuratedMutationTools(
           targetId,
           commandName: 'v-delete-database',
           rawArgs: [user, database],
+          expectedRisk: 'destructive',
+          dryRun,
+          confirm,
+          confirmationToken,
+          autoJson: false,
+          mcpContext: buildExecutorMcpContext(server, ctx),
+        }),
+    );
+
+    server.registerTool(
+      'hestia_disable_web_domain_ssl_policy',
+      {
+        title: 'Disable Web Domain SSL Policy',
+        description:
+          'Disable HTTPS redirect forcing (v-delete-web-domain-ssl-force) or HSTS (v-delete-web-domain-ssl-hsts) on a web domain. Requires HESTIACP_ALLOW_DESTRUCTIVE=true and human confirmation.',
+        inputSchema: z.object({
+          user: userField,
+          domain: domainField,
+          policy: z.enum(['force_https', 'hsts']).describe('SSL enforcement policy to disable.'),
+          restart: restartField,
+          quiet: z.enum(['yes', 'no']).optional().describe('Suppress verbose output ("yes" or "no").'),
+          dryRun: dryRunField,
+          confirm: confirmField,
+          confirmationToken: confirmationTokenField,
+          targetId: targetIdField,
+        }),
+        annotations: DESTRUCTIVE_OR_SYSTEM_ANNOTATIONS,
+      },
+      async ({ user, domain, policy, restart, quiet, dryRun, confirm, confirmationToken, targetId }, ctx) =>
+        executor.execute({
+          targetId,
+          commandName: policy === 'force_https' ? 'v-delete-web-domain-ssl-force' : 'v-delete-web-domain-ssl-hsts',
+          rawArgs: packPositionalArgs([user, domain, restart, quiet]),
+          expectedRisk: 'destructive',
+          dryRun,
+          confirm,
+          confirmationToken,
+          autoJson: false,
+          mcpContext: buildExecutorMcpContext(server, ctx),
+        }),
+    );
+
+    server.registerTool(
+      'hestia_delete_web_domain_redirect',
+      {
+        title: 'Delete Web Domain Redirect',
+        description:
+          'Remove the configured HTTP redirect from a web domain (v-delete-web-domain-redirect). Requires HESTIACP_ALLOW_DESTRUCTIVE=true and human confirmation.',
+        inputSchema: z.object({
+          user: userField,
+          domain: domainField,
+          restart: restartField,
+          dryRun: dryRunField,
+          confirm: confirmField,
+          confirmationToken: confirmationTokenField,
+          targetId: targetIdField,
+        }),
+        annotations: DESTRUCTIVE_OR_SYSTEM_ANNOTATIONS,
+      },
+      async ({ user, domain, restart, dryRun, confirm, confirmationToken, targetId }, ctx) =>
+        executor.execute({
+          targetId,
+          commandName: 'v-delete-web-domain-redirect',
+          rawArgs: packPositionalArgs([user, domain, restart]),
+          expectedRisk: 'destructive',
+          dryRun,
+          confirm,
+          confirmationToken,
+          autoJson: false,
+          mcpContext: buildExecutorMcpContext(server, ctx),
+        }),
+    );
+
+    server.registerTool(
+      'hestia_delete_mail_account_alias',
+      {
+        title: 'Delete Mail Account Alias',
+        description:
+          'Remove an email alias from a mailbox (v-delete-mail-account-alias). Requires HESTIACP_ALLOW_DESTRUCTIVE=true and human confirmation.',
+        inputSchema: z.object({
+          user: userField,
+          domain: domainField,
+          account: mailAccountSchema.describe('Mailbox local-part username.'),
+          alias: mailAliasSchema.describe('Alias local-part or email address to remove.'),
+          dryRun: dryRunField,
+          confirm: confirmField,
+          confirmationToken: confirmationTokenField,
+          targetId: targetIdField,
+        }),
+        annotations: DESTRUCTIVE_OR_SYSTEM_ANNOTATIONS,
+      },
+      async ({ user, domain, account, alias, dryRun, confirm, confirmationToken, targetId }, ctx) =>
+        executor.execute({
+          targetId,
+          commandName: 'v-delete-mail-account-alias',
+          rawArgs: [user, domain, account, alias],
+          expectedRisk: 'destructive',
+          dryRun,
+          confirm,
+          confirmationToken,
+          autoJson: false,
+          mcpContext: buildExecutorMcpContext(server, ctx),
+        }),
+    );
+
+    server.registerTool(
+      'hestia_delete_mail_account',
+      {
+        title: 'Delete Mail Account',
+        description:
+          'Permanently delete a mailbox and its stored messages (v-delete-mail-account). Requires HESTIACP_ALLOW_DESTRUCTIVE=true and human confirmation.',
+        inputSchema: z.object({
+          user: userField,
+          domain: domainField,
+          account: mailAccountSchema.describe('Mailbox local-part username to delete.'),
+          dryRun: dryRunField,
+          confirm: confirmField,
+          confirmationToken: confirmationTokenField,
+          targetId: targetIdField,
+        }),
+        annotations: DESTRUCTIVE_OR_SYSTEM_ANNOTATIONS,
+      },
+      async ({ user, domain, account, dryRun, confirm, confirmationToken, targetId }, ctx) =>
+        executor.execute({
+          targetId,
+          commandName: 'v-delete-mail-account',
+          rawArgs: [user, domain, account],
           expectedRisk: 'destructive',
           dryRun,
           confirm,
@@ -843,6 +1343,66 @@ export function registerCuratedMutationTools(
           autoJson: false,
           mcpContext: buildExecutorMcpContext(server, ctx),
         }),
+    );
+
+    server.registerTool(
+      'hestia_restore_user',
+      {
+        title: 'Restore User Backup',
+        description:
+          'Schedule (v-schedule-user-restore) or immediately execute (v-restore-user) a HestiaCP user backup restoration. Requires HESTIACP_ALLOW_SYSTEM=true and human confirmation.',
+        inputSchema: z.object({
+          user: userField,
+          backup: backupArchiveSchema.describe('Backup archive filename inside /backup.'),
+          mode: z
+            .enum(['scheduled', 'immediate'])
+            .optional()
+            .describe('Restore execution mode ("scheduled" via v-schedule-user-restore [default] or "immediate" via v-restore-user).'),
+          web: z.enum(['yes', 'no']).optional().describe('Restore web domains ("yes" or "no").'),
+          dns: z.enum(['yes', 'no']).optional().describe('Restore DNS zones ("yes" or "no").'),
+          mail: z.enum(['yes', 'no']).optional().describe('Restore mail domains/accounts ("yes" or "no").'),
+          db: z.string().max(64).optional().describe('Restore databases ("yes", "no", or specific database name).'),
+          cron: z.enum(['yes', 'no']).optional().describe('Restore cron jobs ("yes" or "no").'),
+          udir: restoreUdirSchema.optional().describe('Restore user directories ("yes", "no", or safe relative directory names).'),
+          notify: z
+            .enum(['yes', 'no'])
+            .optional()
+            .describe('Send notification email on completion (only supported when mode="immediate").'),
+          dryRun: dryRunField,
+          confirm: confirmField,
+          confirmationToken: confirmationTokenField,
+          targetId: targetIdField,
+        }),
+        annotations: DESTRUCTIVE_OR_SYSTEM_ANNOTATIONS,
+      },
+      async (
+        { user, backup, mode, web, dns, mail, db, cron, udir, notify, dryRun, confirm, confirmationToken, targetId },
+        ctx,
+      ) => {
+        const effectiveMode = mode ?? 'scheduled';
+        if (notify !== undefined && effectiveMode !== 'immediate') {
+          return invalidArgsResult(
+            'notify is only supported when mode is "immediate" (v-restore-user).',
+          );
+        }
+        const commandName =
+          effectiveMode === 'immediate' ? 'v-restore-user' : 'v-schedule-user-restore';
+        const rawArgs =
+          effectiveMode === 'immediate'
+            ? packPositionalArgs([user, backup, web, dns, mail, db, cron, udir, notify])
+            : packPositionalArgs([user, backup, web, dns, mail, db, cron, udir]);
+        return executor.execute({
+          targetId,
+          commandName,
+          rawArgs,
+          expectedRisk: 'system',
+          dryRun,
+          confirm,
+          confirmationToken,
+          autoJson: false,
+          mcpContext: buildExecutorMcpContext(server, ctx),
+        });
+      },
     );
   }
 }

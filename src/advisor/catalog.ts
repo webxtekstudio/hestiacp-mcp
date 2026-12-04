@@ -877,6 +877,27 @@ export const ADVISOR_CATALOG: readonly AdvisorCatalogEntry[] = [
       },
     },
   },
+  {
+    id: 'HX-WEB-007',
+    category: 'WEB',
+    title: 'Reverse-proxy / Cloudflare real-IP restoration trusts only bounded proxy CIDRs',
+    severity: 'medium',
+    rationale:
+      'Trusting wildcard (/0, split-world /1 pairs, or overly broad) CIDRs in set_real_ip_from / mod_remoteip, using an arbitrary real_ip_header, or omitting real_ip_recursive on with X-Forwarded-For lets clients spoof edge headers, bypassing IP-based bans and corrupting Fail2Ban/CrowdSec forensics.',
+    lockoutRisk: false,
+    exposureWeight: 2,
+    exploitabilityWeight: 1,
+    remediation: {
+      manual: {
+        debian:
+          'When behind Cloudflare or a reverse proxy, restrict "set_real_ip_from" in /etc/nginx/conf.d/cloudflare.conf to published proxy CIDRs (never /0 or split-world /1 pairs) paired with "real_ip_header CF-Connecting-IP;" (or "real_ip_header X-Forwarded-For;" plus "real_ip_recursive on;"), run "nginx -t", and reload nginx.',
+        ubuntu:
+          'When behind Cloudflare or a reverse proxy, restrict "set_real_ip_from" in /etc/nginx/conf.d/cloudflare.conf to published proxy CIDRs (never /0 or split-world /1 pairs) paired with "real_ip_header CF-Connecting-IP;" (or "real_ip_header X-Forwarded-For;" plus "real_ip_recursive on;"), run "nginx -t", and reload nginx.',
+        fallback:
+          'Configure bounded proxy CIDRs in set_real_ip_from (or Apache RemoteIPTrustedProxy/RemoteIPTrustedProxyList) paired with a valid real_ip_header / RemoteIPHeader (and real_ip_recursive on for X-Forwarded-For), and never trust /0 or full-space split CIDRs.',
+      },
+    },
+  },
 ];
 
 export const ADVISOR_CATALOG_BY_ID: ReadonlyMap<string, AdvisorCatalogEntry> = new Map(

@@ -44,6 +44,7 @@ import {
   DEFAULT_SSH_MAX_CONCURRENT,
   DEFAULT_SSH_READ_RETRIES,
   defaultSshCommandRunner,
+  getCurrentAbortSignal,
   MAX_SSH_CONCURRENT,
   MAX_SSH_READ_RETRIES,
   runWithSshRetryPolicy,
@@ -155,13 +156,18 @@ export class SshHestiaTransport implements HestiaTransport {
     if (this.controlPath) {
       this.controlMasterUsed = true;
     }
+    const effectiveSignal = options.signal ?? getCurrentAbortSignal();
+    const runnerOptions: SshRunnerOptions = effectiveSignal
+      ? { ...options, signal: effectiveSignal }
+      : options;
     return runWithSshRetryPolicy({
       semaphore: this.semaphore,
       targetId: this.targetId,
       readRetries: this.readRetries,
       timeoutMs: options.timeoutMs,
       allowRetry,
-      run: () => this.runner('ssh', sshArgv, options),
+      ...(effectiveSignal ? { signal: effectiveSignal } : {}),
+      run: () => this.runner('ssh', sshArgv, runnerOptions),
     });
   }
 
@@ -206,6 +212,7 @@ export class SshHestiaTransport implements HestiaTransport {
     readonly maxOutputBytes: number;
     readonly extraSecrets: readonly string[];
     readonly allowRetry?: boolean;
+    readonly signal?: AbortSignal;
   }): Promise<ExecutionResult> {
     const startedAt = Date.now();
     const sshArgv = buildSshArgv(
@@ -216,11 +223,13 @@ export class SshHestiaTransport implements HestiaTransport {
     );
 
     try {
+      const effectiveSignal = options.signal ?? getCurrentAbortSignal();
       const result = await this.runWithPolicy(
         sshArgv,
         {
           timeoutMs: options.timeoutMs,
           maxOutputBytes: options.maxOutputBytes,
+          ...(effectiveSignal ? { signal: effectiveSignal } : {}),
         },
         options.allowRetry === true,
       );
@@ -270,6 +279,7 @@ export class SshHestiaTransport implements HestiaTransport {
 
   public async execute(request: ExecutionRequest): Promise<ExecutionResult> {
     const extraSecrets = collectRequestSecrets(this.target, request);
+    const signal = (request as { readonly signal?: AbortSignal }).signal;
     const remoteCommand = buildRemoteHestiaCommand({
       commandName: request.command.name,
       args: request.args,
@@ -284,10 +294,12 @@ export class SshHestiaTransport implements HestiaTransport {
       maxOutputBytes: request.maxOutputBytes,
       extraSecrets,
       allowRetry: request.command.risk === 'read',
+      ...(signal ? { signal } : {}),
     });
   }
 
   public async executeToolkitCommand(request: ToolkitExecutionRequest): Promise<ExecutionResult> {
+    const signal = (request as { readonly signal?: AbortSignal }).signal;
     const remoteCommand = buildToolkitCommand(
       request,
       this.target.binDir,
@@ -299,10 +311,12 @@ export class SshHestiaTransport implements HestiaTransport {
       timeoutMs: request.timeoutMs,
       maxOutputBytes: request.maxOutputBytes,
       extraSecrets: collectTargetSecrets(this.target),
+      ...(signal ? { signal } : {}),
     });
   }
 
   public async executeOverlayCommand(request: OverlayExecutionRequest): Promise<ExecutionResult> {
+    const signal = (request as { readonly signal?: AbortSignal }).signal;
     const remoteCommand = buildOverlayExecutionCommand(
       request,
       this.target.binDir,
@@ -314,6 +328,7 @@ export class SshHestiaTransport implements HestiaTransport {
       timeoutMs: request.timeoutMs,
       maxOutputBytes: request.maxOutputBytes,
       extraSecrets: collectTargetSecrets(this.target),
+      ...(signal ? { signal } : {}),
     });
   }
 
@@ -337,6 +352,7 @@ export class SshHestiaTransport implements HestiaTransport {
   public async runStaticHealthCheck(
     request: StaticHealthCheckRequest,
   ): Promise<HealthCheckResult> {
+    const signal = (request as { readonly signal?: AbortSignal }).signal ?? getCurrentAbortSignal();
     const { command, label } = buildStaticHealthCheckCommand(
       request.checkId,
       this.target.sshExecMode,
@@ -353,6 +369,7 @@ export class SshHestiaTransport implements HestiaTransport {
         {
           timeoutMs: request.timeoutMs,
           maxOutputBytes: request.maxOutputBytes,
+          ...(signal ? { signal } : {}),
         },
         true,
       );
@@ -672,14 +689,16 @@ export class SshHestiaTransport implements HestiaTransport {
     });
   }
 
-  public async detectVersion(timeoutMs = 10_000): Promise<string | null> {
+  public async detectVersion(timeoutMs = 10_000, signal?: AbortSignal): Promise<string | null> {
     try {
+      const effectiveSignal = signal ?? getCurrentAbortSignal();
       const result = await this.runStaticHealthCheck({
         targetId: this.targetId,
         checkId: 'hestia_conf_version',
         timeoutMs,
         maxOutputBytes: 4096,
-      });
+        ...(effectiveSignal ? { signal: effectiveSignal } : {}),
+      } as StaticHealthCheckRequest);
 
       if (!result.ok) {
         return null;
