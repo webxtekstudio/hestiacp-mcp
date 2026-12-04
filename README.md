@@ -17,9 +17,9 @@ Clean-room TypeScript MCP (Model Context Protocol) server (`v1.2.2`) for **Hesti
 
 Fail-closed and read-only (`basic` mode) by default: zero shell interpolation, strict Zod validation, automatic secret redaction, human-in-the-loop confirmation for system/destructive actions, and multi-distro host intelligence across Debian and Ubuntu.
 
-![hestiacp-mcp animated demo](./docs/assets/demo.gif)
+[![hestiacp-mcp animated demo](./docs/assets/demo.gif)](https://github.com/webxtekstudio/hestiacp-mcp/blob/main/docs/assets/demo.mp4)
 
-> Full HD with audio: [Product Overview (demo.mp4)](./docs/assets/demo.mp4)
+> Full HD with voiceover and audio: [Watch Product Overview (demo.mp4)](https://github.com/webxtekstudio/hestiacp-mcp/blob/main/docs/assets/demo.mp4) ([music-only version](https://github.com/webxtekstudio/hestiacp-mcp/blob/main/docs/assets/demo-no-voice.mp4))
 
 ## Quick Start in 30 Seconds
 
@@ -29,6 +29,7 @@ Fail-closed and read-only (`basic` mode) by default: zero shell interpolation, s
 npm install && npm run build
 
 # Interactive TTY mode picker (1-4) or explicit --mode flag (stdout-only, zero secrets read or disk writes)
+# --client accepts: claude | cursor | vscode | codex | generic
 node dist/index.js init --client claude --transport ssh --toolsets ops
 node dist/index.js init --mode pro --client claude --transport ssh --toolsets ops --non-interactive
 
@@ -64,6 +65,18 @@ Distributed on npm (`@webxtekstudio/hestiacp-mcp`), GHCR (`ghcr.io/webxtekstudio
 | `all` (default) | `101` (`151` `medium`, `190` `pro`, `214` `ultra`) | Full surface including companion `toolkit` wrappers (`webxtekstudio/hestiacp-toolkit`) & `wordpress` addon |
 
 Set `HESTIACP_TOOLSETS=ops`, `minimal`, or `dynamic` in your MCP client config to keep LLM token usage lean.
+
+## Compatible MCP Clients
+
+| Client / Agent | Transport / Format | Quick Config Generator |
+| :--- | :--- | :--- |
+| **Claude Desktop & Claude Code** | `stdio` (`mcpServers` JSON) | `npx -y @webxtekstudio/hestiacp-mcp init --client claude` |
+| **Cursor** | `stdio` (`.cursor/mcp.json`) | `npx -y @webxtekstudio/hestiacp-mcp init --client cursor` |
+| **VS Code & GitHub Copilot** | `stdio` (`.vscode/mcp.json`) | `npx -y @webxtekstudio/hestiacp-mcp init --client vscode` |
+| **OpenAI Codex CLI** | `stdio` (`~/.codex/config.toml`) | `npx -y @webxtekstudio/hestiacp-mcp init --client codex` |
+| **Antigravity, Gemini CLI, Windsurf, Trae, Cline, Roo Code & Zed** | `stdio` or Streamable HTTP (`--http`) | `npx -y @webxtekstudio/hestiacp-mcp init --client generic` |
+
+Any client implementing the Model Context Protocol over `stdio` or stateless Streamable HTTP (`--http`) works out of the box.
 
 ## What You Get
 
