@@ -17,6 +17,8 @@ Clean-room TypeScript MCP (Model Context Protocol) server (`v1.2.2`) for **Hesti
 
 Fail-closed and read-only (`basic` mode) by default: zero shell interpolation, strict Zod validation, automatic secret redaction, human-in-the-loop confirmation for system/destructive actions, and multi-distro host intelligence across Debian and Ubuntu.
 
+![hestiacp-mcp animated demo](./docs/assets/demo.gif)
+
 ## Quick Start in 30 Seconds
 
 **Requirements:** Node.js `>= 22.0.0` (or `ghcr.io/webxtekstudio/hestiacp-mcp:1.2.2`), plus OpenSSH (`ssh`) with key auth or HestiaCP REST API credentials.
@@ -63,6 +65,7 @@ Set `HESTIACP_TOOLSETS=ops`, `minimal`, or `dynamic` in your MCP client config t
 
 ## What You Get
 
+- **Multi-Server Fleet Control (`HESTIACP_SERVERS_FILE`):** Manage up to `64` isolated SSH and REST API targets from a single MCP connection, with independent per-target `policy.mode` (`basic`/`medium`/`pro`/`ultra`), SSH keys, `advisor.acceptedChecks`, and fleet-wide `hestia_fleet_health_matrix` auditing (see [Multi-Server Profiles](./docs/multi-server-and-overlays.md#multi-server-profiles-hestiacp_servers_file)).
 - **526-Command Catalog + Curated Tools (`core` + meta-tools):** 36 curated read-only tools and 81 full-lifecycle mutation wrappers across users, web, PHP versions (`hestia_manage_web_php`, `hestia_change_sys_php`), webmail clients (`hestia_manage_webmail_client`, `hestia_set_pma_sso`), panel upgrades (`hestia_update_sys_hestia_all`), FastCGI cache, FTP, SFTP jail, SSH keys, SSL, DNS, mail (forwards/autoreply/catchall/DKIM), databases, cron, and classic/Restic backups, plus `hestia_search_commands`, `hestia_describe_command`, `hestia_run_read`, `hestia_get_capabilities`, and `hestia_manage_toolsets` (`dynamic` mode).
 - **Host Intelligence & Guided Hardening (`host`, `diagnostics`, `forensics`):** Probes target OS (`Debian 12/13`, `Ubuntu 22.04/24.04/26.04`), `sudo` vs `sudo-rs`, GNU vs `uutils` coreutils, mail/DB stack, and 39 binaries once per session. Includes `hestia_guided_hardening_plan` (3-phase profile-driven plan for `public_hosting`, `cloudflare_origin`, `wordpress_agency`, `web_only_no_mail`, `private_panel`), `hestia_host_hardening_advisor` (`HX-*` risk scoring including `HX-WEB-007`, `acceptedChecks`, 2-way remediations), `hestia_host_access_inventory`, `hestia_host_tuning_advisor`, `hestia_host_hygiene_audit`, `hestia_docroot_exposure_scan`, `hestia_backup_freshness`, `hestia_backup_archive_inspect`, `hestia_web_template_audit`, `hestia_php_error_digest`, and `systemd-analyze security`.
 - **Linux Host Control Plane (`host`):** 11 read-only SSH inspection/advisor tools plus 11 opt-in control tools (`service_control`, `ids_ban_control`, `exim_queue_control`, `maintenance_cleanup`, `quarantine_docroot_artifacts`, `host_hygiene_cleanup`, `guided_hardening_apply`, `apply_profile_firewall`, `host_sysctl_apply`, plus Ultra-only `ultra_apt_security_upgrade` and `ultra_bulk_cleanup`).
