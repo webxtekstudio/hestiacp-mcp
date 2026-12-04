@@ -8,7 +8,8 @@
 [![Platform Compatibility](https://github.com/webxtekstudio/hestiacp-mcp/actions/workflows/platform-compat.yml/badge.svg)](https://github.com/webxtekstudio/hestiacp-mcp/actions/workflows/platform-compat.yml)
 [![npm](https://img.shields.io/npm/v/@webxtekstudio/hestiacp-mcp?style=flat-square&labelColor=080c09&color=54ff8a)](https://www.npmjs.com/package/@webxtekstudio/hestiacp-mcp)
 [![GHCR](https://img.shields.io/badge/ghcr.io-hestiacp--mcp-5cf6ff?style=flat-square&labelColor=080c09&logo=docker&logoColor=5cf6ff)](https://github.com/webxtekstudio/hestiacp-mcp/pkgs/container/hestiacp-mcp)
-[![Glama MCP Directory](https://img.shields.io/badge/glama-mcp%20directory-5cf6ff?style=flat-square&labelColor=080c09)](https://glama.ai/mcp/servers/josuetrindade/hestiacp-mcp)
+[![Glama MCP Directory](https://img.shields.io/badge/glama-mcp%20directory-5cf6ff?style=flat-square&labelColor=080c09)](https://glama.ai/mcp/servers/webxtekstudio/hestiacp-mcp)
+[![hestiacp-mcp MCP server – quality and maintenance score on Glama](https://glama.ai/mcp/servers/webxtekstudio/hestiacp-mcp/badges/score.svg)](https://glama.ai/mcp/servers/webxtekstudio/hestiacp-mcp)
 [![Node.js >= 22](https://img.shields.io/badge/node-%3E%3D22-54ff8a?style=flat-square&labelColor=080c09&logo=node.js&logoColor=54ff8a)](https://nodejs.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-ffd24a?style=flat-square&labelColor=080c09)](./LICENSE)
 
@@ -36,7 +37,9 @@ node dist/index.js doctor --security --json
 
 Omitting `--mode` in `hestiacp-mcp init` launches an interactive numbered TTY picker (`basic`, `medium`, `pro`, `ultra`) when running in a terminal, and fails closed with exit status `1` (printing the 4-mode table) in non-TTY, `--json`, or `--non-interactive` invocations. Registry installs via `server.json` mark `HESTIACP_MODE` as required (`isRequired: true`) with explicit mode choices.
 
-Distributed on npm (`@webxtekstudio/hestiacp-mcp`), GHCR (`ghcr.io/webxtekstudio/hestiacp-mcp:1.2.2`), the Official MCP Registry (`server.json`, `io.github.webxtekstudio/hestiacp-mcp`), and indexed on [Glama](https://glama.ai/mcp/servers/josuetrindade/hestiacp-mcp).
+Distributed on npm (`@webxtekstudio/hestiacp-mcp`), GHCR (`ghcr.io/webxtekstudio/hestiacp-mcp:1.2.2`), the Official MCP Registry (`server.json`, `io.github.webxtekstudio/hestiacp-mcp`), and indexed on [Glama](https://glama.ai/mcp/servers/webxtekstudio/hestiacp-mcp).
+
+[![hestiacp-mcp MCP server – quality and maintenance score on Glama](https://glama.ai/mcp/servers/webxtekstudio/hestiacp-mcp/badges/card.svg)](https://glama.ai/mcp/servers/webxtekstudio/hestiacp-mcp)
 
 ### Choose an Access Mode (`HESTIACP_MODE`)
 
