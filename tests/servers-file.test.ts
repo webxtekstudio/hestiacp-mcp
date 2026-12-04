@@ -2,6 +2,7 @@ import { chmodSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { loadEnvConfig } from '../src/config/env.js';
 import { loadServersFile } from '../src/config/servers-file.js';
 import { TargetRegistry } from '../src/config/target-registry.js';
 import type { TargetPolicy } from '../src/security/types.js';
@@ -162,5 +163,87 @@ describe('HESTIACP_SERVERS_FILE multi-server hybrid profiles', () => {
     } catch {
       // Symlink creation may require elevated privileges on some Windows setups.
     }
+  });
+
+  it('validates SSH target fields and binDir at config load and rejects conflicting SERVERS_FILE + single-target env', () => {
+    expect(() =>
+      loadEnvConfig({
+        HESTIACP_TRANSPORT: 'ssh',
+        HESTIACP_SSH_HOST: '-oProxyCommand=id',
+        HESTIACP_SSH_USER: 'hestia-mcp',
+      }),
+    ).toThrow(/Invalid SSH host/);
+
+    expect(() =>
+      loadEnvConfig({
+        HESTIACP_TRANSPORT: 'ssh',
+        HESTIACP_SSH_HOST: 'panel.example.test',
+        HESTIACP_SSH_USER: 'hestia-mcp',
+        HESTIACP_BIN_DIR: '/usr/local/hestia/bin;id',
+      }),
+    ).toThrow(/Invalid HESTIACP_BIN_DIR/);
+
+    const dir = makeTempDir();
+    const badHostPath = path.join(dir, 'bad-host.json');
+    writeFileSync(
+      badHostPath,
+      JSON.stringify({
+        targets: {
+          prod: {
+            transport: 'ssh',
+            host: '-oProxyCommand=id',
+            user: 'hestia-mcp',
+          },
+        },
+      }),
+      'utf8',
+    );
+    expect(() =>
+      loadServersFile(badHostPath, { basePolicy: BASE_POLICY, skipPosixPermissionCheck: true }),
+    ).toThrow(/Invalid SSH host/);
+
+    const badBinDirPath = path.join(dir, 'bad-bindir.json');
+    writeFileSync(
+      badBinDirPath,
+      JSON.stringify({
+        targets: {
+          prod: {
+            transport: 'ssh',
+            host: 'panel.example.test',
+            user: 'hestia-mcp',
+            binDir: '/usr/local/bin;id',
+          },
+        },
+      }),
+      'utf8',
+    );
+    expect(() =>
+      loadServersFile(badBinDirPath, { basePolicy: BASE_POLICY, skipPosixPermissionCheck: true }),
+    ).toThrow(/invalid binDir/i);
+
+    const validPath = path.join(dir, 'valid.json');
+    writeFileSync(
+      validPath,
+      JSON.stringify({
+        targets: {
+          prod: {
+            transport: 'ssh',
+            host: 'panel.example.test',
+            user: 'hestia-mcp',
+          },
+        },
+      }),
+      'utf8',
+    );
+    if (process.platform !== 'win32') {
+      chmodSync(validPath, 0o600);
+    }
+    expect(() =>
+      TargetRegistry.fromEnv({
+        HESTIACP_SERVERS_FILE: validPath,
+        HESTIACP_SSH_HOST: 'other.example.test',
+        HESTIACP_SSH_USER: 'hestia-mcp',
+      }),
+    ).toThrow(/Configuration conflict/);
   });
 });

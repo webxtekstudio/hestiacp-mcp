@@ -4,6 +4,7 @@ import type { PlatformProfile } from '../../platform/profile.js';
 import { ARG_VALIDATORS, isValidCanonicalIpv4, validateArgValue } from '../../security/validators.js';
 import { roundToLineBucket, type LineBucket } from '../../tools/shared.js';
 import type { RegisteredProbeParams } from '../types.js';
+import { formatCurlResolveArg } from './command-builders.js';
 import {
   formatProbePrivilegeCommand,
   posixQuote,
@@ -610,8 +611,8 @@ function buildHttpSecurityAuditCommand(
   const curlBin = 'curl';
   const headBin = resolveProbeBinary(profile, 'head');
   const qDomain = posixQuote(params.domain);
-  const qResolveHttps = posixQuote(`${params.domain}:443:${params.resolveIp}`);
-  const qResolveHttp = posixQuote(`${params.domain}:80:${params.resolveIp}`);
+  const qResolveHttps = posixQuote(formatCurlResolveArg(params.domain, params.resolveIp, 443));
+  const qResolveHttp = posixQuote(formatCurlResolveArg(params.domain, params.resolveIp, 80));
   const qHttpsUrl = posixQuote(`https://${params.domain}/`);
   const qXmlrpcUrl = posixQuote(`https://${params.domain}/xmlrpc.php`);
   const qHttpUrl = posixQuote(`http://${params.domain}/`);

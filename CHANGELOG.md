@@ -2,6 +2,34 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.2.2] - 2026-12-04
+
+### Added
+- **Mandatory First-Install Mode Onboarding (`server.json`, `src/config/modes.ts`, `src/cli/init.ts`):**
+  - Updated `server.json` (`npm` and `oci` package manifests) to mark `HESTIACP_MODE` as `"isRequired": true` with explicit `"choices": ["basic", "medium", "pro", "ultra"]` and plain-English descriptions (`basic` safest default, `medium` daily hosting writes, `pro` recommended for sysadmins, `ultra` full lifecycle).
+  - Enriched `ACCESS_MODES` metadata in `src/config/modes.ts` with plain-English purpose, risk profile, and audience guidance.
+  - Added an interactive numbered TTY mode picker (`1`..`4`) to `hestiacp-mcp init` when `--mode` is omitted in an interactive terminal, plus `--non-interactive` support while preserving fail-closed exit `1` when `--mode` is omitted in non-TTY, `--json`, or `--non-interactive` contexts.
+- **`Pro` & `Ultra` Toolkit-Linked Power Ops (`src/tools/host/pro-ultra-ops.ts`, `src/tools/useful-tools/tools.ts`, `src/protocol/tasks.ts`):**
+  - Added `4` new `Pro`-tier (`allowWrite && allowSystem`) tools (`pro` surface `187` + `4` new - `1` moved to `ultra` = `190`), all defaulting `dry_run: true` and requiring explicit `confirm: true` plus human confirmation:
+    - `hestia_guided_hardening_apply`: bridges `hestia_guided_hardening_plan` recommendations to `hestiacp-toolkit` wrappers (`v-harden-server`, `v-optimize-fail2ban`, `v-optimize-logrotate`, `v-add-exim-limit`).
+    - `hestia_apply_profile_firewall`: bridges `hestia_port_exposure_audit` to `v-add-firewall-rule`, `v-delete-firewall-rule`, and `v-update-firewall` with anti-lockout guards protecting active SSH (`22` / custom port) and panel (`8083`) ports.
+    - `hestia_host_sysctl_apply`: writes, updates, or rolls back `/etc/sysctl.d/99-hestiacp-mcp-hardening.conf` and applies allowlisted kernel/network sysctl keys via `sysctl --system` over direct SSH.
+    - `hestia_toolkit_manage` (`TOOLKIT_SYSTEM_TOOL_COUNT` `12` -> `13`): manages `hestiacp-toolkit` (`install`, `update`, `verify_integrity`) pinned strictly to `https://github.com/webxtekstudio/hestiacp-toolkit.git`.
+  - Added `2` new `Ultra`-only (`allowDestructive && allowSystem`) OS lifecycle tools (`ultra` surface `208` -> `214`, alongside `hestia_backup_retention_apply` moved into `ultra`; never registered in `basic`, `medium`, or `pro`), defaulting `dry_run: true` and requiring `confirm: true`:
+    - `hestia_ultra_apt_security_upgrade`: runs `dpkg --audit` pre-check, `apt-get update`, non-interactive APT security/safe upgrade (`--force-confdef --force-confold`), and post-upgrade service health verification.
+    - `hestia_ultra_bulk_cleanup`: bounded bulk hygiene cleanup (`apt-get clean`, optional `autoremove`, `journalctl --vacuum-time=7d`, `/backup/tmp.*`, stale session/temp files, 0-byte `debug.log`, `/root/hst_backups` retention) with validated paths.
+  - Expanded `LONG_RUNNING_TASK_TOOLS` (`23` -> `27`) with `hestia_guided_hardening_apply`, `hestia_toolkit_manage`, `hestia_ultra_apt_security_upgrade`, and `hestia_ultra_bulk_cleanup` (while keeping `30` `outputSchema` and `13` prompts).
+- **Updated Visuals & Documentation (`docs/assets/modes-flow.svg`, `docs/assets/security-flow.svg`, `README.md`, `docs/tools-reference.md`, `docs/security-and-sudoers.md`):**
+  - Updated `modes-flow.svg` and `security-flow.svg` with verified `v1.2.2` surface counts (`101` `basic` / `151` `medium` / `190` `pro` / `214` `ultra`), mandatory install-time mode onboarding, and `Pro`/`Ultra` hardening & OS lifecycle gates.
+  - Updated `README.md`, `docs/tools-reference.md`, and `docs/security-and-sudoers.md` with the 6 new tools, `hestia_backup_retention_apply` promotion to `ultra`, sudoers/direct-SSH boundaries, and `v1.2.2` quickstart.
+
+### Security & Fixes
+- **Sudoers Zero-Arg Parity (`src/cli/sudoers.ts`):** Replaced `v-add-sys-roundcube *`, `v-add-sys-snappymail *`, `v-add-sys-pma-sso *`, and `v-delete-sys-pma-sso *` in `OPT_IN_SYSTEM_HESTIA_LITERALS` with explicit zero-arg `""` rules (`v-add-sys-roundcube ""`, `v-add-sys-snappymail ""`, `v-add-sys-pma-sso ""`, `v-delete-sys-pma-sso ""`) to match `curated/mutations.ts` and classic `sudo` semantics, and added `v-restic-manager --export-tar *` and `v-prune-backups *` under `OPT_IN_TOOLKIT_PARAMETERIZED_LITERALS`.
+- **Overlay Sudoers Injection Guard (`src/cli/sudoers.ts`, `src/config/overlay.ts`):** Enforced `/^[A-Za-z0-9._:/=+-]+$/` in both `sanitizeLiteralOverlayArg` and `OverlayArgSchema` (blocking `Cmnd_List` commas, wildcards, and shell characters) and expanded `FORBIDDEN_OVERLAY_BINARIES` to cover versioned interpreters (`python*`, `php*`, `perl*`, `ruby*`, `node*`) and process/service wrappers (`timeout`, `nice`, `nohup`, `systemctl`, `ssh`, `sudo`, `su`, `doas`, `env`).
+- **Destructive Backup Pruning Gate (`src/tools/useful-tools/tools.ts`, `src/protocol/tasks.ts`):** Moved `hestia_backup_retention_apply` (`v-prune-backups --apply`) from `allowWrite` (`medium`) to `allowDestructive` (`ultra`) with `risk: 'destructive'` and `handleHighRiskGate` (`confirmationToken` + MCP elicitation), shifting `medium` (`152` -> `151`) and `pro` (`191` -> `190`), and updated `HIGH_RISK_TASK_TOOLS` to verify `allowDestructive` for destructive tasks.
+- **Off-Docroot `wp_rotate_salts` & Fail-Closed Probes (`src/transport/ssh/host-commands.ts`, `src/transport/ssh/ext-probes.ts`, `src/tools/shared.ts`):** Moved `wp_rotate_salts` staging temp files off-docroot into `qBackupDir` (`umask 077`, `0600` before `php -r`/`php -l`, atomic `mv -f`), enforced fail-closed checks (`probeRes.ok && !probeRes.truncated` and strict `parsedNonce === markerNonce`) across `port-exposure-audit`, `upgrade-impact`, `guided-hardening`, `hygiene`, and `pro-ultra-ops`, and reused `formatCurlResolveArg` for IPv6 bracketing in `ext.http_security_audit`.
+- **Config Validation Hardening (`src/config/env.ts`, `src/config/servers-file.ts`, `src/config/target-registry.ts`):** Aligned `parseAllowedOriginsEnv` with `http-server.ts` schemes (`http:`, `https:`, `chrome-extension:`, `moz-extension:`), rejected invalid boolean strings and conflicting `HESTIACP_SERVERS_FILE` + single-target env variables, and validated `binDir` and SSH target configs at load time.
+
 ## [1.2.1] - 2026-12-04
 
 ### Added

@@ -182,6 +182,31 @@ describe('v1.1.2 host hygiene, SRE deep inspection, and lifecycle tools', () => 
     expect(hygieneProbeCmd).toBeDefined();
     expect(hygieneProbeCmd).not.toContain('sudo -n');
     expect(hygieneProbeCmd).not.toContain('set -f');
+
+    const { client: missingNonceClient } = await setupHygieneAndSre({
+      execMode: 'sudo',
+      runner: async (_file, argv) => {
+        const cmd = argv[argv.length - 1] ?? '';
+        if (cmd.includes('---OS_RELEASE---')) {
+          return { exitCode: 0, stdout: defaultOsAndVersionStdout(), stderr: '' };
+        }
+        if (cmd.includes('v-list-sys-info')) {
+          return { exitCode: 0, stdout: JSON.stringify({ sysinfo: { HESTIA: '1.10.10' } }), stderr: '' };
+        }
+        if (cmd.includes('---HYGIENE_META:')) {
+          return { exitCode: 0, stdout: 'EXEC_MODE=sudo\n', stderr: '' };
+        }
+        return { exitCode: 0, stdout: '', stderr: '' };
+      },
+    });
+    const missingNonceRes = await missingNonceClient.callTool({
+      name: 'hestia_host_hygiene_audit',
+      arguments: {},
+    });
+    expect(missingNonceRes.isError).toBe(true);
+    expect((missingNonceRes.structuredContent as { reasonCode: string }).reasonCode).toBe(
+      'PROBE_NONCE_MISMATCH',
+    );
   });
 
   it('hestia_quarantine_docroot_artifacts & hestia_host_hygiene_cleanup enforce validation, dryRun, confirmation, and sudo fail-closed', async () => {

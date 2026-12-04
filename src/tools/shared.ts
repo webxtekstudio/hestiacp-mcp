@@ -208,6 +208,54 @@ export function transportErrorResult(
 }
 
 /**
+ * Returns a fail-closed CallToolResult when a probe failed, truncated, or missed its marker nonce.
+ */
+export function failClosedProbeResult(options: {
+  readonly targetId: string;
+  readonly probeName: string;
+  readonly probeResult: ExecutionResult;
+  readonly nonceMatched?: boolean;
+  readonly secrets: readonly string[];
+}): CallToolResult | undefined {
+  const { targetId, probeName, probeResult, nonceMatched = true, secrets } = options;
+  if (!probeResult.ok || probeResult.truncated) {
+    const reasonCode = probeResult.truncated ? 'PROBE_TRUNCATED' : 'PROBE_FAILED';
+    const reason = probeResult.truncated
+      ? `${probeName} output was truncated (maxOutputBytes exceeded).`
+      : redactText(
+          probeResult.stderr.trim() || `${probeName} failed with exit code ${probeResult.exitCode}.`,
+          secrets,
+        );
+    return {
+      content: [{ type: 'text', text: reason }],
+      structuredContent: {
+        ok: false,
+        targetId,
+        reasonCode,
+        reason,
+        exitCode: probeResult.exitCode,
+        truncated: probeResult.truncated,
+      },
+      isError: true,
+    };
+  }
+  if (!nonceMatched) {
+    const reason = `${probeName} completion nonce marker did not match (output may be incomplete or tampered).`;
+    return {
+      content: [{ type: 'text', text: reason }],
+      structuredContent: {
+        ok: false,
+        targetId,
+        reasonCode: 'PROBE_NONCE_MISMATCH',
+        reason,
+      },
+      isError: true,
+    };
+  }
+  return undefined;
+}
+
+/**
  * Executes a read-only HestiaCP catalog command directly against a resolved transport.
  */
 export async function executeCatalogRead(options: {

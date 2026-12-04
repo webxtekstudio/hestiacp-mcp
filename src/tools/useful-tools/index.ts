@@ -11,6 +11,7 @@ export {
 } from './detect.js';
 export {
   countToolkitMutationTools,
+  DESTRUCTIVE_TOOLKIT_TOOL_COUNT,
   registerUsefulMutationTools,
   registerUsefulTools,
   SYSTEM_TOOLKIT_TOOL_COUNT,

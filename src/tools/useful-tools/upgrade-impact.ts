@@ -9,6 +9,7 @@ import { reportToolProgress } from '../mcp-context.js';
 import {
   executeCatalogRead,
   extractParsedRecord,
+  failClosedProbeResult,
   FORBIDDEN_JSON_KEYS,
   safeJsonParse,
   sshRequiredResult,
@@ -336,7 +337,7 @@ export function parseUpgradeImpactOutput(
   const rootAvailableMb = rootMount?.availableMb ?? null;
   const bootAvailableMb = bootMount?.availableMb ?? rootMount?.availableMb ?? null;
   const lowBootSpace = bootAvailableMb !== null && bootAvailableMb < BOOT_LOW_SPACE_MB;
-  const nonceMatched = markerNonce ? parsedNonce === undefined || parsedNonce === markerNonce : true;
+  const nonceMatched = markerNonce ? parsedNonce === markerNonce : true;
 
   return {
     nonceMatched,
@@ -626,6 +627,15 @@ export function registerUpgradeImpactTool(
           timeoutMs: target.policy.timeoutMs,
           maxOutputBytes: Math.min(target.policy.maxOutputBytes, 131_072),
         });
+        const earlyProbeFail = failClosedProbeResult({
+          targetId: target.id,
+          probeName: 'Upgrade impact probe',
+          probeResult: probeRes,
+          secrets,
+        });
+        if (earlyProbeFail) {
+          return earlyProbeFail;
+        }
 
         await reportToolProgress(ctx, 1, 3, 'Checking HestiaCP updates and PHP versions', secrets);
         const catalogErrors: string[] = [];
@@ -674,6 +684,16 @@ export function registerUpgradeImpactTool(
         await reportToolProgress(ctx, 2, 3, 'Classifying package risks and building checklist', secrets);
         const redactedStdout = redactText(probeRes.stdout, secrets);
         const parsedProbe = parseUpgradeImpactOutput(redactedStdout, nonce, secrets);
+        const nonceFail = failClosedProbeResult({
+          targetId: target.id,
+          probeName: 'Upgrade impact probe',
+          probeResult: probeRes,
+          nonceMatched: parsedProbe.nonceMatched,
+          secrets,
+        });
+        if (nonceFail) {
+          return nonceFail;
+        }
         const plan = buildUpgradeImpactPlan({
           parsedProbe,
           hestiaUpdatesRecord,

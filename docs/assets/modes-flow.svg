@@ -31,21 +31,21 @@
   <path d="M 1162 582 L 1182 582 L 1182 562" stroke="#54ff8a" stroke-width="3" fill="none"/>
 
   <!-- Header HUD Pill & Mandatory Onboarding Command -->
-  <rect x="50" y="40" width="446" height="34" rx="4" fill="#0b180f" stroke="#245c31" stroke-width="1.25"/>
+  <rect x="50" y="40" width="440" height="34" rx="4" fill="#0b180f" stroke="#245c31" stroke-width="1.25"/>
   <rect x="64" y="51" width="12" height="12" rx="2" stroke="#54ff8a" stroke-width="1.6" fill="none"/>
   <circle cx="70" cy="57" r="2" fill="#54ff8a"/>
-  <text x="86" y="62" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="13" font-weight="bold" fill="#54ff8a" letter-spacing="1.1">HESTIACP-MCP // ACCESS MODES &amp; TIERS</text>
+  <text x="86" y="62" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="13" font-weight="bold" fill="#54ff8a" letter-spacing="1.0">HESTIACP-MCP // ACCESS MODES &amp; TIERS</text>
 
-  <rect x="530" y="40" width="620" height="34" rx="4" fill="#081619" stroke="#1b4d54" stroke-width="1.25"/>
-  <circle cx="548" cy="57" r="4" fill="#5cf6ff"/>
-  <text x="562" y="61" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="11.5" font-weight="bold" fill="#95a89a">MANDATORY INIT:</text>
-  <text x="684" y="61" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="12" font-weight="bold" fill="#5cf6ff">hestiacp-mcp init --mode &lt;basic|medium|pro|ultra&gt;</text>
+  <rect x="506" y="40" width="644" height="34" rx="4" fill="#081619" stroke="#1b4d54" stroke-width="1.25"/>
+  <circle cx="524" cy="57" r="4" fill="#5cf6ff"/>
+  <text x="538" y="61" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="11" font-weight="bold" fill="#95a89a">MANDATORY INSTALL MODE:</text>
+  <text x="698" y="61" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="11" font-weight="bold" fill="#5cf6ff">init TTY picker / --mode | server.json isRequired</text>
 
   <!-- CARD 1: BASIC (x=50, w=260) -->
   <rect x="50" y="104" width="260" height="348" rx="5" fill="#070d08" stroke="#245c31" stroke-width="1.5"/>
   <rect x="51" y="105" width="258" height="58" rx="4" fill="#0a180e"/>
   <line x1="50" y1="163" x2="310" y2="163" stroke="#245c31" stroke-width="1"/>
-  <text x="66" y="125" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="10.5" font-weight="bold" fill="#54ff8a" letter-spacing="1.0">MODE 01 // DEFAULT</text>
+  <text x="66" y="125" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="10.5" font-weight="bold" fill="#54ff8a" letter-spacing="0.9">MODE 01 // SAFEST DEFAULT</text>
   <text x="66" y="150" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="20" font-weight="bold" fill="#f2f7f3">BASIC</text>
   <rect x="200" y="128" width="94" height="24" rx="4" fill="#0d2616" stroke="#54ff8a" stroke-width="1.2"/>
   <text x="247" y="144" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="11" font-weight="bold" fill="#54ff8a" text-anchor="middle">101 TOOLS</text>
@@ -76,14 +76,14 @@
   <rect x="330" y="104" width="260" height="348" rx="5" fill="#070c0e" stroke="#1b4d54" stroke-width="1.5"/>
   <rect x="331" y="105" width="258" height="58" rx="4" fill="#09171a"/>
   <line x1="330" y1="163" x2="590" y2="163" stroke="#1b4d54" stroke-width="1"/>
-  <text x="346" y="125" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="10.5" font-weight="bold" fill="#5cf6ff" letter-spacing="1.0">MODE 02 // SAFE WRITE</text>
+  <text x="346" y="125" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="10.5" font-weight="bold" fill="#5cf6ff" letter-spacing="0.9">MODE 02 // SAFE WRITE</text>
   <text x="346" y="150" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="20" font-weight="bold" fill="#f2f7f3">MEDIUM</text>
   <rect x="480" y="128" width="94" height="24" rx="4" fill="#082429" stroke="#5cf6ff" stroke-width="1.2"/>
-  <text x="527" y="144" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="11" font-weight="bold" fill="#5cf6ff" text-anchor="middle">152 TOOLS</text>
+  <text x="527" y="144" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="11" font-weight="bold" fill="#5cf6ff" text-anchor="middle">151 TOOLS</text>
 
   <!-- Tier flags row -->
   <rect x="346" y="176" width="228" height="26" rx="3" fill="#0a1316" stroke="#1b4d54" stroke-width="1"/>
-  <text x="460" y="193" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="10.5" font-weight="bold" fill="#5cf6ff" text-anchor="middle">BASIC + 51 WRITE TOOLS</text>
+  <text x="460" y="193" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="10.5" font-weight="bold" fill="#5cf6ff" text-anchor="middle">BASIC + 50 WRITE TOOLS</text>
 
   <!-- Body -->
   <text x="346" y="224" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="bold" fill="#f2f7f3">Daily Operations (Non-Destructive)</text>
@@ -107,26 +107,26 @@
   <rect x="610" y="104" width="260" height="348" rx="5" fill="#0b0c07" stroke="#6b5617" stroke-width="1.5"/>
   <rect x="611" y="105" width="258" height="58" rx="4" fill="#171308"/>
   <line x1="610" y1="163" x2="870" y2="163" stroke="#6b5617" stroke-width="1"/>
-  <text x="626" y="125" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="10.5" font-weight="bold" fill="#ffd24a" letter-spacing="1.0">MODE 03 // SYSTEM SRE</text>
+  <text x="626" y="125" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="10.5" font-weight="bold" fill="#ffd24a" letter-spacing="0.8">MODE 03 // RECOMMENDED SRE</text>
   <text x="626" y="150" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="20" font-weight="bold" fill="#f2f7f3">PRO</text>
   <rect x="760" y="128" width="94" height="24" rx="4" fill="#261f08" stroke="#ffd24a" stroke-width="1.2"/>
-  <text x="807" y="144" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="11" font-weight="bold" fill="#ffd24a" text-anchor="middle">187 TOOLS</text>
+  <text x="807" y="144" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="11" font-weight="bold" fill="#ffd24a" text-anchor="middle">190 TOOLS</text>
 
   <!-- Tier flags row -->
   <rect x="626" y="176" width="228" height="26" rx="3" fill="#131108" stroke="#6b5617" stroke-width="1"/>
-  <text x="740" y="193" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="10.5" font-weight="bold" fill="#ffd24a" text-anchor="middle">MEDIUM + 35 SYSTEM TOOLS</text>
+  <text x="740" y="193" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="10.5" font-weight="bold" fill="#ffd24a" text-anchor="middle">MEDIUM + 39 SYSTEM TOOLS</text>
 
   <!-- Body -->
-  <text x="626" y="224" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="bold" fill="#f2f7f3">System SRE Control Plane</text>
-  <text x="626" y="246" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#95a89a">+ All 152 MEDIUM tools</text>
+  <text x="626" y="224" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="bold" fill="#f2f7f3">System SRE &amp; Guided Hardening</text>
+  <text x="626" y="246" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#95a89a">+ All 151 MEDIUM tools</text>
   <text x="626" y="265" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#95a89a">+ Services, firewall, Fail2Ban, IDS</text>
-  <text x="626" y="284" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#95a89a">+ PHP &amp; webmail client lifecycle</text>
-  <text x="626" y="303" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#95a89a">+ Hardening apply &amp; cron/restores</text>
-  <text x="626" y="322" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#95a89a">+ Human confirmation per action</text>
+  <text x="626" y="284" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#95a89a">+ Guided hardening &amp; profile FW</text>
+  <text x="626" y="303" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#95a89a">+ Sysctl apply &amp; toolkit manage</text>
+  <text x="626" y="322" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#95a89a">+ dry_run + confirm / elicitation</text>
 
   <line x1="626" y1="340" x2="854" y2="340" stroke="#6b5617" stroke-width="1"/>
   <text x="626" y="360" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="10.5" font-weight="bold" fill="#95a89a">EXCLUDES:</text>
-  <text x="626" y="378" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#95a89a">- Irreversible delete_* operations</text>
+  <text x="626" y="378" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#95a89a">- delete_* &amp; Ultra APT/cleanup</text>
 
   <rect x="626" y="398" width="228" height="38" rx="4" fill="#1d1807" stroke="#ffd24a" stroke-width="1.25"/>
   <text x="740" y="421" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="11" font-weight="bold" fill="#ffd24a" text-anchor="middle">ELICITATION / HMAC GATE</text>
@@ -138,22 +138,22 @@
   <rect x="890" y="104" width="260" height="348" rx="5" fill="#0d0709" stroke="#7a2233" stroke-width="1.5"/>
   <rect x="891" y="105" width="258" height="58" rx="4" fill="#1a090e"/>
   <line x1="890" y1="163" x2="1150" y2="163" stroke="#7a2233" stroke-width="1"/>
-  <text x="906" y="125" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="10.5" font-weight="bold" fill="#ff5c7a" letter-spacing="1.0">MODE 04 // UNRESTRICTED</text>
+  <text x="906" y="125" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="10.5" font-weight="bold" fill="#ff5c7a" letter-spacing="0.9">MODE 04 // FULL LIFECYCLE</text>
   <text x="906" y="150" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="20" font-weight="bold" fill="#f2f7f3">ULTRA</text>
   <rect x="1040" y="128" width="94" height="24" rx="4" fill="#2b0c14" stroke="#ff5c7a" stroke-width="1.2"/>
-  <text x="1087" y="144" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="11" font-weight="bold" fill="#ff5c7a" text-anchor="middle">208 TOOLS</text>
+  <text x="1087" y="144" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="11" font-weight="bold" fill="#ff5c7a" text-anchor="middle">214 TOOLS</text>
 
   <!-- Tier flags row -->
   <rect x="906" y="176" width="228" height="26" rx="3" fill="#16090d" stroke="#7a2233" stroke-width="1"/>
-  <text x="1020" y="193" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="10.5" font-weight="bold" fill="#ff5c7a" text-anchor="middle">PRO + 21 DESTRUCTIVE TOOLS</text>
+  <text x="1020" y="193" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="10.5" font-weight="bold" fill="#ff5c7a" text-anchor="middle">PRO + 24 ULTRA / DELETE OPS</text>
 
   <!-- Body -->
-  <text x="906" y="224" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="bold" fill="#f2f7f3">Full Lifecycle + Deletions</text>
-  <text x="906" y="246" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#95a89a">+ All 187 PRO tools enabled</text>
+  <text x="906" y="224" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="bold" fill="#f2f7f3">Full Lifecycle, Deletes &amp; OS Ops</text>
+  <text x="906" y="246" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#95a89a">+ All 190 PRO tools enabled</text>
   <text x="906" y="265" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#95a89a">+ Permanent account &amp; web deletes</text>
-  <text x="906" y="284" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#95a89a">+ Mail, DNS, DB &amp; backup deletes</text>
-  <text x="906" y="303" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#95a89a">+ Strict Zod + dryRun preview</text>
-  <text x="906" y="322" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#95a89a">+ Elicitation or HMAC token gate</text>
+  <text x="906" y="284" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#95a89a">+ Safe APT security upgrades</text>
+  <text x="906" y="303" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#95a89a">+ Bounded bulk hygiene cleanup</text>
+  <text x="906" y="322" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#95a89a">+ Strict Zod, dry_run &amp; confirm</text>
 
   <line x1="906" y1="340" x2="1134" y2="340" stroke="#7a2233" stroke-width="1"/>
   <text x="906" y="360" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="10.5" font-weight="bold" fill="#95a89a">STILL BLOCKED:</text>
@@ -170,8 +170,8 @@
   <text x="78" y="505" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" fill="#95a89a">HESTIACP_MODE vs flag mismatch rejects startup</text>
 
   <rect x="425" y="476" width="350" height="34" rx="4" fill="#0d1910" stroke="#1b4d54" stroke-width="1"/>
-  <text x="439" y="491" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="10.5" font-weight="bold" fill="#5cf6ff">ZERO SHELL INTERPOLATION</text>
-  <text x="439" y="505" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" fill="#95a89a">execFile(shell:false), Zod, secret redaction</text>
+  <text x="439" y="491" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="10.5" font-weight="bold" fill="#5cf6ff">TOOLKIT &amp; ANTI-LOCKOUT GUARDS</text>
+  <text x="439" y="505" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" fill="#95a89a">Pinned URLs, SSH/8083 guard, 27 async tasks</text>
 
   <rect x="786" y="476" width="350" height="34" rx="4" fill="#0d1910" stroke="#245c31" stroke-width="1"/>
   <text x="800" y="491" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="10.5" font-weight="bold" fill="#54ff8a">AUDIT LEDGER (HESTIACP_AUDIT_LOG)</text>
@@ -179,6 +179,6 @@
 
   <!-- FOOTER BAR -->
   <line x1="50" y1="532" x2="1150" y2="532" stroke="#18421b" stroke-width="1.5"/>
-  <text x="50" y="556" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="12" fill="#95a89a" letter-spacing="1.1">@WEBXTEKSTUDIO/HESTIACP-MCP // V1.2.1 // ACCESS MODES</text>
+  <text x="50" y="556" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="12" fill="#95a89a" letter-spacing="1.1">@WEBXTEKSTUDIO/HESTIACP-MCP // V1.2.2 // ACCESS MODES</text>
   <text x="1150" y="556" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="14" font-weight="bold" fill="#54ff8a" text-anchor="end" letter-spacing="1.8">WEBXTEK STUDIO</text>
 </svg>

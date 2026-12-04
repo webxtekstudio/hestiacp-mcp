@@ -35,11 +35,44 @@ const HIGH_RISK_TASK_TOOLS: ReadonlySet<string> = new Set([
   'hestia_restore_user',
   'hestia_restore_user_restic',
   'hestia_delete_user_backup',
+  'hestia_backup_retention_apply',
   'hestia_update_letsencrypt_ssl',
   'hestia_restic_run_daily',
   'hestia_manage_web_php',
   'hestia_manage_webmail_client',
   'hestia_update_sys_hestia_all',
+  'hestia_guided_hardening_apply',
+  'hestia_toolkit_manage',
+  'hestia_ultra_apt_security_upgrade',
+  'hestia_ultra_bulk_cleanup',
+]);
+
+const HIGH_RISK_TASK_DESTRUCTIVE_TOOLS: ReadonlySet<string> = new Set([
+  'hestia_delete_user_backup',
+  'hestia_backup_retention_apply',
+  'hestia_ultra_apt_security_upgrade',
+  'hestia_ultra_bulk_cleanup',
+]);
+
+const HIGH_RISK_TASK_SYSTEM_TOOLS: ReadonlySet<string> = new Set([
+  'hestia_restore_user',
+  'hestia_restore_user_restic',
+  'hestia_update_letsencrypt_ssl',
+  'hestia_restic_run_daily',
+  'hestia_manage_web_php',
+  'hestia_manage_webmail_client',
+  'hestia_update_sys_hestia_all',
+  'hestia_guided_hardening_apply',
+  'hestia_toolkit_manage',
+  'hestia_ultra_apt_security_upgrade',
+  'hestia_ultra_bulk_cleanup',
+]);
+
+const DEFAULT_DRY_RUN_TASK_TOOLS: ReadonlySet<string> = new Set([
+  'hestia_guided_hardening_apply',
+  'hestia_toolkit_manage',
+  'hestia_ultra_apt_security_upgrade',
+  'hestia_ultra_bulk_cleanup',
 ]);
 
 export const LONG_RUNNING_TASK_TOOLS: ReadonlySet<string> = new Set([
@@ -66,6 +99,10 @@ export const LONG_RUNNING_TASK_TOOLS: ReadonlySet<string> = new Set([
   'hestia_manage_web_php',
   'hestia_manage_webmail_client',
   'hestia_update_sys_hestia_all',
+  'hestia_guided_hardening_apply',
+  'hestia_toolkit_manage',
+  'hestia_ultra_apt_security_upgrade',
+  'hestia_ultra_bulk_cleanup',
 ]);
 
 const TaskStatusZod = z.enum([
@@ -465,14 +502,26 @@ export class McpTaskManager {
       validatedInput.data && typeof validatedInput.data === 'object'
         ? (validatedInput.data as Record<string, unknown>)
         : undefined;
-    if (HIGH_RISK_TASK_TOOLS.has(name) && validatedRecord?.['dryRun'] !== true) {
+    const isDryRunTask =
+      validatedRecord?.['dryRun'] === true ||
+      validatedRecord?.['dry_run'] === true ||
+      (DEFAULT_DRY_RUN_TASK_TOOLS.has(name) &&
+        validatedRecord?.['dryRun'] !== false &&
+        validatedRecord?.['dry_run'] !== false);
+    if (HIGH_RISK_TASK_TOOLS.has(name) && !isDryRunTask) {
       const requestedTarget =
         typeof validatedRecord?.['targetId'] === 'string' &&
         validatedRecord['targetId'].trim().length > 0
           ? validatedRecord['targetId'].trim()
           : this.registry?.getDefaultTargetId();
       const target = requestedTarget ? this.registry?.find(requestedTarget) : undefined;
-      if (target && target.policy.allowSystem && !target.policy.allowNonInteractiveConfirm) {
+      const requiresDestructive = HIGH_RISK_TASK_DESTRUCTIVE_TOOLS.has(name);
+      const requiresSystem = HIGH_RISK_TASK_SYSTEM_TOOLS.has(name);
+      const policyAllowsRisk =
+        target !== undefined &&
+        (!requiresDestructive || target.policy.allowDestructive) &&
+        (!requiresSystem || target.policy.allowSystem);
+      if (policyAllowsRisk && !target.policy.allowNonInteractiveConfirm) {
         throw new ProtocolError(
           ProtocolErrorCode.InvalidParams,
           `Interactive elicitation is not supported inside asynchronous tasks for "${name}"; run the tool synchronously via tools/call or enable HESTIACP_ALLOW_NON_INTERACTIVE_CONFIRM=true with confirm=true and a 2-step confirmationToken.`,

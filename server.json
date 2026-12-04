@@ -3,7 +3,7 @@
   "name": "io.github.webxtekstudio/hestiacp-mcp",
   "title": "HestiaCP MCP",
   "description": "Fail-closed TypeScript MCP server for HestiaCP and Linux host administration.",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "repository": {
     "url": "https://github.com/webxtekstudio/hestiacp-mcp",
     "source": "github"
@@ -12,7 +12,7 @@
     {
       "registryType": "npm",
       "identifier": "@webxtekstudio/hestiacp-mcp",
-      "version": "1.2.1",
+      "version": "1.2.2",
       "transport": {
         "type": "stdio"
       },
@@ -97,8 +97,14 @@
         },
         {
           "name": "HESTIACP_MODE",
-          "description": "Access mode preset ('basic', 'medium', 'pro', or 'ultra'). Defaults to 'basic' (read-only).",
-          "isRequired": false,
+          "description": "Access mode preset: 'basic' (read-only audit, safest default), 'medium' (safe daily hosting writes), 'pro' (recommended for sysadmins: SRE system control & guided hardening with confirmation), or 'ultra' (full unrestricted lifecycle including deletions & safe APT upgrades).",
+          "isRequired": true,
+          "choices": [
+            "basic",
+            "medium",
+            "pro",
+            "ultra"
+          ],
           "isSecret": false
         },
         {
@@ -123,7 +129,7 @@
     },
     {
       "registryType": "oci",
-      "identifier": "ghcr.io/webxtekstudio/hestiacp-mcp:1.2.1",
+      "identifier": "ghcr.io/webxtekstudio/hestiacp-mcp:1.2.2",
       "transport": {
         "type": "stdio"
       },
@@ -208,8 +214,14 @@
         },
         {
           "name": "HESTIACP_MODE",
-          "description": "Access mode preset ('basic', 'medium', 'pro', or 'ultra'). Defaults to 'basic' (read-only).",
-          "isRequired": false,
+          "description": "Access mode preset: 'basic' (read-only audit, safest default), 'medium' (safe daily hosting writes), 'pro' (recommended for sysadmins: SRE system control & guided hardening with confirmation), or 'ultra' (full unrestricted lifecycle including deletions & safe APT upgrades).",
+          "isRequired": true,
+          "choices": [
+            "basic",
+            "medium",
+            "pro",
+            "ultra"
+          ],
           "isSecret": false
         },
         {

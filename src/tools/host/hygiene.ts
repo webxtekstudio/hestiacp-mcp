@@ -14,6 +14,7 @@ import { executeHostMutationWithGates } from '../host-ops.js';
 import {
   executeCatalogRead,
   extractParsedRecord,
+  failClosedProbeResult,
   invalidArgsResult,
   sshRequiredResult,
   targetIdField,
@@ -249,7 +250,7 @@ export function parseHostHygieneAuditOutput(
   };
 
   const nonceVal = kv.get('HYGIENE_AUDIT_NONCE');
-  const nonceMatched = markerNonce ? nonceVal === undefined || nonceVal === markerNonce : true;
+  const nonceMatched = markerNonce ? nonceVal === markerNonce : true;
 
   return {
     execMode: kv.get('EXEC_MODE') ?? 'unknown',
@@ -338,8 +339,27 @@ export function registerHostHygieneReadTools(server: McpServer, executor: Hestia
           timeoutMs: target.policy.timeoutMs,
           maxOutputBytes: target.policy.maxOutputBytes,
         });
+        const earlyProbeFail = failClosedProbeResult({
+          targetId: target.id,
+          probeName: 'Host hygiene audit probe',
+          probeResult: probeRes,
+          secrets,
+        });
+        if (earlyProbeFail) {
+          return earlyProbeFail;
+        }
 
         const parsed = parseHostHygieneAuditOutput(probeRes.stdout, nonce, secrets);
+        const nonceFail = failClosedProbeResult({
+          targetId: target.id,
+          probeName: 'Host hygiene audit probe',
+          probeResult: probeRes,
+          nonceMatched: parsed.nonceMatched,
+          secrets,
+        });
+        if (nonceFail) {
+          return nonceFail;
+        }
 
         const activeDomainsByUser = new Map<string, Set<string>>();
         const enumerationErrors: string[] = [];

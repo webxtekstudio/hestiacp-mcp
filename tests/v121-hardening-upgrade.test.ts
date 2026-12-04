@@ -890,6 +890,72 @@ describe('v1.2.1 port exposure audit, guided hardening plan, and upgrade impact 
     expect(cleanParsed.forceConfoldPresent).toBe(true);
     expect(cleanParsed.lowBootSpace).toBe(false);
     expect(cleanParsed.rebootRequired).toBe(false);
+
+    // Fail-closed nonce verification: missing nonce must not match when markerNonce is supplied
+    expect(parsePortExposureOutput('---PORT_EXPOSURE_META:aabbccdd---\nEXEC_MODE=sudo\n', 'aabbccdd').nonceMatched).toBe(false);
+    expect(parseUpgradeImpactOutput('---UPGRADE_APT_SIM:aabbccdd---\nAPT_AVAILABLE=yes\n', 'aabbccdd').nonceMatched).toBe(false);
+  });
+
+  it('fails closed when port exposure, guided hardening, or upgrade impact probes fail, truncate, or drop nonces', async () => {
+    const { client: truncatedClient } = await connectSshTools({
+      execMode: 'sudo',
+      runner: async (_file, argv) => {
+        const cmd = argv[argv.length - 1] ?? '';
+        if (cmd.includes('---OS_RELEASE---')) {
+          return { exitCode: 0, stdout: makePlatformProbeStdout(), stderr: '' };
+        }
+        if (cmd.includes('v-list-sys-info')) {
+          return { exitCode: 0, stdout: JSON.stringify({ sysinfo: { HESTIA: VERIFIED_HESTIA_VERSION } }), stderr: '' };
+        }
+        if (cmd.includes('---PORT_EXPOSURE_META:') || cmd.includes('---UPGRADE_APT_SIM:')) {
+          // Omit completion nonce marker to simulate truncated/incomplete probe output
+          return { exitCode: 0, stdout: 'PARTIAL_OUTPUT_WITHOUT_NONCE\n', stderr: '' };
+        }
+        if (cmd.includes('__ADV_')) {
+          return { exitCode: 0, stdout: '', stderr: '' };
+        }
+        return { exitCode: 0, stdout: '', stderr: '' };
+      },
+    });
+
+    for (const toolName of [
+      'hestia_port_exposure_audit',
+      'hestia_guided_hardening_plan',
+      'hestia_upgrade_impact_plan',
+    ]) {
+      const res = await truncatedClient.callTool({ name: toolName, arguments: {} });
+      expect(res.isError, toolName).toBe(true);
+      expect((res.structuredContent as { reasonCode: string }).reasonCode).toBe(
+        'PROBE_NONCE_MISMATCH',
+      );
+    }
+
+    const { client: failedClient } = await connectSshTools({
+      execMode: 'sudo',
+      runner: async (_file, argv) => {
+        const cmd = argv[argv.length - 1] ?? '';
+        if (cmd.includes('---OS_RELEASE---')) {
+          return { exitCode: 0, stdout: makePlatformProbeStdout(), stderr: '' };
+        }
+        if (cmd.includes('v-list-sys-info')) {
+          return { exitCode: 0, stdout: JSON.stringify({ sysinfo: { HESTIA: VERIFIED_HESTIA_VERSION } }), stderr: '' };
+        }
+        if (cmd.includes('---PORT_EXPOSURE_META:') || cmd.includes('---UPGRADE_APT_SIM:')) {
+          return { exitCode: 1, stdout: '', stderr: 'probe execution failed' };
+        }
+        return { exitCode: 0, stdout: '', stderr: '' };
+      },
+    });
+
+    for (const toolName of [
+      'hestia_port_exposure_audit',
+      'hestia_guided_hardening_plan',
+      'hestia_upgrade_impact_plan',
+    ]) {
+      const res = await failedClient.callTool({ name: toolName, arguments: {} });
+      expect(res.isError, toolName).toBe(true);
+      expect((res.structuredContent as { reasonCode: string }).reasonCode).toBe('PROBE_FAILED');
+    }
   });
 
   it('requires SSH transport cleanly for all 3 tools when invoked on REST API target', async () => {

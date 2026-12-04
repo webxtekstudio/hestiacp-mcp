@@ -149,9 +149,27 @@ describe('protocol-v1: dynamic toolsets, logging, tasks, and output schemas', ()
         allowedOrigins: ['http://localhost:3000', 'https://ops.example.com'],
       });
 
+      const withExtOrigins = loadEnvConfig({
+        HESTIACP_HTTP_ALLOWED_ORIGINS:
+          'chrome-extension://*, moz-extension://*, chrome-extension://abcdefghijklmnop',
+      });
+      expect(withExtOrigins.http?.allowedOrigins).toEqual([
+        'chrome-extension://*',
+        'moz-extension://*',
+        'chrome-extension://abcdefghijklmnop',
+      ]);
+
       expect(() => loadEnvConfig({ HESTIACP_HTTP_PORT: '70000' })).toThrow();
       expect(() => loadEnvConfig({ HESTIACP_HTTP_PORT: '0' })).toThrow();
       expect(() => loadEnvConfig({ HESTIACP_HTTP_ALLOWED_ORIGINS: 'not-a-url' })).toThrow();
+      expect(() =>
+        loadEnvConfig({ HESTIACP_HTTP_ALLOWED_ORIGINS: 'ftp://files.example.com' }),
+      ).toThrow(/Unsupported protocol/);
+      expect(() =>
+        TargetRegistry.fromTargets(makePolicy(), [], {
+          env: { HESTIACP_DYNAMIC_TOOLSETS: 'maybe' },
+        }),
+      ).toThrow(/Invalid boolean value/);
     });
   });
 
@@ -541,10 +559,14 @@ describe('protocol-v1: dynamic toolsets, logging, tasks, and output schemas', ()
       const { client } = await connectClientServer(server);
       const listed = await client.listTools();
 
-      expect(LONG_RUNNING_TASK_TOOLS.size).toBe(23);
+      expect(LONG_RUNNING_TASK_TOOLS.size).toBe(27);
       expect(LONG_RUNNING_TASK_TOOLS.has('hestia_manage_web_php')).toBe(true);
       expect(LONG_RUNNING_TASK_TOOLS.has('hestia_manage_webmail_client')).toBe(true);
       expect(LONG_RUNNING_TASK_TOOLS.has('hestia_update_sys_hestia_all')).toBe(true);
+      expect(LONG_RUNNING_TASK_TOOLS.has('hestia_guided_hardening_apply')).toBe(true);
+      expect(LONG_RUNNING_TASK_TOOLS.has('hestia_toolkit_manage')).toBe(true);
+      expect(LONG_RUNNING_TASK_TOOLS.has('hestia_ultra_apt_security_upgrade')).toBe(true);
+      expect(LONG_RUNNING_TASK_TOOLS.has('hestia_ultra_bulk_cleanup')).toBe(true);
 
       for (const toolName of LONG_RUNNING_TASK_TOOLS) {
         const listedTool = listed.tools.find((t) => t.name === toolName);
@@ -614,6 +636,43 @@ describe('protocol-v1: dynamic toolsets, logging, tasks, and output schemas', ()
           CreateTaskResultSchema,
         ),
       ).rejects.toThrow();
+
+      // Destructive high-risk task tool fails synchronously when allowDestructive=true and allowNonInteractiveConfirm=false
+      const destTarget = makeApiTarget({
+        policy: makePolicy({ allowDestructive: true, allowNonInteractiveConfirm: false }),
+      });
+      const destRegistry = TargetRegistry.fromTargets(destTarget.policy, [destTarget]);
+      const destServer = createHestiaMcpServer({
+        registry: destRegistry,
+        transportFactory: () =>
+          ({
+            kind: 'api',
+            targetId: destTarget.id,
+            async detectVersion() {
+              return '1.10.10';
+            },
+            async execute() {
+              throw new Error('should not execute');
+            },
+          }) satisfies HestiaTransport,
+      });
+      const { client: destClient } = await connectClientServer(destServer);
+      await expect(
+        destClient.request(
+          {
+            method: 'tasks/create',
+            params: {
+              name: 'hestia_delete_user_backup',
+              arguments: {
+                mode: 'tar',
+                user: 'opsuser',
+                backup: 'opsuser.2026-12-04_01-00-00.tar',
+              },
+            },
+          } as never,
+          CreateTaskResultSchema,
+        ),
+      ).rejects.toThrow(/Interactive elicitation is not supported inside asynchronous tasks/);
 
       // Dynamic mode rejects disabled tools via tasks/create until enabled
       const dynRegistry = new TargetRegistry(makePolicy(), [makeApiTarget()], {

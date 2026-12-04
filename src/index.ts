@@ -3,7 +3,7 @@
 import { readFileSync } from 'node:fs';
 import { StdioServerTransport } from '@modelcontextprotocol/server/stdio';
 import { runDoctorCli } from './cli/doctor.js';
-import { runInitCli } from './cli/init.js';
+import { runInitCliAsync } from './cli/init.js';
 import { TargetRegistry } from './config/target-registry.js';
 import { redactError } from './security/redact.js';
 import { createHestiaMcpServer } from './server.js';
@@ -18,9 +18,9 @@ function readPackageVersion(): string {
   try {
     const pkgPath = new URL('../package.json', import.meta.url);
     const parsed = JSON.parse(readFileSync(pkgPath, 'utf8')) as { version?: unknown };
-    return typeof parsed.version === 'string' && parsed.version.length > 0 ? parsed.version : '1.0.0';
+    return typeof parsed.version === 'string' && parsed.version.length > 0 ? parsed.version : '1.2.2';
   } catch {
-    return '1.0.0';
+    return '1.2.2';
   }
 }
 
@@ -41,12 +41,13 @@ function formatHelpText(serverVersion: string): string {
     '  hestiacp-mcp --help | -h         Print this help text and exit',
     '',
     'Init options:',
-    '  --mode <mode>                    REQUIRED: basic | medium | pro | ultra',
+    '  --mode <mode>                    basic | medium | pro | ultra (pro recommended; interactive TTY prompts if omitted)',
+    '  --non-interactive                Disable interactive TTY mode picker and fail closed if --mode is omitted',
     '  --client <name>                  claude | cursor | vscode | codex | generic (default: generic)',
     '  --transport <kind>               ssh | api (default: ssh)',
     '  --toolsets <value>               minimal | ops | all | dynamic | comma-separated list (default: ops/all)',
     '  --target <id>                    Target identifier (default: default)',
-    '  --json                           Emit machine-readable JSON output',
+    '  --json                           Emit machine-readable JSON output (requires --mode)',
     '',
     'Doctor options:',
     '  --json                           Emit machine-readable JSON diagnostics',
@@ -96,7 +97,7 @@ async function main(): Promise<void> {
   }
 
   if (subcommand === 'init') {
-    const exitCode = runInitCli({
+    const exitCode = await runInitCliAsync({
       argv: process.argv.slice(3),
       serverVersion,
     });

@@ -1,6 +1,7 @@
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { PassThrough } from 'node:stream';
 import { Client, InMemoryTransport } from '@modelcontextprotocol/client';
 import type {
   CallToolResult,
@@ -14,7 +15,13 @@ import {
   type DoctorReport,
   type DoctorSudoersReport,
 } from '../src/cli/doctor.js';
-import { runInitCli, type InitReport } from '../src/cli/init.js';
+import {
+  formatInteractiveModePicker,
+  parseInteractiveModeChoice,
+  runInitCli,
+  runInitCliAsync,
+  type InitReport,
+} from '../src/cli/init.js';
 import { loadEnvConfig, type TargetConfig } from '../src/config/env.js';
 import {
   ACCESS_MODES,
@@ -193,7 +200,21 @@ describe('access modes (basic, medium, pro, ultra)', () => {
         expect(spec.mode).toBe(mode);
         expect(spec.riskFlags).toEqual(resolveModePolicy(mode));
         expect(deriveAccessModeFromPolicy(spec.riskFlags)).toBe(mode);
+        expect(spec.purpose.length).toBeGreaterThan(20);
+        expect(spec.riskProfile.length).toBeGreaterThan(20);
+        expect(spec.recommendedFor.length).toBeGreaterThan(20);
+        expect(spec.recommended).toBe(mode === 'pro');
+        expect(spec.description).not.toContain('\u2014');
+        expect(spec.purpose).not.toContain('\u2014');
+        expect(spec.riskProfile).not.toContain('\u2014');
+        expect(spec.recommendedFor).not.toContain('\u2014');
       }
+
+      expect(ACCESS_MODE_SPECS.basic.purpose.toLowerCase()).toContain('read-only audit');
+      expect(ACCESS_MODE_SPECS.medium.purpose.toLowerCase()).toContain('daily hosting writes');
+      expect(ACCESS_MODE_SPECS.pro.description.toLowerCase()).toContain('recommended for sysadmins');
+      expect(ACCESS_MODE_SPECS.pro.purpose.toLowerCase()).toContain('guided hardening');
+      expect(ACCESS_MODE_SPECS.ultra.purpose.toLowerCase()).toContain('apt security upgrades');
 
       expect(
         deriveAccessModeFromPolicy({
@@ -210,6 +231,9 @@ describe('access modes (basic, medium, pro, ultra)', () => {
       for (const mode of ACCESS_MODES) {
         expect(table).toContain(mode);
       }
+      expect(table).toContain('Purpose:');
+      expect(table).toContain('Risk profile:');
+      expect(table).toContain('Recommended for:');
       expect(table).not.toContain('\u2014');
     });
   });
@@ -644,6 +668,169 @@ describe('access modes (basic, medium, pro, ultra)', () => {
       for (const mode of ACCESS_MODES) {
         checkMode(mode);
       }
+    });
+
+    it('interactive TTY mode picker renders 1-4 options, validates selections, and defaults toolsets properly', async () => {
+      const pickerText = formatInteractiveModePicker();
+      expect(pickerText).toContain('1) basic');
+      expect(pickerText).toContain('2) medium');
+      expect(pickerText).toContain('3) pro');
+      expect(pickerText).toContain('4) ultra');
+      expect(pickerText).toContain('Recommended for sysadmins');
+      expect(pickerText).not.toContain('\u2014');
+
+      expect(parseInteractiveModeChoice('1')).toBe('basic');
+      expect(parseInteractiveModeChoice('2')).toBe('medium');
+      expect(parseInteractiveModeChoice('3')).toBe('pro');
+      expect(parseInteractiveModeChoice('4')).toBe('ultra');
+      expect(parseInteractiveModeChoice(' PRO ')).toBe('pro');
+      expect(parseInteractiveModeChoice('')).toBeNull();
+      expect(parseInteractiveModeChoice('5')).toBeNull();
+      expect(parseInteractiveModeChoice('root')).toBeNull();
+
+      // Invalid attempt followed by '3' (pro) should re-prompt and resolve 'pro' with toolsets=all.
+      const stdinPro = new PassThrough();
+      stdinPro.end('0\ninvalid\n3\n');
+      let outPro = '';
+      let errPro = '';
+      const proCode = await runInitCliAsync({
+        argv: ['--client', 'claude'],
+        serverVersion: '1.2.2',
+        isTTY: true,
+        stdin: stdinPro,
+        stdout: (s) => {
+          outPro += s;
+        },
+        stderr: (s) => {
+          errPro += s;
+        },
+      });
+      expect(proCode).toBe(0);
+      expect(errPro).toContain('Invalid selection "0"');
+      expect(errPro).toContain('Invalid selection "invalid"');
+      expect(outPro).toContain('1) basic');
+      expect(outPro).toContain('3) pro');
+      expect(outPro).toContain('hestiacp-mcp init v1.2.2 (mode=pro, client=claude, transport=ssh, target=default, toolsets=all)');
+      expect(outPro).toContain('"HESTIACP_MODE": "pro"');
+      expect(outPro).toContain('"HESTIACP_TOOLSETS": "all"');
+      expect(outPro).not.toContain('\u2014');
+      expect(errPro).not.toContain('\u2014');
+
+      // Selecting '1' (basic) defaults toolsets to ops.
+      const stdinBasic = new PassThrough();
+      stdinBasic.end('1\n');
+      let outBasic = '';
+      const basicCode = await runInitCliAsync({
+        argv: [],
+        serverVersion: '1.2.2',
+        isTTY: true,
+        stdin: stdinBasic,
+        stdout: (s) => {
+          outBasic += s;
+        },
+      });
+      expect(basicCode).toBe(0);
+      expect(outBasic).toContain('mode=basic');
+      expect(outBasic).toContain('toolsets=ops');
+      expect(outBasic).toContain('"HESTIACP_MODE": "basic"');
+
+      // EOF without valid selection fails closed with exit 1.
+      const stdinEof = new PassThrough();
+      stdinEof.end('9\n');
+      let outEof = '';
+      let errEof = '';
+      const eofCode = await runInitCliAsync({
+        argv: [],
+        serverVersion: '1.2.2',
+        isTTY: true,
+        stdin: stdinEof,
+        stdout: (s) => {
+          outEof += s;
+        },
+        stderr: (s) => {
+          errEof += s;
+        },
+      });
+      expect(eofCode).toBe(1);
+      expect(outEof).toContain('Enter choice');
+      expect(errEof).toContain('Invalid selection "9"');
+      expect(errEof).toContain('Missing required --mode');
+      expect(errEof).not.toContain('\u2014');
+    });
+
+    it('runInitCliAsync fails closed when --mode is omitted in non-TTY, --non-interactive, or --json', async () => {
+      const cases: Array<{ label: string; argv: string[]; isTTY: boolean; expectedReason: string }> = [
+        {
+          label: 'non-TTY',
+          argv: [],
+          isTTY: false,
+          expectedReason: 'requires a TTY',
+        },
+        {
+          label: '--non-interactive in TTY',
+          argv: ['--non-interactive'],
+          isTTY: true,
+          expectedReason: '--non-interactive is set',
+        },
+        {
+          label: '--json in TTY',
+          argv: ['--json'],
+          isTTY: true,
+          expectedReason: '--json is set',
+        },
+      ];
+
+      for (const testCase of cases) {
+        let stdout = '';
+        let stderr = '';
+        const code = await runInitCliAsync({
+          argv: testCase.argv,
+          serverVersion: '1.2.2',
+          isTTY: testCase.isTTY,
+          stdout: (s) => {
+            stdout += s;
+          },
+          stderr: (s) => {
+            stderr += s;
+          },
+        });
+        expect(code, testCase.label).toBe(1);
+        expect(stdout, testCase.label).toBe('');
+        expect(stderr, testCase.label).toContain(testCase.expectedReason);
+        for (const mode of ACCESS_MODES) {
+          expect(stderr, testCase.label).toContain(mode);
+        }
+        expect(stderr, testCase.label).not.toContain('\u2014');
+      }
+
+      // --non-interactive succeeds when --mode is explicitly supplied.
+      let okOut = '';
+      const okCode = await runInitCliAsync({
+        argv: ['--mode', 'medium', '--non-interactive', '--json'],
+        serverVersion: '1.2.2',
+        isTTY: false,
+        stdout: (s) => {
+          okOut += s;
+        },
+      });
+      expect(okCode).toBe(0);
+      const parsed = JSON.parse(okOut) as InitReport;
+      expect(parsed.mode).toBe('medium');
+      expect(parsed.serverVersion).toBe('1.2.2');
+
+      // --help documents --non-interactive and interactive TTY picker.
+      let helpOut = '';
+      const helpCode = await runInitCliAsync({
+        argv: ['--help'],
+        serverVersion: '1.2.2',
+        stdout: (s) => {
+          helpOut += s;
+        },
+      });
+      expect(helpCode).toBe(0);
+      expect(helpOut).toContain('--non-interactive');
+      expect(helpOut).toContain('numbered mode picker');
+      expect(helpOut).not.toContain('\u2014');
     });
 
     it('doctor --json reports accessMode/accessModeExplicit and doctor --security checks security:accessMode', async () => {

@@ -317,9 +317,18 @@ describe('hestiacp-toolkit integration & upgrade assistant', () => {
         allowNonInteractiveConfirm: false,
       }),
     ).toBe(15);
+    expect(
+      countToolkitMutationTools({
+        allowWrite: true,
+        allowDestructive: true,
+        allowSystem: true,
+        allowNonInteractiveConfirm: false,
+      }),
+    ).toBe(16);
 
     async function setupMutationSurface(options: {
       readonly allowWrite?: boolean;
+      readonly allowDestructive?: boolean;
       readonly allowSystem?: boolean;
       readonly allowNonInteractiveConfirm?: boolean;
       readonly binaries?: readonly string[];
@@ -358,6 +367,7 @@ describe('hestiacp-toolkit integration & upgrade assistant', () => {
         policy: {
           ...baseTarget.policy,
           allowWrite: options.allowWrite ?? false,
+          allowDestructive: options.allowDestructive ?? false,
           allowSystem: options.allowSystem ?? false,
           allowNonInteractiveConfirm: options.allowNonInteractiveConfirm ?? false,
         },
@@ -416,7 +426,6 @@ describe('hestiacp-toolkit integration & upgrade assistant', () => {
     });
     const writeListed = await writeSurface.client.listTools();
     expect(writeListed.tools.map((t) => t.name).sort()).toEqual([
-      'hestia_backup_retention_apply',
       'hestia_fix_web_permissions',
       'hestia_restic_export_tar',
     ]);
@@ -769,6 +778,7 @@ describe('hestiacp-toolkit integration & upgrade assistant', () => {
     const mutPolicy = {
       ...baseTarget.policy,
       allowWrite: true,
+      allowDestructive: true,
       allowSystem: true,
       allowNonInteractiveConfirm: true,
     };
@@ -804,13 +814,30 @@ describe('hestiacp-toolkit integration & upgrade assistant', () => {
       arguments: { user: 'alice' },
     });
     expect(pruneNeedsConfirm.isError).toBe(true);
-    expect((pruneNeedsConfirm.structuredContent as { reasonCode: string }).reasonCode).toBe(
+    const pruneConfirmSc = pruneNeedsConfirm.structuredContent as {
+      reasonCode: string;
+      confirmationToken: string;
+    };
+    expect(pruneConfirmSc.reasonCode).toBe('CONFIRMATION_REQUIRED');
+    expect(typeof pruneConfirmSc.confirmationToken).toBe('string');
+
+    // Missing confirmationToken must fail closed even when confirm=true
+    const pruneMissingToken = await mutClient.callTool({
+      name: 'hestia_backup_retention_apply',
+      arguments: { user: 'alice', confirm: true },
+    });
+    expect(pruneMissingToken.isError).toBe(true);
+    expect((pruneMissingToken.structuredContent as { reasonCode: string }).reasonCode).toBe(
       'CONFIRMATION_REQUIRED',
     );
 
     const pruneApply = await mutClient.callTool({
       name: 'hestia_backup_retention_apply',
-      arguments: { user: 'alice', confirm: true },
+      arguments: {
+        user: 'alice',
+        confirm: true,
+        confirmationToken: pruneConfirmSc.confirmationToken,
+      },
     });
     expect(pruneApply.isError).not.toBe(true);
     expect(

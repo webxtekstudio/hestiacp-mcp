@@ -668,4 +668,61 @@ describe('Wave 4A ServerOps versatility extensions', () => {
       );
     }
   });
+
+  it('brackets IPv6 resolveIp in ext.http_security_audit curl --resolve flags', async () => {
+    const { client, executed } = await setupFullSshTools({
+      handler: (cmd) => {
+        if (cmd.includes('v-list-sys-ips')) {
+          return {
+            exitCode: 0,
+            stdout: JSON.stringify({ '2001:db8::42': { INTERFACE: 'eth0' } }),
+            stderr: '',
+          };
+        }
+        if (cmd.includes('v-list-users')) {
+          return {
+            exitCode: 0,
+            stdout: JSON.stringify({ alice: {} }),
+            stderr: '',
+          };
+        }
+        if (cmd.includes("v-list-web-domains 'alice'")) {
+          return {
+            exitCode: 0,
+            stdout: JSON.stringify({ 'ipv6.example.test': { IP: '2001:db8::42' } }),
+            stderr: '',
+          };
+        }
+        const m = cmd.match(/---HTTP_SEC_HTTPS:([a-f0-9]+)---/);
+        if (m?.[1]) {
+          const n = m[1];
+          return {
+            exitCode: 0,
+            stdout: [
+              `---HTTP_SEC_HTTPS:${n}---`,
+              'HTTP/2 200',
+              '__CURL_META__200|0',
+              `---HTTP_SEC_XMLRPC:${n}---`,
+              '__XMLRPC_CODE__403',
+              `---HTTP_SEC_HTTP_REDIR:${n}---`,
+              'HTTP/1.1 301 Moved Permanently',
+              '__HTTP_CODE__301',
+              `HTTP_SEC_NONCE=${n}`,
+            ].join('\n'),
+            stderr: '',
+          };
+        }
+        return { exitCode: 0, stdout: '', stderr: '' };
+      },
+    });
+
+    const res = await client.callTool({
+      name: 'hestia_http_security_audit',
+      arguments: { domain: 'ipv6.example.test', user: 'alice' },
+    });
+    expect(res.isError).not.toBe(true);
+    const probeCmd = executed.find((c) => c.includes('---HTTP_SEC_HTTPS:')) ?? '';
+    expect(probeCmd).toContain("'ipv6.example.test:443:[2001:db8::42]'");
+    expect(probeCmd).toContain("'ipv6.example.test:80:[2001:db8::42]'");
+  });
 });

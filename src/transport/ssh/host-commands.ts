@@ -9,11 +9,15 @@ import {
 import { posixQuote } from '../../security/posix-quote.js';
 import { ARG_VALIDATORS, isValidCanonicalIpv4, validateArgValue } from '../../security/validators.js';
 import {
+  HOST_APT_UPGRADE_MODES,
   HOST_DU_ROOTS,
   HOST_HYGIENE_CLEANUP_ACTIONS,
   HOST_MUTABLE_SERVICES,
+  HOST_SYSCTL_PROFILES,
   HOST_SYSTEMD_UNITS,
   HOST_TLS_PORTS,
+  HOST_TOOLKIT_MANAGE_ACTIONS,
+  HOST_ULTRA_BULK_CLEANUP_ACTIONS,
   roundToLineBucket,
   type HostDuRoot,
   type HostHygieneCleanupAction,
@@ -22,8 +26,10 @@ import {
   type HostMutableService,
   type HostMutationRequest,
   type HostReadRequest,
+  type HostSysctlProfile,
   type HostSystemdUnit,
   type HostTlsPort,
+  type HostUltraBulkCleanupAction,
   type HostVacuumSize,
   type HostVacuumTime,
 } from '../types.js';
@@ -38,6 +44,157 @@ import {
 export const QUARANTINE_BASENAME_REGEX = /^[a-zA-Z0-9][a-zA-Z0-9._~-]{0,127}$/;
 
 const HYGIENE_CLEANUP_ACTION_SET = new Set<string>(HOST_HYGIENE_CLEANUP_ACTIONS);
+const ULTRA_BULK_CLEANUP_ACTION_SET = new Set<string>(HOST_ULTRA_BULK_CLEANUP_ACTIONS);
+const TOOLKIT_MANAGE_ACTION_SET = new Set<string>(HOST_TOOLKIT_MANAGE_ACTIONS);
+const APT_UPGRADE_MODE_SET = new Set<string>(HOST_APT_UPGRADE_MODES);
+
+export const HESTIACP_TOOLKIT_REPO_URL = 'https://github.com/webxtekstudio/hestiacp-toolkit.git';
+export const HESTIACP_TOOLKIT_INSTALL_DIR = '/usr/local/hestiacp-toolkit';
+export const HESTIA_MCP_SYSCTL_CONF_PATH = '/etc/sysctl.d/99-hestiacp-mcp-hardening.conf';
+export const HESTIA_MCP_SYSCTL_BACKUP_PATH = '/etc/sysctl.d/99-hestiacp-mcp-hardening.conf.bak';
+
+type SysctlValueRule =
+  | { readonly kind: 'enum'; readonly values: readonly string[] }
+  | { readonly kind: 'int'; readonly min: number; readonly max: number };
+
+const SYSCTL_BINARY_RULE: SysctlValueRule = { kind: 'enum', values: ['0', '1'] };
+const SYSCTL_TRI_RULE: SysctlValueRule = { kind: 'enum', values: ['0', '1', '2'] };
+
+export const HOST_SYSCTL_ALLOWLIST: Readonly<Record<string, SysctlValueRule>> = {
+  'net.ipv4.tcp_syncookies': SYSCTL_BINARY_RULE,
+  'net.ipv4.conf.all.rp_filter': SYSCTL_TRI_RULE,
+  'net.ipv4.conf.default.rp_filter': SYSCTL_TRI_RULE,
+  'net.ipv4.conf.all.accept_redirects': SYSCTL_BINARY_RULE,
+  'net.ipv4.conf.default.accept_redirects': SYSCTL_BINARY_RULE,
+  'net.ipv4.conf.all.send_redirects': SYSCTL_BINARY_RULE,
+  'net.ipv4.conf.default.send_redirects': SYSCTL_BINARY_RULE,
+  'net.ipv4.conf.all.accept_source_route': SYSCTL_BINARY_RULE,
+  'net.ipv4.conf.default.accept_source_route': SYSCTL_BINARY_RULE,
+  'net.ipv6.conf.all.accept_redirects': SYSCTL_BINARY_RULE,
+  'net.ipv6.conf.default.accept_redirects': SYSCTL_BINARY_RULE,
+  'net.ipv6.conf.all.accept_source_route': SYSCTL_BINARY_RULE,
+  'net.ipv6.conf.default.accept_source_route': SYSCTL_BINARY_RULE,
+  'net.ipv4.conf.all.log_martians': SYSCTL_BINARY_RULE,
+  'net.ipv4.conf.default.log_martians': SYSCTL_BINARY_RULE,
+  'net.ipv4.ip_forward': SYSCTL_BINARY_RULE,
+  'net.ipv4.icmp_echo_ignore_broadcasts': SYSCTL_BINARY_RULE,
+  'net.ipv4.icmp_ignore_bogus_error_responses': SYSCTL_BINARY_RULE,
+  'net.ipv4.tcp_congestion_control': { kind: 'enum', values: ['bbr', 'cubic', 'reno'] },
+  'net.core.default_qdisc': { kind: 'enum', values: ['fq', 'fq_codel', 'pfifo_fast'] },
+  'fs.suid_dumpable': SYSCTL_TRI_RULE,
+  'kernel.randomize_va_space': SYSCTL_TRI_RULE,
+  'kernel.kptr_restrict': SYSCTL_TRI_RULE,
+  'kernel.dmesg_restrict': SYSCTL_BINARY_RULE,
+  'kernel.panic': { kind: 'int', min: 0, max: 300 },
+  'vm.swappiness': { kind: 'int', min: 0, max: 100 },
+};
+
+export const HOST_SYSCTL_PROFILE_PRESETS: Readonly<
+  Record<HostSysctlProfile, Readonly<Record<string, string>>>
+> = {
+  baseline_hardening: {
+    'kernel.randomize_va_space': '2',
+    'net.ipv4.tcp_syncookies': '1',
+    'net.ipv4.conf.all.rp_filter': '1',
+    'net.ipv4.conf.default.rp_filter': '1',
+    'net.ipv4.conf.all.accept_redirects': '0',
+    'net.ipv4.conf.default.accept_redirects': '0',
+    'net.ipv4.conf.all.send_redirects': '0',
+    'net.ipv4.conf.default.send_redirects': '0',
+    'net.ipv6.conf.all.accept_redirects': '0',
+    'net.ipv6.conf.default.accept_redirects': '0',
+    'net.ipv4.conf.all.accept_source_route': '0',
+    'net.ipv6.conf.all.accept_source_route': '0',
+    'fs.suid_dumpable': '0',
+    'net.ipv4.conf.all.log_martians': '1',
+  },
+  network_bbr: {
+    'net.core.default_qdisc': 'fq',
+    'net.ipv4.tcp_congestion_control': 'bbr',
+    'net.ipv4.tcp_syncookies': '1',
+    'net.ipv4.conf.all.rp_filter': '1',
+    'net.ipv4.conf.default.rp_filter': '1',
+  },
+  strict_kernel: {
+    'kernel.randomize_va_space': '2',
+    'kernel.kptr_restrict': '2',
+    'kernel.dmesg_restrict': '1',
+    'kernel.panic': '10',
+    'vm.swappiness': '10',
+    'fs.suid_dumpable': '0',
+    'net.ipv4.tcp_syncookies': '1',
+    'net.ipv4.conf.all.rp_filter': '1',
+    'net.ipv4.conf.default.rp_filter': '1',
+    'net.ipv4.conf.all.accept_redirects': '0',
+    'net.ipv4.conf.default.accept_redirects': '0',
+    'net.ipv4.conf.all.send_redirects': '0',
+    'net.ipv4.conf.default.send_redirects': '0',
+    'net.ipv6.conf.all.accept_redirects': '0',
+    'net.ipv6.conf.default.accept_redirects': '0',
+    'net.ipv4.conf.all.accept_source_route': '0',
+    'net.ipv6.conf.all.accept_source_route': '0',
+    'net.ipv4.conf.all.log_martians': '1',
+    'net.ipv4.icmp_echo_ignore_broadcasts': '1',
+    'net.ipv4.icmp_ignore_bogus_error_responses': '1',
+  },
+};
+
+function validateSysctlEntry(key: string, rawValue: string | number): string {
+  if (!Object.prototype.hasOwnProperty.call(HOST_SYSCTL_ALLOWLIST, key)) {
+    throw new Error(`Disallowed sysctl key "${key}": not in HOST_SYSCTL_ALLOWLIST.`);
+  }
+  const rule = HOST_SYSCTL_ALLOWLIST[key]!;
+  const strVal = typeof rawValue === 'number' ? String(rawValue) : rawValue.trim();
+  if (strVal.length === 0 || strVal.length > 32 || CONTROL_CHAR_REGEX.test(strVal)) {
+    throw new Error(`Invalid sysctl value for "${key}".`);
+  }
+  if (rule.kind === 'enum') {
+    if (!rule.values.includes(strVal)) {
+      throw new Error(
+        `Invalid sysctl value "${strVal}" for "${key}" (expected one of: ${rule.values.join(', ')}).`,
+      );
+    }
+    return strVal;
+  }
+  if (!/^\d+$/.test(strVal)) {
+    throw new Error(`Invalid integer sysctl value "${strVal}" for "${key}".`);
+  }
+  const num = Number.parseInt(strVal, 10);
+  if (num < rule.min || num > rule.max) {
+    throw new Error(
+      `Out-of-range sysctl value ${num} for "${key}" (expected ${rule.min}..${rule.max}).`,
+    );
+  }
+  return String(num);
+}
+
+/**
+ * Resolves and validates sysctl hardening settings from an allowlisted profile and/or overrides.
+ */
+export function validateAndResolveSysctlSettings(
+  profile?: HostSysctlProfile,
+  overrides?: Readonly<Record<string, string | number>>,
+): Readonly<Record<string, string>> {
+  const resolved: Record<string, string> = {};
+  if (profile !== undefined) {
+    if (!HOST_SYSCTL_PROFILES.includes(profile)) {
+      throw new Error(`Unsupported sysctl profile "${String(profile)}".`);
+    }
+    const preset = HOST_SYSCTL_PROFILE_PRESETS[profile];
+    for (const [k, v] of Object.entries(preset)) {
+      resolved[k] = validateSysctlEntry(k, v);
+    }
+  }
+  if (overrides !== undefined) {
+    for (const [k, v] of Object.entries(overrides)) {
+      resolved[k] = validateSysctlEntry(k, v);
+    }
+  }
+  if (Object.keys(resolved).length === 0) {
+    throw new Error('At least one sysctl profile or allowlisted setting must be provided.');
+  }
+  return resolved;
+}
 
 function validateSafeUserAndDomainForMutation(userRaw: string, domainRaw: string): {
   readonly user: string;
@@ -1139,10 +1296,11 @@ export function buildHostMutationCommand(
         `cp -p ${qCfg} "$bak_file"`,
         'chmod 0600 "$bak_file"',
         `chown ${qUser}:${qUser} "$bak_file"`,
-        `tmpcfg=$(mktemp ${posixQuote(`${cfgPath}.mcp.XXXXXX`)})`,
+        `tmpcfg=$(umask 077 && mktemp ${posixQuote(`${backupDir}/wp-config.php.mcp.XXXXXX`)})`,
         'cleanup() { rm -f "$tmpcfg"; }',
         'trap cleanup EXIT',
-        `cp -p ${qCfg} "$tmpcfg"`,
+        'chmod 0600 "$tmpcfg"',
+        `cat ${qCfg} > "$tmpcfg"`,
         `"$php_bin" -r ${posixQuote(phpRotateCode)} -- "$tmpcfg"`,
         '"$php_bin" -l "$tmpcfg" >/dev/null',
         'chmod "$orig_mode" "$tmpcfg"',
@@ -1154,6 +1312,330 @@ export function buildHostMutationCommand(
 
       return {
         commandLabel: `wp:rotate_salts:${domainCheck.value}`,
+        command,
+        preview,
+        boundedBytes,
+      };
+    }
+
+    case 'sysctl_apply': {
+      const sysctlBin = bin('sysctl', profile);
+      const qConf = posixQuote(HESTIA_MCP_SYSCTL_CONF_PATH);
+      const qBak = posixQuote(HESTIA_MCP_SYSCTL_BACKUP_PATH);
+      const sysctlApplyCmd = `${withSudo(execMode, sysctlBin)} --system`;
+
+      if (request.action === 'rollback') {
+        if (request.profile !== undefined || request.settings !== undefined) {
+          throw new Error('profile and settings must not be provided when action is "rollback".');
+        }
+        const preview = `${execMode === 'direct' ? '' : 'sudo -n '}restore ${HESTIA_MCP_SYSCTL_BACKUP_PATH} -> ${HESTIA_MCP_SYSCTL_CONF_PATH} (or remove drop-in) && ${sysctlApplyCmd}`;
+        const command = [
+          'set -euo pipefail',
+          'set -f',
+          `if [ -L ${qConf} ] || [ -L ${qBak} ]; then echo 'SYSCTL_SYMLINK_REFUSED' >&2; exit 1; fi`,
+          `if [ -f ${qBak} ]; then mv -f -- ${qBak} ${qConf}; chmod 0644 ${qConf}; echo "SYSCTL_RESTORED=from_backup"; elif [ -f ${qConf} ]; then rm -f -- ${qConf}; echo "SYSCTL_RESTORED=removed_dropin"; else echo "SYSCTL_RESTORED=noop"; fi`,
+          sysctlApplyCmd,
+          'set +f',
+        ].join('\n');
+        return {
+          commandLabel: 'host:sysctl:rollback',
+          command,
+          preview,
+          boundedBytes,
+        };
+      }
+
+      if (request.action !== 'apply') {
+        throw new Error(`Invalid sysctl action: ${String(request.action)}`);
+      }
+
+      const resolvedSettings = validateAndResolveSysctlSettings(
+        request.profile ?? (!request.settings ? 'baseline_hardening' : undefined),
+        request.settings,
+      );
+      const sortedEntries = Object.entries(resolvedSettings).sort(([a], [b]) => a.localeCompare(b));
+      const confBody = [
+        '# Managed by hestiacp-mcp (HESTIA_MCP_SYSCTL_HARDENING)',
+        ...sortedEntries.map(([k, v]) => `${k} = ${v}`),
+      ].join('\n');
+
+      const preview = `${execMode === 'direct' ? '' : 'sudo -n '}write ${HESTIA_MCP_SYSCTL_CONF_PATH} (${sortedEntries.length} key(s)) && ${sysctlApplyCmd}`;
+      const command = [
+        'set -euo pipefail',
+        'set -f',
+        'if [ -L /etc/sysctl.d ]; then echo \'SYSCTL_DIR_SYMLINK_REFUSED\' >&2; exit 1; fi',
+        'mkdir -p /etc/sysctl.d',
+        `if [ -L ${qConf} ] || [ -L ${qBak} ]; then echo 'SYSCTL_SYMLINK_REFUSED' >&2; exit 1; fi`,
+        'had_prev=0',
+        `if [ -f ${qConf} ]; then cp -p -- ${qConf} ${qBak}; chmod 0644 ${qBak}; had_prev=1; fi`,
+        'tmp_conf=$(mktemp /etc/sysctl.d/.99-hestiacp-mcp-hardening.XXXXXX)',
+        'cleanup() { rm -f -- "$tmp_conf"; }',
+        'trap cleanup EXIT',
+        'cat > "$tmp_conf" << \'EOF_HESTIA_MCP_SYSCTL\'',
+        confBody,
+        'EOF_HESTIA_MCP_SYSCTL',
+        'chmod 0644 "$tmp_conf"',
+        `mv -f -- "$tmp_conf" ${qConf}`,
+        `if ! ${sysctlApplyCmd}; then if [ "$had_prev" -eq 1 ] && [ -f ${qBak} ]; then cp -p -- ${qBak} ${qConf}; else rm -f -- ${qConf}; fi; ${sysctlApplyCmd} || true; echo 'SYSCTL_APPLY_ROLLED_BACK' >&2; exit 1; fi`,
+        `echo "SYSCTL_APPLIED_COUNT=${sortedEntries.length}"`,
+        `echo "SYSCTL_CONF_PATH=${HESTIA_MCP_SYSCTL_CONF_PATH}"`,
+        'set +f',
+      ].join('\n');
+
+      return {
+        commandLabel: `host:sysctl:apply:${request.profile ?? 'custom'}`,
+        command,
+        preview,
+        boundedBytes,
+      };
+    }
+
+    case 'toolkit_manage': {
+      if (!TOOLKIT_MANAGE_ACTION_SET.has(request.action)) {
+        throw new Error(`Invalid toolkit management action: ${String(request.action)}`);
+      }
+      const qRepo = posixQuote(HESTIACP_TOOLKIT_REPO_URL);
+      const qDir = posixQuote(HESTIACP_TOOLKIT_INSTALL_DIR);
+      const installArgs = request.setupCrons ? ' --setup-crons' : '';
+      const sudoPrefix = execMode === 'sudo' ? 'sudo -n ' : '';
+
+      if (request.action === 'install') {
+        const preview = `${sudoPrefix}git clone --depth 1 ${HESTIACP_TOOLKIT_REPO_URL} ${HESTIACP_TOOLKIT_INSTALL_DIR} && bash ${HESTIACP_TOOLKIT_INSTALL_DIR}/install.sh${installArgs}`;
+        const command = [
+          'set -euo pipefail',
+          'set -f',
+          'git_bin=$(command -v git 2>/dev/null || true)',
+          'if [ -z "$git_bin" ]; then echo \'GIT_REQUIRED\' >&2; exit 127; fi',
+          `if [ -L ${qDir} ]; then echo 'TOOLKIT_SYMLINK_REFUSED' >&2; exit 1; fi`,
+          `if [ -d ${qDir}/.git ]; then echo 'TOOLKIT_ALREADY_INSTALLED' >&2; exit 1; fi`,
+          `${sudoPrefix}"$git_bin" clone --depth 1 ${qRepo} ${qDir}`,
+          `origin_url=$("$git_bin" -C ${qDir} remote get-url origin 2>/dev/null || true)`,
+          `if [ "$origin_url" != ${qRepo} ]; then echo 'TOOLKIT_ORIGIN_MISMATCH' >&2; exit 1; fi`,
+          `if [ -f ${qDir}/install.sh ] && [ ! -L ${qDir}/install.sh ]; then ${sudoPrefix}bash ${qDir}/install.sh${installArgs}; fi`,
+          `head_sha=$("$git_bin" -C ${qDir} rev-parse HEAD 2>/dev/null || echo unknown)`,
+          'echo "TOOLKIT_ACTION=install"',
+          'echo "TOOLKIT_HEAD=$head_sha"',
+          'set +f',
+        ].join('\n');
+        return {
+          commandLabel: 'toolkit:manage:install',
+          command,
+          preview,
+          boundedBytes,
+        };
+      }
+
+      if (request.action === 'update') {
+        const preview = `${sudoPrefix}git -C ${HESTIACP_TOOLKIT_INSTALL_DIR} pull --ff-only (${HESTIACP_TOOLKIT_REPO_URL}) && bash ${HESTIACP_TOOLKIT_INSTALL_DIR}/install.sh${installArgs}`;
+        const command = [
+          'set -euo pipefail',
+          'set -f',
+          'git_bin=$(command -v git 2>/dev/null || true)',
+          'if [ -z "$git_bin" ]; then echo \'GIT_REQUIRED\' >&2; exit 127; fi',
+          `if [ -L ${qDir} ]; then echo 'TOOLKIT_SYMLINK_REFUSED' >&2; exit 1; fi`,
+          `if [ ! -d ${qDir}/.git ]; then echo 'TOOLKIT_NOT_INSTALLED' >&2; exit 1; fi`,
+          `origin_url=$("$git_bin" -C ${qDir} remote get-url origin 2>/dev/null || true)`,
+          `if [ "$origin_url" != ${qRepo} ]; then echo 'TOOLKIT_ORIGIN_MISMATCH' >&2; exit 1; fi`,
+          `${sudoPrefix}"$git_bin" -C ${qDir} fetch --depth 1 origin`,
+          `${sudoPrefix}"$git_bin" -C ${qDir} pull --ff-only`,
+          `if [ -f ${qDir}/install.sh ] && [ ! -L ${qDir}/install.sh ]; then ${sudoPrefix}bash ${qDir}/install.sh${installArgs}; fi`,
+          `head_sha=$("$git_bin" -C ${qDir} rev-parse HEAD 2>/dev/null || echo unknown)`,
+          'echo "TOOLKIT_ACTION=update"',
+          'echo "TOOLKIT_HEAD=$head_sha"',
+          'set +f',
+        ].join('\n');
+        return {
+          commandLabel: 'toolkit:manage:update',
+          command,
+          preview,
+          boundedBytes,
+        };
+      }
+
+      const preview = `git -C ${HESTIACP_TOOLKIT_INSTALL_DIR} verify origin (${HESTIACP_TOOLKIT_REPO_URL}), fsck, status, and /usr/local/hestia/bin/v-* checksums`;
+      const command = [
+        'set -euo pipefail',
+        'set -f',
+        'git_bin=$(command -v git 2>/dev/null || true)',
+        'if [ -z "$git_bin" ]; then echo \'GIT_REQUIRED\' >&2; exit 127; fi',
+        `if [ -L ${qDir} ]; then echo 'TOOLKIT_SYMLINK_REFUSED' >&2; exit 1; fi`,
+        `if [ ! -d ${qDir}/.git ]; then echo 'TOOLKIT_NOT_INSTALLED' >&2; exit 1; fi`,
+        `origin_url=$("$git_bin" -C ${qDir} remote get-url origin 2>/dev/null || true)`,
+        `if [ "$origin_url" != ${qRepo} ]; then echo 'TOOLKIT_ORIGIN_MISMATCH' >&2; exit 1; fi`,
+        'echo "TOOLKIT_ACTION=verify_integrity"',
+        'echo "TOOLKIT_ORIGIN=$origin_url"',
+        `echo "TOOLKIT_HEAD=$("$git_bin" -C ${qDir} rev-parse HEAD)"`,
+        'echo "---GIT_STATUS---"',
+        `"$git_bin" -C ${qDir} status --porcelain`,
+        'echo "---GIT_FSCK---"',
+        `"$git_bin" -C ${qDir} fsck --no-progress`,
+        'echo "---INSTALLED_SCRIPTS---"',
+        'ls -1 /usr/local/hestia/bin/v-* 2>/dev/null || true',
+        'set +f',
+      ].join('\n');
+
+      return {
+        commandLabel: 'toolkit:manage:verify_integrity',
+        command,
+        preview,
+        boundedBytes,
+      };
+    }
+
+    case 'apt_security_upgrade': {
+      if (!APT_UPGRADE_MODE_SET.has(request.mode)) {
+        throw new Error(`Invalid APT upgrade mode: ${String(request.mode)}`);
+      }
+      const sudoApt = withSudo(execMode, aptGetBin);
+      const sudoUnattended = execMode === 'sudo' ? 'sudo -n unattended-upgrade' : 'unattended-upgrade';
+      const dpkgOpts = '-y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold';
+      const upgradeExpr =
+        request.mode === 'security_only'
+          ? `if command -v unattended-upgrade >/dev/null 2>&1; then DEBIAN_FRONTEND=noninteractive APT_LISTCHANGES_FRONTEND=none ${sudoUnattended} </dev/null; else DEBIAN_FRONTEND=noninteractive APT_LISTCHANGES_FRONTEND=none ${sudoApt} ${dpkgOpts} --only-upgrade upgrade </dev/null; fi`
+          : `DEBIAN_FRONTEND=noninteractive APT_LISTCHANGES_FRONTEND=none ${sudoApt} ${dpkgOpts} upgrade </dev/null`;
+
+      const preview = `dpkg --audit && ${sudoApt} update && DEBIAN_FRONTEND=noninteractive ${sudoApt} ${dpkgOpts} ${request.mode === 'security_only' ? '--only-upgrade upgrade (or unattended-upgrade)' : 'upgrade'} && dpkg --audit && ${systemctlBin} is-active ...`;
+      const command = [
+        'set -euo pipefail',
+        'dpkg_bin=$(command -v dpkg 2>/dev/null || echo /usr/bin/dpkg)',
+        'echo "---PRE_DPKG_AUDIT---"',
+        'pre_audit=$("$dpkg_bin" --audit 2>&1 || true)',
+        'if [ -n "$pre_audit" ]; then echo \'DPKG_AUDIT_FAILED\' >&2; printf \'%s\\n\' "$pre_audit" >&2; exit 2; fi',
+        'echo "DPKG_AUDIT=clean"',
+        'echo "---APT_UPDATE---"',
+        `${sudoApt} update </dev/null`,
+        'echo "---APT_UPGRADE---"',
+        upgradeExpr,
+        'echo "---POST_DPKG_AUDIT---"',
+        'post_audit=$("$dpkg_bin" --audit 2>&1 || true)',
+        'if [ -n "$post_audit" ]; then echo \'POST_DPKG_AUDIT_FAILED\' >&2; printf \'%s\\n\' "$post_audit" >&2; exit 3; fi',
+        'echo "POST_DPKG_AUDIT=clean"',
+        'echo "---SERVICE_HEALTH---"',
+        'for svc in nginx apache2 mariadb mysql exim4 dovecot hestia fail2ban ssh; do',
+        `  st=$(${systemctlBin} is-active "$svc" 2>/dev/null || true)`,
+        '  [ -n "$st" ] && echo "$svc=$st"',
+        'done',
+        '[ -f /var/run/reboot-required ] && echo \'REBOOT_REQUIRED=yes\' || echo \'REBOOT_REQUIRED=no\'',
+      ].join('\n');
+
+      return {
+        commandLabel: `host:apt:${request.mode}`,
+        command,
+        preview,
+        boundedBytes,
+      };
+    }
+
+    case 'ultra_bulk_cleanup': {
+      let targetUser: string | undefined;
+      if (request.user !== undefined) {
+        const u = ARG_VALIDATORS.user.safeParse(request.user);
+        if (!u.success || u.data.includes('..') || u.data.includes('/')) {
+          throw new Error('Invalid HestiaCP username for bulk cleanup.');
+        }
+        targetUser = u.data;
+      }
+      if (!Array.isArray(request.actions) || request.actions.length === 0) {
+        throw new Error('At least one bulk cleanup action must be specified.');
+      }
+      const actions: HostUltraBulkCleanupAction[] = [];
+      for (const act of request.actions) {
+        if (!ULTRA_BULK_CLEANUP_ACTION_SET.has(act)) {
+          throw new Error(`Unsupported bulk cleanup action "${String(act)}".`);
+        }
+        if (!actions.includes(act)) {
+          actions.push(act);
+        }
+      }
+
+      const vacuumTime = request.vacuumTime ?? '7d';
+      if (!VACUUM_TIMES.has(vacuumTime)) {
+        throw new Error('Invalid vacuumTime (expected 1d, 3d, 7d, 14d, or 30d).');
+      }
+      const hstBackupsKeep = clampBoundedInt(request.hstBackupsKeep ?? 3, 1, 20, 3);
+      const homeScope = targetUser ? posixQuote(`/home/${targetUser}`) : '/home/*';
+      const chunks: string[] = ['set -euo pipefail'];
+
+      if (actions.includes('apt_clean')) {
+        chunks.push('echo "---BULK_APT_CLEAN---"');
+        chunks.push(`${withSudo(execMode, aptGetBin)} clean`);
+      }
+
+      if (actions.includes('apt_autoremove')) {
+        chunks.push('echo "---BULK_APT_AUTOREMOVE---"');
+        chunks.push(
+          `DEBIAN_FRONTEND=noninteractive ${withSudo(execMode, aptGetBin)} -y autoremove </dev/null`,
+        );
+      }
+
+      if (actions.includes('journal_vacuum')) {
+        chunks.push('echo "---BULK_JOURNAL_VACUUM---"');
+        chunks.push(`${withSudo(execMode, journalctlBin)} --vacuum-time=${vacuumTime}`);
+      }
+
+      if (actions.includes('stale_backup_tmp')) {
+        chunks.push('echo "---BULK_STALE_BACKUP_TMP---"');
+        if (!targetUser) {
+          chunks.push(
+            'if [ -d /backup ] && [ ! -L /backup ]; then find /backup -maxdepth 1 -mindepth 1 -type d -name \'tmp.*\' -mtime +0 -print -exec rm -rf -- {} + 2>/dev/null || true; fi',
+          );
+        }
+        chunks.push(
+          `for bdir in ${homeScope}/backup; do [ -d "$bdir" ] && [ ! -L "$bdir" ] || continue; find "$bdir" -maxdepth 1 -mindepth 1 -type d -name 'tmp.*' -mtime +0 -print -exec rm -rf -- {} + 2>/dev/null || true; done`,
+        );
+      }
+
+      if (actions.includes('stale_ssl_tmp')) {
+        chunks.push('echo "---BULK_STALE_SSL_TMP---"');
+        chunks.push(
+          `for pdir in ${homeScope}/web/*/private; do [ -d "$pdir" ] && [ ! -L "$pdir" ] || continue; find "$pdir" -maxdepth 1 -mindepth 1 -type d -name 'tmp.*' -mtime +6 -print -exec rm -rf -- {} + 2>/dev/null || true; done`,
+        );
+      }
+
+      if (actions.includes('stale_php_sessions')) {
+        chunks.push('echo "---BULK_STALE_PHP_SESSIONS---"');
+        if (!targetUser) {
+          chunks.push(
+            'if [ -d /var/lib/php/sessions ] && [ ! -L /var/lib/php/sessions ]; then find /var/lib/php/sessions -maxdepth 1 -type f -name \'sess_*\' -mmin +1440 -print -delete 2>/dev/null | tail -n 50 || true; fi',
+          );
+        }
+        chunks.push(
+          `for tdir in ${homeScope}/tmp; do [ -d "$tdir" ] && [ ! -L "$tdir" ] || continue; find "$tdir" -maxdepth 1 -type f -name 'sess_*' -mmin +1440 -print -delete 2>/dev/null | tail -n 50 || true; done`,
+        );
+      }
+
+      if (actions.includes('empty_wp_debug_logs')) {
+        chunks.push('echo "---BULK_EMPTY_WP_DEBUG_LOGS---"');
+        chunks.push(
+          `for dlog in ${homeScope}/web/*/public_html/wp-content/debug.log; do [ -f "$dlog" ] && [ ! -L "$dlog" ] && [ ! -s "$dlog" ] || continue; rm -f -- "$dlog" && echo "$dlog"; done`,
+        );
+      }
+
+      if (actions.includes('hst_backups_retention')) {
+        chunks.push('echo "---BULK_HST_BACKUPS_RETENTION---"');
+        chunks.push(
+          [
+            'if [ -d /root/hst_backups ] && [ ! -L /root/hst_backups ]; then',
+            '  count=0',
+            '  while IFS= read -r -d \'\' entry; do',
+            '    [ -n "$entry" ] || continue',
+            '    [ -L "$entry" ] && continue',
+            '    case "$entry" in /root/hst_backups/*) ;; *) continue ;; esac',
+            '    count=$((count + 1))',
+            `    if [ "$count" -gt ${hstBackupsKeep} ]; then`,
+            '      rm -rf -- "$entry" && echo "REMOVED_HST_BACKUP=$entry"',
+            '    fi',
+            '  done < <(find /root/hst_backups -maxdepth 1 -mindepth 1 -printf \'%T@\\t%p\\0\' 2>/dev/null | sort -z -rn -k1,1 | cut -z -f2-)',
+            'fi',
+          ].join('\n'),
+        );
+      }
+
+      const command = chunks.join('\n');
+      const preview = `${execMode === 'direct' ? '' : 'sudo -n '}ultra_bulk_cleanup [${actions.join(', ')}] scope=${targetUser ?? 'all-users'} vacuum=${vacuumTime} hstBackupsKeep=${hstBackupsKeep}`;
+
+      return {
+        commandLabel: `host:ultra_bulk_cleanup:${actions.join(',')}`,
         command,
         preview,
         boundedBytes,

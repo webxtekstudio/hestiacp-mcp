@@ -21,6 +21,7 @@ import {
 import {
   executeCatalogRead,
   extractParsedRecord,
+  failClosedProbeResult,
   sshRequiredResult,
   targetIdField,
   transportErrorResult,
@@ -652,6 +653,15 @@ export function registerGuidedHardeningTool(
           timeoutMs: target.policy.timeoutMs,
           maxOutputBytes: Math.min(target.policy.maxOutputBytes, 131_072),
         });
+        const earlyProbeFail = failClosedProbeResult({
+          targetId: target.id,
+          probeName: 'Port exposure probe',
+          probeResult: portProbeRes,
+          secrets,
+        });
+        if (earlyProbeFail) {
+          return earlyProbeFail;
+        }
 
         let firewallRules: Record<string, unknown> | null = null;
         let firewallQueryError: string | undefined;
@@ -664,6 +674,9 @@ export function registerGuidedHardeningTool(
           });
           if (fwRes.ok) {
             firewallRules = extractParsedRecord(fwRes, secrets) ?? null;
+            if (!firewallRules) {
+              firewallQueryError = 'v-list-firewall returned non-JSON or empty output.';
+            }
           } else {
             firewallQueryError = redactText(
               fwRes.stderr.trim() || `v-list-firewall exited ${fwRes.exitCode}`,
@@ -692,6 +705,16 @@ export function registerGuidedHardeningTool(
         await reportToolProgress(ctx, 2, 3, 'Synthesizing 3-phase hardening plan', secrets);
         const redactedPortStdout = redactText(portProbeRes.stdout, secrets);
         const parsedPortProbe = parsePortExposureOutput(redactedPortStdout, nonce, secrets);
+        const nonceFail = failClosedProbeResult({
+          targetId: target.id,
+          probeName: 'Port exposure probe',
+          probeResult: portProbeRes,
+          nonceMatched: parsedPortProbe.nonceMatched,
+          secrets,
+        });
+        if (nonceFail) {
+          return nonceFail;
+        }
         const portExposure = evaluatePortExposure({
           profile: selectedProfile,
           parsedProbe: parsedPortProbe,

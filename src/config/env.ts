@@ -1,8 +1,11 @@
 import { z } from 'zod';
 import { VERIFIED_HESTIA_VERSION } from '../catalog/query.js';
+import { isSafeAbsoluteBinaryPath } from '../platform/profile.js';
 import { validateAuditLogPath } from '../security/audit-log.js';
+import { DEFAULT_HESTIA_BIN_DIR } from '../security/posix-quote.js';
 import type { TargetPolicy } from '../security/types.js';
 import { validateHestiaApiUrl } from '../transport/api-transport.js';
+import { validateSshTargetConfig } from '../transport/ssh/command-builders.js';
 import type { TransportKind } from '../transport/types.js';
 import {
   deriveAccessModeFromPolicy,
@@ -259,6 +262,8 @@ function parseAdvisorAcceptedChecksEnv(rawValue: string | undefined): AdvisorTar
   return { acceptedChecks: deduped };
 }
 
+const EXTENSION_ORIGIN_WILDCARD_REGEX = /^(chrome-extension|moz-extension):\/\/\*$/i;
+
 function parseAllowedOriginsEnv(rawValue: string | undefined): readonly string[] {
   if (!rawValue) {
     return [];
@@ -270,22 +275,48 @@ function parseAllowedOriginsEnv(rawValue: string | undefined): readonly string[]
   const normalized: string[] = [];
   const seen = new Set<string>();
   for (const item of items) {
+    const wildcardMatch = item.match(EXTENSION_ORIGIN_WILDCARD_REGEX);
+    if (wildcardMatch?.[1]) {
+      const extWildcard = `${wildcardMatch[1].toLowerCase()}://*`;
+      if (!seen.has(extWildcard)) {
+        seen.add(extWildcard);
+        normalized.push(extWildcard);
+      }
+      continue;
+    }
+
     let parsed: URL;
     try {
       parsed = new URL(item);
     } catch {
       throw new Error(
-        `Invalid origin URL "${item}" in HESTIACP_HTTP_ALLOWED_ORIGINS (expected http:// or https:// origin).`,
+        `Invalid origin URL "${item}" in HESTIACP_HTTP_ALLOWED_ORIGINS (expected http:, https:, chrome-extension:, or moz-extension: origin).`,
       );
     }
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      if (!seen.has(parsed.origin)) {
+        seen.add(parsed.origin);
+        normalized.push(parsed.origin);
+      }
+    } else if (
+      parsed.protocol === 'chrome-extension:' ||
+      parsed.protocol === 'moz-extension:'
+    ) {
+      if (!parsed.host || /[\s/\\]/.test(parsed.host)) {
+        throw new Error(
+          `Invalid extension origin "${item}" in HESTIACP_HTTP_ALLOWED_ORIGINS.`,
+        );
+      }
+      const extOrigin = `${parsed.protocol}//${parsed.host}`;
+      if (!seen.has(extOrigin)) {
+        seen.add(extOrigin);
+        normalized.push(extOrigin);
+      }
+    } else {
       throw new Error(
-        `Unsupported protocol "${parsed.protocol}" in HESTIACP_HTTP_ALLOWED_ORIGINS (expected http: or https:).`,
+        `Unsupported protocol "${parsed.protocol}" in HESTIACP_HTTP_ALLOWED_ORIGINS (expected http:, https:, chrome-extension:, or moz-extension:).`,
       );
-    }
-    if (!seen.has(parsed.origin)) {
-      seen.add(parsed.origin);
-      normalized.push(parsed.origin);
     }
   }
   return normalized;
@@ -503,28 +534,37 @@ export function loadEnvConfig(env: NodeJS.ProcessEnv = process.env): LoadedEnvCo
     knownHostsPath: raw.HESTIACP_SSH_KNOWN_HOSTS_PATH,
     sshExecMode: raw.HESTIACP_SSH_EXEC_MODE,
     strictHostKeyChecking: raw.HESTIACP_SSH_STRICT_HOST_KEY_CHECKING,
-    binDir: raw.HESTIACP_BIN_DIR ?? '/usr/local/hestia/bin',
+    binDir: raw.HESTIACP_BIN_DIR ?? DEFAULT_HESTIA_BIN_DIR,
   });
+
+  const normalizedBinDir =
+    parsedSsh.binDir.replace(/\/+$/, '') || DEFAULT_HESTIA_BIN_DIR;
+  if (!isSafeAbsoluteBinaryPath(normalizedBinDir)) {
+    throw new Error(`Invalid HESTIACP_BIN_DIR: "${parsedSsh.binDir}".`);
+  }
+
+  const sshTarget: SshTargetConfig = {
+    id: targetId,
+    transport: 'ssh',
+    host: parsedSsh.host,
+    port: parsedSsh.port,
+    user: parsedSsh.user,
+    ...(parsedSsh.privateKeyPath ? { privateKeyPath: parsedSsh.privateKeyPath } : {}),
+    ...(parsedSsh.knownHostsPath ? { knownHostsPath: parsedSsh.knownHostsPath } : {}),
+    sshExecMode: parsedSsh.sshExecMode,
+    strictHostKeyChecking: parsedSsh.strictHostKeyChecking,
+    binDir: normalizedBinDir,
+    expectedVersion,
+    policy,
+    sshMaxConcurrent: raw.HESTIACP_SSH_MAX_CONCURRENT,
+    sshReadRetries: raw.HESTIACP_SSH_READ_RETRIES,
+    sshControlMaster: raw.HESTIACP_SSH_CONTROL_MASTER,
+    ...(advisor ? { advisor } : {}),
+  };
+  validateSshTargetConfig(sshTarget);
 
   return {
     ...baseConfig,
-    defaultTarget: {
-      id: targetId,
-      transport: 'ssh',
-      host: parsedSsh.host,
-      port: parsedSsh.port,
-      user: parsedSsh.user,
-      ...(parsedSsh.privateKeyPath ? { privateKeyPath: parsedSsh.privateKeyPath } : {}),
-      ...(parsedSsh.knownHostsPath ? { knownHostsPath: parsedSsh.knownHostsPath } : {}),
-      sshExecMode: parsedSsh.sshExecMode,
-      strictHostKeyChecking: parsedSsh.strictHostKeyChecking,
-      binDir: parsedSsh.binDir,
-      expectedVersion,
-      policy,
-      sshMaxConcurrent: raw.HESTIACP_SSH_MAX_CONCURRENT,
-      sshReadRetries: raw.HESTIACP_SSH_READ_RETRIES,
-      sshControlMaster: raw.HESTIACP_SSH_CONTROL_MASTER,
-      ...(advisor ? { advisor } : {}),
-    },
+    defaultTarget: sshTarget,
   };
 }

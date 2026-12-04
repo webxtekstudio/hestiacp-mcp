@@ -4,12 +4,20 @@ import type {
   EffectiveSurfaceCapabilities,
   TargetRegistry,
 } from '../../config/target-registry.js';
+import { ConfirmationManager } from '../../security/confirmation.js';
 import { redactError, redactText } from '../../security/redact.js';
 import { validateArgValue } from '../../security/validators.js';
-import { OPS_PROBE_IDS, registerOpsProbes } from '../../transport/ssh/ops-probes.js';
-import type { HestiaExecutor } from '../executor.js';
-import { buildExecutorMcpContext } from '../mcp-context.js';
 import {
+  HESTIACP_TOOLKIT_INSTALL_DIR,
+  HESTIACP_TOOLKIT_REPO_URL,
+} from '../../transport/ssh/host-commands.js';
+import { OPS_PROBE_IDS, registerOpsProbes } from '../../transport/ssh/ops-probes.js';
+import { HOST_TOOLKIT_MANAGE_ACTIONS } from '../../transport/types.js';
+import type { HestiaExecutor } from '../executor.js';
+import { executeHostMutationWithGates } from '../host-ops.js';
+import { buildExecutorMcpContext, clientSupportsFormElicitation } from '../mcp-context.js';
+import {
+  invalidArgsResult,
   parseMarkerSections,
   sshRequiredResult,
   wrapUntrustedOutput,
@@ -827,13 +835,19 @@ export function registerUsefulTools(
   );
 }
 
-export const WRITE_TOOLKIT_TOOL_COUNT = 3;
-export const SYSTEM_TOOLKIT_TOOL_COUNT = 12;
+export const WRITE_TOOLKIT_TOOL_COUNT = 2;
+export const DESTRUCTIVE_TOOLKIT_TOOL_COUNT = 1;
+export const SYSTEM_TOOLKIT_TOOL_COUNT = 13;
 
 export function countToolkitMutationTools(caps: EffectiveSurfaceCapabilities): number {
   return (
     (caps.allowWrite ? WRITE_TOOLKIT_TOOL_COUNT : 0) +
-    (caps.allowSystem ? SYSTEM_TOOLKIT_TOOL_COUNT : 0)
+    (caps.allowDestructive ? DESTRUCTIVE_TOOLKIT_TOOL_COUNT : 0) +
+    (caps.allowSystem
+      ? caps.allowWrite
+        ? SYSTEM_TOOLKIT_TOOL_COUNT
+        : SYSTEM_TOOLKIT_TOOL_COUNT - 1
+      : 0)
   );
 }
 
@@ -845,6 +859,7 @@ export function registerUsefulMutationTools(
   server: McpServer,
   registry: TargetRegistry,
   executor: HestiaExecutor,
+  confirmationManager: ConfirmationManager = new ConfirmationManager(),
 ): void {
   const caps = registry.getEffectiveSurfaceCapabilities();
 
@@ -1001,13 +1016,15 @@ export function registerUsefulMutationTools(
         });
       },
     );
+  }
 
+  if (caps.allowDestructive) {
     server.registerTool(
       'hestia_backup_retention_apply',
       {
         title: 'Apply Backup Retention Pruning (Toolkit)',
         description:
-          'Run v-prune-backups --apply over SSH (optionally scoped to one HestiaCP user). Requires HESTIACP_ALLOW_WRITE=true and explicit confirm=true (or dryRun=true).',
+          'Run v-prune-backups --apply over SSH (optionally scoped to one HestiaCP user). Requires HESTIACP_ALLOW_DESTRUCTIVE=true and human confirmation (or dryRun=true).',
         inputSchema: z.object({
           user: z
             .string()
@@ -1016,15 +1033,13 @@ export function registerUsefulMutationTools(
             .optional()
             .describe('Optional HestiaCP username to scope backup pruning.'),
           dryRun: dryRunField,
-          confirm: z
-            .boolean()
-            .optional()
-            .describe('Must be true to execute v-prune-backups --apply when dryRun is not true.'),
+          confirm: confirmField,
+          confirmationToken: confirmationTokenField,
           targetId: targetIdField,
         }),
-        annotations: TOOLKIT_WRITE_ANNOTATIONS,
+        annotations: TOOLKIT_SYSTEM_ANNOTATIONS,
       },
-      async ({ user, dryRun, confirm, targetId }) => {
+      async ({ user, dryRun, confirm, confirmationToken, targetId }, ctx) => {
         let validatedUser: string | undefined;
         if (user !== undefined) {
           const userCheck = validateArgValue('user', user);
@@ -1036,29 +1051,16 @@ export function registerUsefulMutationTools(
 
         const args = [...(validatedUser ? [validatedUser] : []), '--apply'];
 
-        if (!dryRun && confirm !== true) {
-          const reason =
-            'Applying backup retention pruning (v-prune-backups --apply) deletes expired backups. Preview with hestia_backup_retention_preview or dryRun=true, then re-submit with confirm=true.';
-          return {
-            content: [{ type: 'text', text: reason }],
-            structuredContent: {
-              ok: false,
-              command: 'v-prune-backups',
-              reasonCode: 'CONFIRMATION_REQUIRED',
-              reason,
-              args,
-            },
-            isError: true,
-          };
-        }
-
         return executor.executeToolkitMutation({
           targetId,
           scriptName: 'v-prune-backups',
           args,
-          risk: 'write',
+          risk: 'destructive',
           longRunning: true,
           dryRun,
+          confirm,
+          confirmationToken,
+          mcpContext: buildExecutorMcpContext(server, ctx),
         });
       },
     );
@@ -1462,6 +1464,123 @@ export function registerUsefulMutationTools(
           };
         }
 
+        return result;
+      },
+    );
+  }
+
+  if (caps.allowWrite && caps.allowSystem) {
+    server.registerTool(
+      'hestia_toolkit_manage',
+      {
+        title: 'Manage Companion Toolkit Lifecycle (Install, Update, Verify)',
+        description: `Install, update, or verify integrity of webxtekstudio/hestiacp-toolkit strictly from ${HESTIACP_TOOLKIT_REPO_URL} into ${HESTIACP_TOOLKIT_INSTALL_DIR}. Requires HESTIACP_ALLOW_WRITE=true and HESTIACP_ALLOW_SYSTEM=true (Pro/Ultra). Defaults dry_run=true; requires confirm=true when dry_run=false.`,
+        inputSchema: z.object({
+          action: z
+            .enum(HOST_TOOLKIT_MANAGE_ACTIONS)
+            .describe('Lifecycle action: "install", "update", or "verify_integrity".'),
+          setupCrons: z
+            .boolean()
+            .optional()
+            .describe('Pass --setup-crons to install.sh during install or update (default false).'),
+          dry_run: z
+            .boolean()
+            .optional()
+            .describe('Preview without modifying files (default true).'),
+          dryRun: dryRunField,
+          confirm: confirmField,
+          confirmationToken: confirmationTokenField,
+          targetId: targetIdField,
+        }),
+        annotations: TOOLKIT_SYSTEM_ANNOTATIONS,
+      },
+      async ({ action, setupCrons, dry_run, dryRun, confirm, confirmationToken, targetId }, ctx) => {
+        if (dry_run !== undefined && dryRun !== undefined && dry_run !== dryRun) {
+          return invalidArgsResult('Conflicting dry_run and dryRun values were supplied.');
+        }
+        const effectiveDryRun = dry_run ?? dryRun ?? true;
+
+        if (!effectiveDryRun && confirm !== true && clientSupportsFormElicitation(server, ctx)) {
+          const reason =
+            'hestia_toolkit_manage requires explicit confirm=true when dry_run=false.';
+          return {
+            content: [{ type: 'text', text: reason }],
+            structuredContent: {
+              ok: false,
+              command: `toolkit:manage:${action}`,
+              reasonCode: 'CONFIRMATION_REQUIRED',
+              reason,
+            },
+            isError: true,
+          };
+        }
+
+        const result = await executeHostMutationWithGates({
+          server,
+          registry,
+          executor,
+          confirmationManager,
+          ctx,
+          toolName: 'hestia_toolkit_manage',
+          commandLabel: `toolkit:manage:${action}`,
+          risk: 'system',
+          targetId,
+          dryRun: effectiveDryRun,
+          confirm,
+          confirmationToken,
+          canonicalArgs: [action, setupCrons ? 'setup-crons' : 'no-crons'],
+          checkTargetUnsupported: (target) =>
+            !target.policy.allowWrite
+              ? {
+                  reasonCode: 'RISK_NOT_ALLOWED',
+                  reason: `hestia_toolkit_manage requires allowWrite=true on target "${target.id}".`,
+                }
+              : undefined,
+          buildRequest: (target) => ({
+            kind: 'toolkit_manage',
+            targetId: target.id,
+            action,
+            ...(setupCrons !== undefined ? { setupCrons } : {}),
+            timeoutMs: target.policy.longRunningTimeoutMs,
+            maxOutputBytes: target.policy.maxOutputBytes,
+          }),
+          classifyFailure: ({ stdout, stderr }) => {
+            const combined = `${stdout}\n${stderr}`;
+            if (combined.includes('GIT_REQUIRED')) {
+              return { reasonCode: 'GIT_REQUIRED', reason: 'git binary is not installed on target host.' };
+            }
+            if (combined.includes('TOOLKIT_ALREADY_INSTALLED')) {
+              return {
+                reasonCode: 'TOOLKIT_ALREADY_INSTALLED',
+                reason: `${HESTIACP_TOOLKIT_INSTALL_DIR} already exists; use action="update" or "verify_integrity".`,
+              };
+            }
+            if (combined.includes('TOOLKIT_NOT_INSTALLED')) {
+              return {
+                reasonCode: 'TOOLKIT_NOT_INSTALLED',
+                reason: `${HESTIACP_TOOLKIT_INSTALL_DIR} is not installed; run action="install" first.`,
+              };
+            }
+            if (combined.includes('TOOLKIT_ORIGIN_MISMATCH')) {
+              return {
+                reasonCode: 'TOOLKIT_ORIGIN_MISMATCH',
+                reason: `Existing git remote origin does not match allowlisted ${HESTIACP_TOOLKIT_REPO_URL}.`,
+              };
+            }
+            return undefined;
+          },
+        });
+
+        if ('structuredContent' in result && result.structuredContent) {
+          return {
+            ...result,
+            structuredContent: {
+              ...result.structuredContent,
+              repositoryUrl: HESTIACP_TOOLKIT_REPO_URL,
+              installDir: HESTIACP_TOOLKIT_INSTALL_DIR,
+            },
+          };
+        }
         return result;
       },
     );

@@ -32,6 +32,7 @@ import {
   countHostHygieneMutationTools,
   HOST_HYGIENE_READ_TOOL_COUNT,
 } from './host/hygiene.js';
+import { countHostProUltraMutationTools } from './host/pro-ultra-ops.js';
 import { HOST_TUNING_TOOL_COUNT } from './host/tuning-advisor.js';
 import { countHostMutationTools, HOST_READ_TOOL_COUNT } from './host-ops.js';
 import { buildExecutorMcpContext, clientSupportsFormElicitation } from './mcp-context.js';
@@ -482,7 +483,9 @@ export function registerMetaTools(
           GUIDED_HARDENING_TOOL_COUNT
         : 0;
       const hostMutationTools = hostMutationsActive
-        ? countHostMutationTools(effectiveCaps) + countHostHygieneMutationTools(effectiveCaps)
+        ? countHostMutationTools(effectiveCaps) +
+          countHostHygieneMutationTools(effectiveCaps) +
+          countHostProUltraMutationTools(effectiveCaps)
         : 0;
       const hostTools = hostReadTools + hostMutationTools;
       const toolkitReadTools = toolkitEnabled ? USEFUL_TOOLS_COUNT : 0;

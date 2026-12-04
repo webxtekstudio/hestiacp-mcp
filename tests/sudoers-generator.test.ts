@@ -358,9 +358,19 @@ describe('sudoers generator & doctor --print-sudoers / --probe', () => {
     expect(text).toContain('\nhestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-add-firewall-rule *\n');
     expect(text).toContain('\nhestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-update-letsencrypt-ssl ""\n');
     expect(text).toContain('\nhestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-add-web-php *\n');
+    expect(text).toContain('\nhestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-add-sys-roundcube ""\n');
+    expect(text).toContain('\nhestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-add-sys-snappymail ""\n');
+    expect(text).toContain('\nhestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-add-sys-pma-sso ""\n');
+    expect(text).toContain('\nhestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-delete-sys-pma-sso ""\n');
+    expect(text).not.toContain('v-add-sys-roundcube *');
+    expect(text).not.toContain('v-add-sys-snappymail *');
+    expect(text).not.toContain('v-add-sys-pma-sso *');
+    expect(text).not.toContain('v-delete-sys-pma-sso *');
     expect(text).toContain('\nhestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-update-sys-hestia-all ""\n');
     expect(text).toContain('\nhestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-fix-web-permissions *\n');
     expect(text).toContain('\nhestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-harden-server --unban *\n');
+    expect(text).toContain('\nhestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-prune-backups *\n');
+    expect(text).toContain('\nhestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-restic-manager --export-tar *\n');
     expect(text).toContain(
       '\nhestia-mcp ALL=(root) NOPASSWD: /opt/admin-scripts/check-upgrades.sh --check\n',
     );
@@ -402,5 +412,31 @@ describe('sudoers generator & doctor --print-sudoers / --probe', () => {
     expect(proText).toContain('\nhestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-add-web-domain *\n');
     expect(proText).toContain('\nhestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-add-web-php *\n');
     expect(proText).toContain('\nhestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-update-sys-hestia-all ""\n');
+  });
+
+  it('rejects Cmnd_List / wildcard / metacharacter injection in overlay fixedArgs', () => {
+    const hostileArgs = ['x,ALL', 'arg?1', 'arg[0]', '!bad', '(sub)', '#comment', 'a b'];
+    for (const badArg of hostileArgs) {
+      const out = generateLiteralSudoers({
+        includeOverlay: true,
+        overlay: {
+          rootDir: '/tmp/overlay',
+          commands: [
+            {
+              name: 'hostile_cmd',
+              binaryPath: '/opt/admin-scripts/tool.sh',
+              fixedArgs: [badArg],
+              risk: 'read',
+              description: 'Hostile arg test',
+            },
+          ],
+          statusFiles: [],
+          guides: [],
+        },
+      });
+      expect(out).toContain('Skipped overlay command "hostile_cmd"');
+      expect(out).not.toContain('/opt/admin-scripts/tool.sh');
+      expect(out).not.toMatch(/NOPASSWD:.*\bALL\b/);
+    }
   });
 });

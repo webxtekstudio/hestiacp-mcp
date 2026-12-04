@@ -335,6 +335,39 @@ export const HOST_HYGIENE_CLEANUP_ACTIONS = [
 
 export type HostHygieneCleanupAction = (typeof HOST_HYGIENE_CLEANUP_ACTIONS)[number];
 
+export const HOST_SYSCTL_PROFILES = [
+  'baseline_hardening',
+  'network_bbr',
+  'strict_kernel',
+] as const;
+
+export type HostSysctlProfile = (typeof HOST_SYSCTL_PROFILES)[number];
+
+export const HOST_TOOLKIT_MANAGE_ACTIONS = [
+  'install',
+  'update',
+  'verify_integrity',
+] as const;
+
+export type HostToolkitManageAction = (typeof HOST_TOOLKIT_MANAGE_ACTIONS)[number];
+
+export const HOST_APT_UPGRADE_MODES = ['security_only', 'safe_upgrade'] as const;
+
+export type HostAptUpgradeMode = (typeof HOST_APT_UPGRADE_MODES)[number];
+
+export const HOST_ULTRA_BULK_CLEANUP_ACTIONS = [
+  'apt_clean',
+  'apt_autoremove',
+  'journal_vacuum',
+  'stale_backup_tmp',
+  'stale_ssl_tmp',
+  'stale_php_sessions',
+  'empty_wp_debug_logs',
+  'hst_backups_retention',
+] as const;
+
+export type HostUltraBulkCleanupAction = (typeof HOST_ULTRA_BULK_CLEANUP_ACTIONS)[number];
+
 export type HostMutationRequest =
   | {
       readonly kind: 'service_control';
@@ -409,6 +442,40 @@ export type HostMutationRequest =
         readonly targetId: string;
         readonly user: string;
         readonly domain: string;
+        readonly timeoutMs: number;
+        readonly maxOutputBytes: number;
+      }
+    | {
+        readonly kind: 'sysctl_apply';
+        readonly targetId: string;
+        readonly action: 'apply' | 'rollback';
+        readonly profile?: HostSysctlProfile;
+        readonly settings?: Readonly<Record<string, string>>;
+        readonly timeoutMs: number;
+        readonly maxOutputBytes: number;
+      }
+    | {
+        readonly kind: 'toolkit_manage';
+        readonly targetId: string;
+        readonly action: HostToolkitManageAction;
+        readonly setupCrons?: boolean;
+        readonly timeoutMs: number;
+        readonly maxOutputBytes: number;
+      }
+    | {
+        readonly kind: 'apt_security_upgrade';
+        readonly targetId: string;
+        readonly mode: HostAptUpgradeMode;
+        readonly timeoutMs: number;
+        readonly maxOutputBytes: number;
+      }
+    | {
+        readonly kind: 'ultra_bulk_cleanup';
+        readonly targetId: string;
+        readonly actions: readonly HostUltraBulkCleanupAction[];
+        readonly user?: string;
+        readonly vacuumTime?: HostVacuumTime;
+        readonly hstBackupsKeep?: number;
         readonly timeoutMs: number;
         readonly maxOutputBytes: number;
       };

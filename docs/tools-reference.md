@@ -10,9 +10,9 @@
 | `HESTIACP_TOOLSETS=dynamic` | Starter: `core`, `knowledge` (+ `hestia_manage_toolsets`) | `basic` (Read-only) | `42` initial (`41` + `hestia_manage_toolsets`, toggles up to `102`) |
 | `HESTIACP_TOOLSETS=ops` | `core`, `diagnostics`, `forensics`, `serverops`, `host`, `upgrade`, `knowledge` (+ read meta-tools) | `basic` (Read-only) | `89` |
 | Default (`all`, `HESTIACP_MODE=basic`) | All toolsets (mutations gated off by default) | `basic` (Read-only) | `101` |
-| `HESTIACP_MODE=medium` (`all`) | All toolsets | `write` enabled (`allowWrite=true`) | `152` |
-| `HESTIACP_MODE=pro` (`all`) | All toolsets | `write` + `system` enabled | `187` |
-| `HESTIACP_MODE=ultra` (`all`) | All toolsets | `write` + `system` + `destructive` enabled | `208` |
+| `HESTIACP_MODE=medium` (`all`) | All toolsets | `write` enabled (`allowWrite=true`) | `151` |
+| `HESTIACP_MODE=pro` (`all`) | All toolsets | `write` + `system` enabled (recommended for sysadmins) | `190` |
+| `HESTIACP_MODE=ultra` (`all`) | All toolsets | `write` + `system` + `destructive` enabled | `214` |
 
 Note: `overlay` registers up to `3` additional tools (`hestia_list_overlay_commands`, `hestia_run_overlay_command`, `hestia_read_overlay_status`) only when `HESTIACP_OVERLAY_DIR` defines commands or status files. In `dynamic` mode (`HESTIACP_TOOLSETS=dynamic` or `HESTIACP_DYNAMIC_TOOLSETS=true`), `hestia_manage_toolsets` is registered alongside `tools.listChanged: true` and can toggle pre-registered non-mutation toolsets at runtime without ever bypassing policy flags for `mutations`.
 
@@ -48,9 +48,9 @@ Note: `overlay` registers up to `3` additional tools (`hestia_list_overlay_comma
 
 ---
 
-### 2. `host` (Linux Host Intelligence & Control Plane: 11 Read + 1 Write + 5 System)
+### 2. `host` (Linux Host Intelligence & Control Plane: 11 Read + 1 Write + 8 System + 2 Ultra)
 
-Typed, shell-safe SSH tools for general Linux host administration, hygiene, and cross-signal host intelligence alongside HestiaCP.
+Typed, shell-safe SSH tools for general Linux host administration, hygiene, guided hardening, OS lifecycle, and cross-signal host intelligence alongside HestiaCP.
 
 **Read-Only (`11` tools, included in `ops` and `all`):**
 - `hestia_host_systemd_inspect`: Inspect core Hestia/Linux unit summaries, failed units, timers, bounded `systemctl show -p` properties (never dumps `Environment=`), or `view: "security"` (`systemd-analyze security <unit> --no-pager`) returning exposure score and top missing hardening directives for allowlisted units (degrades cleanly when PID 1 systemd is absent).
@@ -68,12 +68,19 @@ Typed, shell-safe SSH tools for general Linux host administration, hygiene, and 
 **Write Hygiene (`1` tool, requires `host` + `mutations` + `HESTIACP_ALLOW_WRITE=true` + direct SSH):**
 - `hestia_quarantine_docroot_artifacts`: Safely move exposed top-level docroot backup/dump artifacts (`wp-config.php.bak*`, `*.sql`, `*.bak`, `*.old`, `*.zip`, `*.tar.gz`) from `public_html` into `/home/<user>/private_backups/quarantine-<UTC>/` (`0700`/`0600`, never deleting files).
 
-**System Mutations (`5` tools, requires `host` + `mutations` + `HESTIACP_ALLOW_SYSTEM=true` + SSH + human confirmation):**
+**System Mutations (`8` tools, requires `host` + `mutations` + `HESTIACP_ALLOW_SYSTEM=true` / `pro`+ + SSH + human confirmation):**
 - `hestia_host_service_control`: Run `start`, `stop`, `restart`, or `reload` on allowlisted service units (`ssh`/`sshd`/`systemd-journald`/`rsyslog` excluded; critical security units block `stop`; non-reloadable units block `reload`). Enforces pre-flight syntax checks (`nginx -t`, `apache2ctl -t`, `named-checkconf`, `crowdsec -t`, `exim4 -bV`, `doveconf -n`, `php-fpmX.Y -t`) before `reload`/`restart`.
 - `hestia_host_ids_ban_control`: Unban IPs in Fail2Ban (`fail2ban-client set <jail> unbanip <ip>`) or add/delete CrowdSec IP bans (`cscli decisions add|delete`). In SSH `sudo` mode, fails closed with `SUDO_LITERAL_UNSUPPORTED` because variable-IP CLI arguments cannot be expressed in literal sudoers (use `direct` mode or `hestia_delete_firewall_ban` / `hestia_add_firewall_ban`).
 - `hestia_host_exim_queue_control`: Flush the Exim queue (`-qff`) or thaw (`-Mt`), deliver (`-M`), or remove (`-Mrm`) up to 20 validated Exim message IDs (per-message actions require `direct` mode; `flush_queue` works in both `sudo` and `direct`).
 - `hestia_host_maintenance_cleanup`: Run bounded `journalctl --vacuum-time=<1d..30d>`, `journalctl --vacuum-size=<100M..2G>`, `apt_clean` (`apt-get clean`), or `refresh_package_lists` (`apt-get update`).
 - `hestia_host_hygiene_cleanup`: Bounded cleanup of `stale_backup_tmp`, `stale_ssl_tmp`, `stale_php_sessions`, `empty_wp_debug_logs`, and `clamp_public_logs` (`direct` SSH mode; fails closed in `sudo` mode recommending `hestia_clean_garbage` where toolkit is installed).
+- `hestia_guided_hardening_apply`: Bridge `hestia_guided_hardening_plan` recommendations to `hestiacp-toolkit` wrappers (`v-harden-server`, `v-optimize-fail2ban`, `v-optimize-logrotate`, `v-add-exim-limit`). Defaults `dry_run: true` and requires explicit `confirm: true` plus human confirmation to apply (`LONG_RUNNING_TASK_TOOLS`).
+- `hestia_apply_profile_firewall`: Bridge `hestia_port_exposure_audit` to `v-add-firewall-rule`, `v-delete-firewall-rule`, and `v-update-firewall`. Enforces anti-lockout guards protecting active SSH (`22` or custom SSH port) and panel (`8083`) ports, defaults `dry_run: true`, and requires `confirm: true`.
+- `hestia_host_sysctl_apply`: Write, update, or roll back `/etc/sysctl.d/99-hestiacp-mcp-hardening.conf` and apply allowlisted kernel/network sysctl keys via `sysctl --system` over direct SSH. Defaults `dry_run: true` and requires `confirm: true`.
+
+**Ultra-Only OS Lifecycle Mutations (`2` tools, strictly gated on `allowDestructive` + `allowSystem` / `ultra`; never registered in `basic`, `medium`, or `pro`):**
+- `hestia_ultra_apt_security_upgrade`: Run `dpkg --audit` pre-check, `apt-get update`, non-interactive APT security/safe upgrade (`DEBIAN_FRONTEND=noninteractive`, `--force-confdef --force-confold`), and post-upgrade service health checks. Defaults `dry_run: true`, requires `confirm: true` (`LONG_RUNNING_TASK_TOOLS`).
+- `hestia_ultra_bulk_cleanup`: Bounded host hygiene cleanup (`apt-get clean`, optional `autoremove`, `journalctl --vacuum-time=7d`, `/backup/tmp.*`, stale session/temp files, 0-byte `debug.log`, `/root/hst_backups` retention) with strictly validated paths. Defaults `dry_run: true`, requires `confirm: true` (`LONG_RUNNING_TASK_TOOLS`).
 
 ---
 
@@ -121,10 +128,11 @@ Typed, shell-safe SSH tools for general Linux host administration, hygiene, and 
 
 ### 4. `toolkit`, `wordpress`, `upgrade` & `knowledge`
 
-- **`toolkit` (`webxtekstudio/hestiacp-toolkit`, `11` read + `15` opt-in mutations):**
+- **`toolkit` (`webxtekstudio/hestiacp-toolkit`, `11` read + `16` opt-in mutations):**
   - **Read (`11`):** `hestia_useful_tools_status`, `hestia_verify_backups`, `hestia_backup_verify_status`, `hestia_security_audit`, `hestia_system_report`, `hestia_mail_forward_audit`, `hestia_fail2ban_status`, `hestia_restic_status`, `hestia_harden_status`, `hestia_backup_retention_preview` (`v-prune-backups --dry-run`), `hestia_exim_limit_status` (native Exim template marker, `exim -bP message_size_limit`, and monitor cron inspection)
-  - **Write (`3`, `allowWrite`):** `hestia_fix_web_permissions` (`--all` forbidden), `hestia_restic_export_tar`, `hestia_backup_retention_apply` (`v-prune-backups --apply` with `dryRun` + confirmation)
-  - **System (`12`, `allowSystem` + confirmation):** `hestia_clean_garbage`, `hestia_harden_heal`, `hestia_harden_apply`, `hestia_harden_unban`, `hestia_harden_whitelist`, `hestia_fail2ban_optimize`, `hestia_fail2ban_unban`, `hestia_logrotate_optimize`, `hestia_restic_run_daily`, `hestia_patch_nginx_txt_nocache`, `hestia_github_mirror_sync`, `hestia_exim_limit_apply` (`v-add-exim-limit` with MCP-side `dryRun` diff/backup preview + confirmation)
+  - **Write (`2`, `allowWrite`):** `hestia_fix_web_permissions` (`--all` forbidden), `hestia_restic_export_tar`
+  - **System (`13`, `allowSystem` + confirmation):** `hestia_clean_garbage`, `hestia_harden_heal`, `hestia_harden_apply`, `hestia_harden_unban`, `hestia_harden_whitelist`, `hestia_fail2ban_optimize`, `hestia_fail2ban_unban`, `hestia_logrotate_optimize`, `hestia_restic_run_daily`, `hestia_patch_nginx_txt_nocache`, `hestia_github_mirror_sync`, `hestia_exim_limit_apply` (`v-add-exim-limit` with MCP-side `dryRun` diff/backup preview + confirmation), `hestia_toolkit_manage` (`install`, `update`, or `verify_integrity` of `hestiacp-toolkit` pinned strictly to `https://github.com/webxtekstudio/hestiacp-toolkit.git`, defaulting `dry_run: true` and requiring `confirm: true`)
+  - **Destructive (`1`, `allowDestructive` / `ultra` + confirmation):** `hestia_backup_retention_apply` (`v-prune-backups --apply` with `confirm` + `confirmationToken` / MCP elicitation)
 - **`wordpress` (`1` read + `2` opt-in mutations):**
   - **Read (`1`):** `hestia_wp_cli_inspect` (nonced SSH probe inspecting `wp-config.php` permissions/owner, WP version, `nginx.ssl.conf_xmlrpc` + `nginx.conf_xmlrpc` status, exposed docroot archives/backups, plugins, and optional direct-mode WP-CLI metadata; degrades to metadata-only in `sudo` mode)
   - **Write (`1`, `allowWrite`):** `hestia_wp_block_xmlrpc` (writes static `return 444` fragments across domain + aliases, validates `nginx -t` with rollback, reloads Nginx; requires `direct` SSH mode)
@@ -137,7 +145,7 @@ Typed, shell-safe SSH tools for general Linux host administration, hygiene, and 
 ## MCP Protocol v1.0 Capabilities
 
 - **Typed `outputSchema` (`TOOL_OUTPUT_SCHEMAS`, `30` tools):** Key JSON-returning tools (`hestia_get_capabilities`, `hestia_host_scorecard`, `hestia_host_hardening_advisor`, `hestia_guided_hardening_plan`, `hestia_ops_snapshot`, `hestia_ops_diff`, `hestia_fleet_health_matrix`, `hestia_docroot_exposure_scan`, `hestia_host_access_inventory`, `hestia_host_tuning_advisor`, `hestia_host_hygiene_audit`, `hestia_backup_freshness`, `hestia_backup_archive_inspect`, `hestia_web_template_audit`, `hestia_postgres_health`, `hestia_health_snapshot`, `hestia_ssl_expiry_audit`, `hestia_mail_deliverability_audit`, `hestia_mariadb_health`, `hestia_db_size_breakdown`, `hestia_php_fpm_pool_config`, `hestia_vhost_http_probe`, `hestia_http_security_audit`, `hestia_port_exposure_audit`, `hestia_web_attack_digest`, `hestia_disk_usage_breakdown`, `hestia_dns_alignment_audit`, `hestia_php_error_digest`, `hestia_wp_cli_inspect`, `hestia_upgrade_impact_plan`) expose Zod `outputSchema` definitions matching their `structuredContent`.
-- **MCP Tasks (`McpTaskManager`):** Supports `tasks/create`, `tasks/get`, `tasks/list`, `tasks/result`, and `tasks/cancel` on stateful `stdio` sessions (disabled in stateless per-request `--http` mode) for bounded asynchronous operation tracking (`MAX_TASKS = 32`, `TASK_TTL_MS = 15m`) with `AbortSignal` cancellation propagation, `32_768` input element bounds, automatic secret redaction on task payloads and errors, synchronous input validation before task creation, and `execution: { taskSupport: "optional" }` advertised on 23 long-running tools (`LONG_RUNNING_TASK_TOOLS`: `hestia_backup_user`, `hestia_backup_user_restic`, `hestia_schedule_user_backup`, `hestia_delete_user_backup`, `hestia_restore_user`, `hestia_restore_user_restic`, `hestia_update_letsencrypt_ssl`, `hestia_rebuild_user`, `hestia_dump_database`, `hestia_list_restic_files`, `hestia_verify_backups`, `hestia_security_audit`, `hestia_system_report`, `hestia_restic_export_tar`, `hestia_restic_run_daily`, `hestia_vhost_http_probe`, `hestia_fleet_health_matrix`, `hestia_disk_usage_breakdown`, `hestia_dns_alignment_audit`, `hestia_php_error_digest`, `hestia_manage_web_php`, `hestia_manage_webmail_client`, `hestia_update_sys_hestia_all`).
+- **MCP Tasks (`McpTaskManager`):** Supports `tasks/create`, `tasks/get`, `tasks/list`, `tasks/result`, and `tasks/cancel` on stateful `stdio` sessions (disabled in stateless per-request `--http` mode) for bounded asynchronous operation tracking (`MAX_TASKS = 32`, `TASK_TTL_MS = 15m`) with `AbortSignal` cancellation propagation, `32_768` input element bounds, automatic secret redaction on task payloads and errors, synchronous input validation before task creation, and `execution: { taskSupport: "optional" }` advertised on 27 long-running tools (`LONG_RUNNING_TASK_TOOLS`: `hestia_backup_user`, `hestia_backup_user_restic`, `hestia_schedule_user_backup`, `hestia_delete_user_backup`, `hestia_restore_user`, `hestia_restore_user_restic`, `hestia_update_letsencrypt_ssl`, `hestia_rebuild_user`, `hestia_dump_database`, `hestia_list_restic_files`, `hestia_verify_backups`, `hestia_security_audit`, `hestia_system_report`, `hestia_restic_export_tar`, `hestia_restic_run_daily`, `hestia_vhost_http_probe`, `hestia_fleet_health_matrix`, `hestia_disk_usage_breakdown`, `hestia_dns_alignment_audit`, `hestia_php_error_digest`, `hestia_manage_web_php`, `hestia_manage_webmail_client`, `hestia_update_sys_hestia_all`, `hestia_guided_hardening_apply`, `hestia_toolkit_manage`, `hestia_ultra_apt_security_upgrade`, `hestia_ultra_bulk_cleanup`).
 - **MCP Logging (`McpLogBridge`):** Implements `logging/setLevel` across RFC 5424 levels (`debug`, `info`, `notice`, `warning`, `error`, `critical`, `alert`, `emergency`; default `warning`) and emits secret-redacted `notifications/message` events.
 
 ---

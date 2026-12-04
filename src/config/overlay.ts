@@ -20,8 +20,9 @@ const MAX_OVERLAY_GUIDE_BYTES = 131_072;
 
 const OVERLAY_NAME_REGEX = /^[a-z0-9][a-z0-9_-]{1,63}$/;
 const OVERLAY_ABS_PATH_REGEX = /^\/[a-zA-Z0-9._/-]+$/;
-// eslint-disable-next-line no-control-regex
-const CONTROL_CHAR_REGEX = /[\x00-\x1f\x7f]/;
+const OVERLAY_ARG_ALLOWLIST_REGEX = /^[A-Za-z0-9._:/=+-]+$/;
+const FORBIDDEN_OVERLAY_INTERPRETER_FAMILY_REGEX =
+  /^(?:python\d*(?:\.\d+)*|php\d*(?:\.\d+)*|perl\d*(?:\.\d+)*|ruby\d*(?:\.\d+)*|node\d*(?:\.\d+)*)$/i;
 
 const TOOLKIT_SCRIPT_SET = new Set<string>(KNOWN_TOOLKIT_SCRIPTS);
 const FORBIDDEN_OVERLAY_BINARIES = new Set([
@@ -38,6 +39,11 @@ const FORBIDDEN_OVERLAY_BINARIES = new Set([
   'sudo',
   'su',
   'doas',
+  'timeout',
+  'nice',
+  'nohup',
+  'systemctl',
+  'ssh',
   'python',
   'python2',
   'python3',
@@ -87,10 +93,12 @@ const SafeAbsolutePathSchema = z
 
 const OverlayArgSchema = z
   .string()
+  .min(1)
   .max(1024)
-  .refine((val) => !CONTROL_CHAR_REGEX.test(val), {
-    message: 'Control characters are forbidden in fixedArgs.',
-  });
+  .regex(
+    OVERLAY_ARG_ALLOWLIST_REGEX,
+    'Overlay fixedArgs entries must match /^[A-Za-z0-9._:/=+-]+$/ (no whitespace, commas, wildcards, quotes, or sudoers/shell metacharacters).',
+  );
 
 export const OverlayCommandSchema = z
   .object({
@@ -181,7 +189,8 @@ export function assertSafeOverlayCommandDefinition(
     Object.hasOwn(BLOCKED_COMMANDS, baseLower) ||
     Boolean(getCommand(baseLower)) ||
     TOOLKIT_SCRIPT_SET.has(baseLower) ||
-    FORBIDDEN_OVERLAY_BINARIES.has(baseLower)
+    FORBIDDEN_OVERLAY_BINARIES.has(baseLower) ||
+    FORBIDDEN_OVERLAY_INTERPRETER_FAMILY_REGEX.test(baseLower)
   ) {
     throw new Error(
       `Overlay binaryPath "${definition.binaryPath}" targets a disallowed or reserved binary ("${baseLower}").`,

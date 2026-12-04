@@ -1,11 +1,15 @@
 import { z } from 'zod';
 import { VERIFIED_HESTIA_VERSION } from '../catalog/query.js';
+import { isSafeAbsoluteBinaryPath } from '../platform/profile.js';
+import { DEFAULT_HESTIA_BIN_DIR } from '../security/posix-quote.js';
 import { safeJsonParse, validateHestiaApiUrl } from '../transport/api-transport.js';
+import { validateSshTargetConfig } from '../transport/ssh/command-builders.js';
 import type { TargetPolicy } from '../security/types.js';
 import {
   ADVISOR_CHECK_ID_REGEX,
   MAX_ADVISOR_ACCEPTED_CHECKS,
   type AdvisorTargetConfig,
+  type SshTargetConfig,
   type TargetConfig,
 } from './env.js';
 import { ACCESS_MODES, resolveModePolicy } from './modes.js';
@@ -230,7 +234,13 @@ export function loadServersFile(
         ...(advisor ? { advisor } : {}),
       });
     } else {
-      targets.push({
+      const normalizedBinDir =
+        (profile.binDir ?? DEFAULT_HESTIA_BIN_DIR).replace(/\/+$/, '') ||
+        DEFAULT_HESTIA_BIN_DIR;
+      if (!isSafeAbsoluteBinaryPath(normalizedBinDir)) {
+        throw new Error(`Target "${id}" has invalid binDir: "${profile.binDir}".`);
+      }
+      const sshTarget: SshTargetConfig = {
         id,
         transport: 'ssh',
         host: profile.host,
@@ -240,14 +250,16 @@ export function loadServersFile(
         ...(profile.knownHostsPath ? { knownHostsPath: profile.knownHostsPath } : {}),
         sshExecMode: profile.sshExecMode ?? 'direct',
         strictHostKeyChecking: profile.strictHostKeyChecking ?? 'yes',
-        binDir: profile.binDir ?? '/usr/local/hestia/bin',
+        binDir: normalizedBinDir,
         ...(profile.sshControlMaster !== undefined
           ? { sshControlMaster: profile.sshControlMaster }
           : {}),
         expectedVersion,
         policy,
         ...(advisor ? { advisor } : {}),
-      });
+      };
+      validateSshTargetConfig(sshTarget);
+      targets.push(sshTarget);
     }
   }
 

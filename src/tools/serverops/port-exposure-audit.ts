@@ -9,6 +9,7 @@ import { reportToolProgress } from '../mcp-context.js';
 import {
   executeCatalogRead,
   extractParsedRecord,
+  failClosedProbeResult,
   FORBIDDEN_JSON_KEYS,
   hasIpv6FirewallGuard,
   targetIdField,
@@ -345,7 +346,7 @@ export function parsePortExposureOutput(
 
   const globalIpv6Addresses = [...ipv6Set].sort();
   const hasIpv6Guard = hasIpv6FirewallGuard(ipv6GuardLines, secrets);
-  const nonceMatched = markerNonce ? parsedNonce === undefined || parsedNonce === markerNonce : true;
+  const nonceMatched = markerNonce ? parsedNonce === markerNonce : true;
 
   return {
     execMode,
@@ -727,6 +728,15 @@ export function registerPortExposureAuditTool(
           timeoutMs: target.policy.timeoutMs,
           maxOutputBytes: Math.min(target.policy.maxOutputBytes, 131_072),
         });
+        const earlyProbeFail = failClosedProbeResult({
+          targetId: target.id,
+          probeName: 'Port exposure probe',
+          probeResult: probeRes,
+          secrets,
+        });
+        if (earlyProbeFail) {
+          return earlyProbeFail;
+        }
 
         await reportToolProgress(ctx, 1, 3, 'Reading HestiaCP firewall and system config', secrets);
         let firewallRules: Record<string, unknown> | null = null;
@@ -771,6 +781,16 @@ export function registerPortExposureAuditTool(
         await reportToolProgress(ctx, 2, 3, 'Evaluating exposure findings against security profile', secrets);
         const redactedStdout = redactText(probeRes.stdout, secrets);
         const parsedProbe = parsePortExposureOutput(redactedStdout, nonce, secrets);
+        const nonceFail = failClosedProbeResult({
+          targetId: target.id,
+          probeName: 'Port exposure probe',
+          probeResult: probeRes,
+          nonceMatched: parsedProbe.nonceMatched,
+          secrets,
+        });
+        if (nonceFail) {
+          return nonceFail;
+        }
         const evaluation = evaluatePortExposure({
           profile: selectedProfile,
           parsedProbe,

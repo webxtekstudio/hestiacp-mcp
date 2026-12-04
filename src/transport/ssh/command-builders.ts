@@ -827,9 +827,9 @@ export function validateProbeResolveIp(resolveIp: string | undefined): string {
   return resolveIp;
 }
 
-export function formatCurlResolveArg(domain: string, resolveIp: string): string {
+export function formatCurlResolveArg(domain: string, resolveIp: string, port = 443): string {
   const formattedIp = isIPv6(resolveIp) ? `[${resolveIp}]` : resolveIp;
-  return `${domain}:443:${formattedIp}`;
+  return `${domain}:${port}:${formattedIp}`;
 }
 
 export function buildVhostHttpProbeCommand(request: VhostHttpProbeRequest): {

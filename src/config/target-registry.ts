@@ -43,12 +43,23 @@ export interface TargetRegistryOptions {
   readonly env?: NodeJS.ProcessEnv;
 }
 
-function parseEnvBooleanFlag(raw: string | undefined): boolean {
+function parseEnvBooleanFlag(raw: string | undefined, envName: string): boolean {
   if (raw === undefined) {
     return false;
   }
   const lower = raw.trim().toLowerCase();
-  return lower === 'true' || lower === '1' || lower === 'yes';
+  if (lower === '') {
+    return false;
+  }
+  if (lower === 'true' || lower === '1' || lower === 'yes') {
+    return true;
+  }
+  if (lower === 'false' || lower === '0' || lower === 'no') {
+    return false;
+  }
+  throw new Error(
+    `Invalid boolean value "${raw}" for ${envName} (expected true/false/1/0/yes/no).`,
+  );
 }
 
 export class TargetRegistry {
@@ -74,7 +85,10 @@ export class TargetRegistry {
         (options.env?.HESTIACP_MODE !== undefined && options.env.HESTIACP_MODE.trim() !== ''));
     this.overlay = options.overlay ?? EMPTY_OVERLAY_CONFIG;
     const rawToolsets = options.env?.HESTIACP_TOOLSETS;
-    const envDynamic = parseEnvBooleanFlag(options.env?.HESTIACP_DYNAMIC_TOOLSETS);
+    const envDynamic = parseEnvBooleanFlag(
+      options.env?.HESTIACP_DYNAMIC_TOOLSETS,
+      'HESTIACP_DYNAMIC_TOOLSETS',
+    );
     const parsedToolsetConfig = parseToolsetConfig(
       rawToolsets,
       options.dynamicToolsets ?? envDynamic,
@@ -112,6 +126,11 @@ export class TargetRegistry {
       : EMPTY_OVERLAY_CONFIG;
 
     if (loaded.serversFilePath) {
+      if (loaded.defaultTarget) {
+        throw new Error(
+          'Configuration conflict: HESTIACP_SERVERS_FILE cannot be combined with single-target HESTIACP_API_* or HESTIACP_SSH_* environment variables.',
+        );
+      }
       const serversFile = loadServersFile(loaded.serversFilePath, {
         basePolicy: loaded.defaultPolicy,
         defaultExpectedVersion: loaded.expectedVersion,

@@ -112,6 +112,9 @@ const OPT_IN_TOOLKIT_PARAMETERIZED_LITERALS: readonly string[] = [
   'v-harden-server --unban *',
   'v-harden-server --whitelist *',
   'v-optimize-fail2ban --unban *',
+  // Trailing standalone * stays final so classic sudo >= 1.9.9 and sudo-rs accept user-scoped arguments.
+  'v-prune-backups *',
+  'v-restic-manager --export-tar *',
 ];
 
 const OPT_IN_SYSTEM_HESTIA_LITERALS: readonly string[] = [
@@ -126,11 +129,11 @@ const OPT_IN_SYSTEM_HESTIA_LITERALS: readonly string[] = [
   'v-add-web-php *',
   'v-delete-web-php *',
   'v-change-sys-php *',
-  'v-add-sys-roundcube *',
-  'v-add-sys-snappymail *',
+  'v-add-sys-roundcube ""',
+  'v-add-sys-snappymail ""',
   'v-delete-sys-snappymail ""',
-  'v-add-sys-pma-sso *',
-  'v-delete-sys-pma-sso *',
+  'v-add-sys-pma-sso ""',
+  'v-delete-sys-pma-sso ""',
   'v-update-sys-hestia-all ""',
 ];
 
@@ -236,8 +239,10 @@ function escapeSudoersSpaces(value: string): string {
   return value.replaceAll(' ', '\\ ');
 }
 
+const LITERAL_OVERLAY_ARG_REGEX = /^[A-Za-z0-9._:/=+-]+$/;
+
 function sanitizeLiteralOverlayArg(arg: string): string | null {
-  if (arg.length === 0 || /[\s*^$\\'"]/.test(arg)) {
+  if (!LITERAL_OVERLAY_ARG_REGEX.test(arg)) {
     return null;
   }
   return arg;

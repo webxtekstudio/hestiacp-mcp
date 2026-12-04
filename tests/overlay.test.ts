@@ -209,4 +209,53 @@ describe('HESTIACP_OVERLAY_DIR custom admin overlay', () => {
       // Symlink creation may require elevated privileges on some Windows setups.
     }
   });
+
+  it('rejects sudoers/shell metacharacters in fixedArgs and versioned interpreters or wrappers', () => {
+    const dir = makeTempOverlay();
+    for (const badArg of ['x,ALL', 'arg?1', 'arg[0]', '!bang', '(sub)', '#hash', 'a b', '']) {
+      writeFileSync(
+        path.join(dir, 'commands.json'),
+        JSON.stringify([
+          {
+            name: 'bad-arg-cmd',
+            binaryPath: '/opt/custom-scripts/run.sh',
+            fixedArgs: [badArg],
+            risk: 'read',
+            description: 'Bad arg test',
+          },
+        ]),
+        'utf8',
+      );
+      expect(() => loadOverlayDir(dir, { skipPosixPermissionCheck: true })).toThrow();
+    }
+
+    for (const badBin of [
+      '/usr/bin/python3.12',
+      '/usr/bin/php8.3',
+      '/usr/bin/perl5.38',
+      '/usr/bin/ruby3.2',
+      '/usr/bin/timeout',
+      '/usr/bin/nice',
+      '/usr/bin/nohup',
+      '/usr/bin/systemctl',
+      '/usr/bin/ssh',
+    ]) {
+      writeFileSync(
+        path.join(dir, 'commands.json'),
+        JSON.stringify([
+          {
+            name: 'bad-bin-cmd',
+            binaryPath: badBin,
+            fixedArgs: ['--version'],
+            risk: 'read',
+            description: 'Forbidden binary test',
+          },
+        ]),
+        'utf8',
+      );
+      expect(() => loadOverlayDir(dir, { skipPosixPermissionCheck: true })).toThrow(
+        /disallowed or reserved binary/i,
+      );
+    }
+  });
 });

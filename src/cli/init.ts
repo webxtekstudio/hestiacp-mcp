@@ -1,7 +1,10 @@
+import { createInterface } from 'node:readline';
 import { VERIFIED_HESTIA_VERSION } from '../catalog/query.js';
 import {
+  ACCESS_MODES,
   ACCESS_MODE_SPECS,
   formatAccessModesTable,
+  isAccessMode,
   parseAccessMode,
   resolveModePolicy,
   type AccessMode,
@@ -16,6 +19,11 @@ export interface RunInitCliOptions {
   readonly serverVersion: string;
   readonly stdout?: (s: string) => void;
   readonly stderr?: (s: string) => void;
+}
+
+export interface RunInitCliAsyncOptions extends RunInitCliOptions {
+  readonly stdin?: NodeJS.ReadableStream;
+  readonly isTTY?: boolean;
 }
 
 export interface InitReport {
@@ -41,12 +49,25 @@ interface ParsedInitArgs {
   readonly mode?: AccessMode;
   readonly client: InitClient;
   readonly transport: InitTransport;
-  readonly toolsetsRaw: string;
+  readonly toolsetsRaw?: string;
   readonly toolsetsExplicit: boolean;
-  readonly enabledToolsets: readonly ToolsetName[];
   readonly targetId: string;
+  readonly nonInteractive: boolean;
   readonly json: boolean;
   readonly help: boolean;
+}
+
+function resolveInitToolsets(
+  mode: AccessMode,
+  explicitToolsetsRaw?: string,
+): { readonly toolsetsRaw: string; readonly enabledToolsets: readonly ToolsetName[] } {
+  const effectiveToolsetsRaw = explicitToolsetsRaw ?? (mode === 'basic' ? 'ops' : 'all');
+  const parsedSet = parseToolsets(effectiveToolsetsRaw);
+  const enabledToolsets = TOOLSET_NAMES.filter((name) => parsedSet.has(name));
+  return {
+    toolsetsRaw: effectiveToolsetsRaw,
+    enabledToolsets,
+  };
 }
 
 function readFlagValue(
@@ -77,6 +98,7 @@ function parseInitArgs(argv: readonly string[]): ParsedInitArgs {
   let transport: InitTransport = 'ssh';
   let toolsetsRaw: string | undefined;
   let targetId = 'default';
+  let nonInteractive = false;
   let json = false;
   let help = false;
 
@@ -88,6 +110,10 @@ function parseInitArgs(argv: readonly string[]): ParsedInitArgs {
     }
     if (arg === '--json') {
       json = true;
+      continue;
+    }
+    if (arg === '--non-interactive') {
+      nonInteractive = true;
       continue;
     }
     if (arg === '--mode' || arg.startsWith('--mode=')) {
@@ -140,19 +166,18 @@ function parseInitArgs(argv: readonly string[]): ParsedInitArgs {
   }
 
   const toolsetsExplicit = toolsetsRaw !== undefined;
-  const effectiveToolsetsRaw =
-    toolsetsRaw ?? (mode === undefined || mode === 'basic' ? 'ops' : 'all');
-  const parsedSet = parseToolsets(effectiveToolsetsRaw);
-  const enabledToolsets = TOOLSET_NAMES.filter((name) => parsedSet.has(name));
+  if (toolsetsRaw !== undefined) {
+    parseToolsets(toolsetsRaw);
+  }
 
   return {
     mode,
     client,
     transport,
-    toolsetsRaw: effectiveToolsetsRaw,
+    toolsetsRaw,
     toolsetsExplicit,
-    enabledToolsets,
     targetId,
+    nonInteractive,
     json,
     help,
   };
@@ -297,9 +322,23 @@ function buildCodexToml(targetId: string, envPlaceholders: Record<string, string
   ].join('\n');
 }
 
-function formatMissingModeError(): string {
+function formatMissingModeError(reasonOptions?: {
+  readonly nonInteractive?: boolean;
+  readonly json?: boolean;
+  readonly aborted?: boolean;
+}): string {
+  let reason = 'Interactive mode selection requires a TTY (stdin and stdout).';
+  if (reasonOptions?.json) {
+    reason = 'Interactive mode selection is disabled when --json is set.';
+  } else if (reasonOptions?.nonInteractive) {
+    reason = 'Interactive mode selection is disabled because --non-interactive is set.';
+  } else if (reasonOptions?.aborted) {
+    reason = 'Interactive mode selection ended without a valid selection.';
+  }
+
   return [
     '[hestiacp-mcp] Missing required --mode <basic|medium|pro|ultra> flag for `hestiacp-mcp init`.',
+    `[hestiacp-mcp] ${reason}`,
     '',
     formatAccessModesTable(),
     '',
@@ -309,18 +348,97 @@ function formatMissingModeError(): string {
     '  hestiacp-mcp init --mode pro',
     '  hestiacp-mcp init --mode ultra',
     '',
+    'Or run `hestiacp-mcp init` in an interactive TTY terminal to select a mode.',
     'Run `hestiacp-mcp init --help` for full option details.',
     '',
   ].join('\n');
 }
 
+export function formatInteractiveModePicker(): string {
+  const lines: string[] = [
+    'Select an access mode for HestiaCP MCP (HESTIACP_MODE):',
+    '',
+  ];
+
+  ACCESS_MODES.forEach((mode, index) => {
+    const spec = ACCESS_MODE_SPECS[mode];
+    const badge = spec.recommended ? ' [Recommended for sysadmins]' : '';
+    lines.push(`  ${index + 1}) ${spec.mode}${badge} - ${spec.label}`);
+    lines.push(`     Purpose: ${spec.purpose}`);
+    lines.push(`     Risk:    ${spec.riskProfile}`);
+    lines.push(`     For:     ${spec.recommendedFor}`);
+    lines.push('');
+  });
+
+  return lines.join('\n');
+}
+
+export function parseInteractiveModeChoice(raw: string): AccessMode | null {
+  const normalized = raw.trim().toLowerCase();
+  if (normalized.length === 0) {
+    return null;
+  }
+  const index = Number(normalized);
+  if (Number.isInteger(index) && index >= 1 && index <= ACCESS_MODES.length) {
+    return ACCESS_MODES[index - 1]!;
+  }
+  if (isAccessMode(normalized)) {
+    return normalized;
+  }
+  return null;
+}
+
+async function promptForAccessMode(options: {
+  readonly stdin: NodeJS.ReadableStream;
+  readonly writeStdout: (s: string) => void;
+  readonly writeStderr: (s: string) => void;
+}): Promise<AccessMode | null> {
+  options.writeStdout(`${formatInteractiveModePicker()}Enter choice [1-4 or mode name]: `);
+
+  const rl = createInterface({
+    input: options.stdin,
+    crlfDelay: Infinity,
+  });
+
+  let aborted = false;
+  const onSigint = () => {
+    aborted = true;
+    rl.close();
+  };
+  rl.once('SIGINT', onSigint);
+
+  try {
+    for await (const line of rl) {
+      if (aborted) {
+        return null;
+      }
+      const chosen = parseInteractiveModeChoice(line);
+      if (chosen) {
+        return chosen;
+      }
+      options.writeStderr(
+        `[hestiacp-mcp] Invalid selection "${line.trim()}". Enter 1, 2, 3, or 4 (or basic, medium, pro, ultra).\n`,
+      );
+      options.writeStdout('Enter choice [1-4 or mode name]: ');
+    }
+  } finally {
+    rl.removeListener('SIGINT', onSigint);
+    rl.close();
+  }
+
+  return null;
+}
+
 function formatInitHelp(): string {
   return [
     'Usage:',
-    '  hestiacp-mcp init --mode <basic|medium|pro|ultra> [--client claude|cursor|vscode|codex|generic] [--transport ssh|api] [--toolsets minimal|ops|all|dynamic|<list>] [--target <id>] [--json]',
+    '  hestiacp-mcp init [--mode <basic|medium|pro|ultra>] [--client claude|cursor|vscode|codex|generic] [--transport ssh|api] [--toolsets minimal|ops|all|dynamic|<list>] [--target <id>] [--non-interactive] [--json]',
     '',
-    'Required:',
-    '  --mode <mode>  Access mode: basic | medium | pro | ultra',
+    'Mode selection:',
+    '  --mode <mode>      Access mode: basic | medium | pro | ultra (pro recommended for sysadmins)',
+    '                     Mandatory in non-TTY, --json, or --non-interactive runs; when omitted in an',
+    '                     interactive TTY, init launches a numbered mode picker (1-4).',
+    '  --non-interactive  Disable the interactive TTY mode picker and fail closed if --mode is omitted',
     '',
     'Defaults:',
     '  --client     generic',
@@ -405,9 +523,61 @@ function formatHumanOutput(report: InitReport): string {
   return `${lines.join('\n')}\n`;
 }
 
+function emitInitReport(
+  parsed: ParsedInitArgs,
+  mode: AccessMode,
+  serverVersion: string,
+  writeStdout: (s: string) => void,
+): number {
+  const { toolsetsRaw, enabledToolsets } = resolveInitToolsets(
+    mode,
+    parsed.toolsetsExplicit ? parsed.toolsetsRaw : undefined,
+  );
+  const envPlaceholders = buildEnvPlaceholders(
+    mode,
+    parsed.transport,
+    toolsetsRaw,
+    parsed.targetId,
+  );
+  const mcpConfig = buildMcpClientConfig(parsed.client, parsed.targetId, envPlaceholders);
+  const serversFileSnippet = buildServersFileSnippet(
+    mode,
+    parsed.transport,
+    parsed.targetId,
+  );
+  const codexToml =
+    parsed.client === 'codex'
+      ? buildCodexToml(parsed.targetId, envPlaceholders)
+      : undefined;
+
+  const report: InitReport = {
+    ok: true,
+    serverVersion,
+    mode,
+    client: parsed.client,
+    transport: parsed.transport,
+    targetId: parsed.targetId,
+    toolsets: enabledToolsets,
+    toolsetsValue: toolsetsRaw,
+    envPlaceholders,
+    mcpConfig,
+    serversFileSnippet,
+    ...(codexToml ? { codexToml } : {}),
+  };
+
+  if (parsed.json) {
+    writeStdout(`${JSON.stringify(report, null, 2)}\n`);
+  } else {
+    writeStdout(formatHumanOutput(report));
+  }
+
+  return 0;
+}
+
 /**
  * Generates stdout-only MCP client and servers.json configuration snippets
- * without reading environment secrets, SSH keys, or writing files to disk.
+ * synchronously without reading environment secrets, SSH keys, or writing files to disk.
+ * Fails closed when --mode is omitted.
  */
 export function runInitCli(options: RunInitCliOptions): number {
   const writeStdout = options.stdout ?? ((s: string) => process.stdout.write(s));
@@ -428,47 +598,65 @@ export function runInitCli(options: RunInitCliOptions): number {
   }
 
   if (!parsed.mode) {
-    writeStderr(formatMissingModeError());
+    writeStderr(
+      formatMissingModeError({
+        nonInteractive: parsed.nonInteractive,
+        json: parsed.json,
+      }),
+    );
     return 1;
   }
 
-  const envPlaceholders = buildEnvPlaceholders(
-    parsed.mode,
-    parsed.transport,
-    parsed.toolsetsRaw,
-    parsed.targetId,
-  );
-  const mcpConfig = buildMcpClientConfig(parsed.client, parsed.targetId, envPlaceholders);
-  const serversFileSnippet = buildServersFileSnippet(
-    parsed.mode,
-    parsed.transport,
-    parsed.targetId,
-  );
-  const codexToml =
-    parsed.client === 'codex'
-      ? buildCodexToml(parsed.targetId, envPlaceholders)
-      : undefined;
+  return emitInitReport(parsed, parsed.mode, options.serverVersion, writeStdout);
+}
 
-  const report: InitReport = {
-    ok: true,
-    serverVersion: options.serverVersion,
-    mode: parsed.mode,
-    client: parsed.client,
-    transport: parsed.transport,
-    targetId: parsed.targetId,
-    toolsets: parsed.enabledToolsets,
-    toolsetsValue: parsed.toolsetsRaw,
-    envPlaceholders,
-    mcpConfig,
-    serversFileSnippet,
-    ...(codexToml ? { codexToml } : {}),
-  };
+/**
+ * Async init entrypoint supporting interactive TTY numbered mode selection when
+ * --mode is omitted in a TTY and neither --json nor --non-interactive is set.
+ * Fails closed with exit code 1 in non-TTY, --json, or --non-interactive contexts.
+ */
+export async function runInitCliAsync(options: RunInitCliAsyncOptions): Promise<number> {
+  const writeStdout = options.stdout ?? ((s: string) => process.stdout.write(s));
+  const writeStderr = options.stderr ?? ((s: string) => process.stderr.write(s));
 
-  if (parsed.json) {
-    writeStdout(`${JSON.stringify(report, null, 2)}\n`);
-  } else {
-    writeStdout(formatHumanOutput(report));
+  let parsed: ParsedInitArgs;
+  try {
+    parsed = parseInitArgs(options.argv);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    writeStderr(`[hestiacp-mcp] ${message}\n`);
+    return 1;
   }
 
-  return 0;
+  if (parsed.help) {
+    writeStdout(formatInitHelp());
+    return 0;
+  }
+
+  let selectedMode = parsed.mode;
+  if (!selectedMode) {
+    const isTty = options.isTTY ?? Boolean(process.stdin.isTTY && process.stdout.isTTY);
+    if (!isTty || parsed.json || parsed.nonInteractive) {
+      writeStderr(
+        formatMissingModeError({
+          nonInteractive: parsed.nonInteractive,
+          json: parsed.json,
+        }),
+      );
+      return 1;
+    }
+
+    const prompted = await promptForAccessMode({
+      stdin: options.stdin ?? process.stdin,
+      writeStdout,
+      writeStderr,
+    });
+    if (!prompted) {
+      writeStderr(formatMissingModeError({ aborted: true }));
+      return 1;
+    }
+    selectedMode = prompted;
+  }
+
+  return emitInitReport(parsed, selectedMode, options.serverVersion, writeStdout);
 }

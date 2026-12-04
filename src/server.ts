@@ -18,6 +18,7 @@ import {
   registerHostHygieneMutationTools,
   registerHostHygieneReadTools,
 } from './tools/host/hygiene.js';
+import { registerHostProUltraMutationTools } from './tools/host/pro-ultra-ops.js';
 import { registerHostTuningAdvisorTool } from './tools/host/tuning-advisor.js';
 import { registerHostMutationTools, registerHostReadTools } from './tools/host-ops.js';
 import { registerMetaTools } from './tools/meta-tools.js';
@@ -134,6 +135,7 @@ export function createHestiaMcpServer(options: CreateHestiaMcpServerOptions): Mc
     if (options.registry.getEffectiveSurfaceCapabilities().allowSystem) {
       registerHostMutationTools(mutationsServer, options.registry, executor);
     }
+    registerHostProUltraMutationTools(mutationsServer, options.registry, executor);
 
     registerMetaTools(taskAwareServer, options.registry, executor, {
       toolsetManager,
@@ -187,6 +189,7 @@ export function createHestiaMcpServer(options: CreateHestiaMcpServerOptions): Mc
       if (options.registry.getEffectiveSurfaceCapabilities().allowSystem) {
         registerHostMutationTools(taskAwareServer, options.registry, executor);
       }
+      registerHostProUltraMutationTools(taskAwareServer, options.registry, executor);
     }
     registerMetaTools(taskAwareServer, metaRegistry, executor);
     if (options.registry.isToolsetEnabled('toolkit')) {

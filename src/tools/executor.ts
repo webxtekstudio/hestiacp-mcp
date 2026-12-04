@@ -148,7 +148,7 @@ export interface ExecuteToolkitMutationInput {
   readonly toolName?: string;
   readonly scriptName: ToolkitScriptName;
   readonly args: readonly string[];
-  readonly risk: 'write' | 'system';
+  readonly risk: 'write' | 'destructive' | 'system';
   readonly longRunning?: boolean;
   readonly supportsJson?: boolean;
   readonly dryRun?: boolean;
@@ -1625,11 +1625,16 @@ export function createHestiaExecutor(options: CreateHestiaExecutorOptions): Hest
       const redactedArgs = input.args.map((arg) => redactText(arg, secrets));
       const allowedByRisk =
         (input.risk === 'write' && target.policy.allowWrite) ||
+        (input.risk === 'destructive' && target.policy.allowDestructive) ||
         (input.risk === 'system' && target.policy.allowSystem);
 
       if (!allowedByRisk) {
         const flagHint =
-          input.risk === 'write' ? 'HESTIACP_ALLOW_WRITE=true' : 'HESTIACP_ALLOW_SYSTEM=true';
+          input.risk === 'write'
+            ? 'HESTIACP_ALLOW_WRITE=true'
+            : input.risk === 'destructive'
+              ? 'HESTIACP_ALLOW_DESTRUCTIVE=true'
+              : 'HESTIACP_ALLOW_SYSTEM=true';
         const reason = `Toolkit script "${input.scriptName}" has risk "${input.risk}", which is denied by target "${target.id}" policy. Set ${flagHint} to opt in.`;
         recordAuditEventSafe({
           targetId: target.id,
@@ -1767,11 +1772,11 @@ export function createHestiaExecutor(options: CreateHestiaExecutorOptions): Hest
         ? target.policy.longRunningTimeoutMs
         : target.policy.timeoutMs;
       const highRiskBinding: OperationBinding | undefined =
-        input.risk === 'system'
+        input.risk === 'destructive' || input.risk === 'system'
           ? {
               targetId: target.id,
               commandName: `toolkit:${input.scriptName}`,
-              risk: 'system',
+              risk: input.risk,
               args: input.args,
             }
           : undefined;

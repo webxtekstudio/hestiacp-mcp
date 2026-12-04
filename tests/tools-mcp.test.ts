@@ -564,7 +564,7 @@ describe('HestiaCP MCP server and tools', () => {
     expect(names).toContain('hestia_add_web_domain_alias');
     expect(names).toContain('hestia_fix_web_permissions');
     expect(names).toContain('hestia_restic_export_tar');
-    expect(names).toContain('hestia_backup_retention_apply');
+    expect(names).not.toContain('hestia_backup_retention_apply');
     expect(names).toContain('hestia_wp_block_xmlrpc');
     expect(names).toContain('hestia_quarantine_docroot_artifacts');
     expect(names).not.toContain('hestia_wp_rotate_salts');
@@ -581,7 +581,7 @@ describe('HestiaCP MCP server and tools', () => {
     expect(names).not.toContain('hestia_host_ids_ban_control');
     expect(names).not.toContain('hestia_host_exim_queue_control');
     expect(names).not.toContain('hestia_host_maintenance_cleanup');
-    expect(listed.tools).toHaveLength(152);
+    expect(listed.tools).toHaveLength(151);
 
     const preview = await client.callTool({
       name: 'hestia_add_mail_account',
@@ -661,7 +661,7 @@ describe('HestiaCP MCP server and tools', () => {
 
     const listed = await client.listTools();
     const fullNames = listed.tools.map((tool) => tool.name);
-    expect(listed.tools).toHaveLength(208);
+    expect(listed.tools).toHaveLength(214);
     expect(fullNames).toEqual(
       expect.arrayContaining([
         'hestia_port_exposure_audit',
@@ -919,7 +919,7 @@ describe('HestiaCP MCP server and tools', () => {
     expect(minimalSurface.hostTools).toBe(0);
   });
 
-  it('matches hestia_get_capabilities surface.totalTools across minimal (41), dynamic (42), ops (89), default/basic (101), medium/allowWrite (152), pro (187), and ultra/full-optin (208)', async () => {
+  it('matches hestia_get_capabilities surface.totalTools across minimal (41), dynamic (42), ops (89), default/basic (101), medium/allowWrite (151), pro (190), and ultra/full-optin (214)', async () => {
     const defaultSetup = await setupConnectedClient();
     const defaultListed = await defaultSetup.client.listTools();
     const defaultCaps = await defaultSetup.client.callTool({
@@ -1056,7 +1056,7 @@ describe('HestiaCP MCP server and tools', () => {
     ).surface;
     expect(writeSurface.accessMode).toBe('medium');
     expect(writeSurface.totalTools).toBe(writeListed.tools.length);
-    expect(writeSurface.totalTools).toBe(152);
+    expect(writeSurface.totalTools).toBe(151);
     expect(writeSurface.hostReadTools).toBe(11);
     expect(writeSurface.hostMutationTools).toBe(1);
     expect(writeSurface.hostTools).toBe(12);
@@ -1091,10 +1091,10 @@ describe('HestiaCP MCP server and tools', () => {
     ).surface;
     expect(proSurface.accessMode).toBe('pro');
     expect(proSurface.totalTools).toBe(proListed.tools.length);
-    expect(proSurface.totalTools).toBe(187);
+    expect(proSurface.totalTools).toBe(190);
     expect(proSurface.hostReadTools).toBe(11);
-    expect(proSurface.hostMutationTools).toBe(6);
-    expect(proSurface.hostTools).toBe(17);
+    expect(proSurface.hostMutationTools).toBe(9);
+    expect(proSurface.hostTools).toBe(20);
     expect(proSurface.upgradeTools).toBe(3);
     expect(proSurface.readOnlySurfaceOnly).toBe(false);
 
@@ -1127,10 +1127,10 @@ describe('HestiaCP MCP server and tools', () => {
     ).surface;
     expect(fullSurface.accessMode).toBe('ultra');
     expect(fullSurface.totalTools).toBe(fullListed.tools.length);
-    expect(fullSurface.totalTools).toBe(208);
+    expect(fullSurface.totalTools).toBe(214);
     expect(fullSurface.hostReadTools).toBe(11);
-    expect(fullSurface.hostMutationTools).toBe(6);
-    expect(fullSurface.hostTools).toBe(17);
+    expect(fullSurface.hostMutationTools).toBe(11);
+    expect(fullSurface.hostTools).toBe(22);
     expect(fullSurface.upgradeTools).toBe(3);
     expect(fullSurface.readOnlySurfaceOnly).toBe(false);
 
