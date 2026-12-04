@@ -19,6 +19,8 @@ Fail-closed and read-only (`basic` mode) by default: zero shell interpolation, s
 
 ![hestiacp-mcp animated demo](./docs/assets/demo.gif)
 
+> Full HD with audio: [Product Overview (demo.mp4)](./docs/assets/demo.mp4) | [Architecture & Security Deep-Dive (demo-director-cut.mp4)](./docs/assets/demo-director-cut.mp4)
+
 ## Quick Start in 30 Seconds
 
 **Requirements:** Node.js `>= 22.0.0` (or `ghcr.io/webxtekstudio/hestiacp-mcp:1.2.2`), plus OpenSSH (`ssh`) with key auth or HestiaCP REST API credentials.
