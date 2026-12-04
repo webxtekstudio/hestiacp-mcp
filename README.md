@@ -24,7 +24,7 @@ Fail-closed and read-only (`basic` mode) by default: zero shell interpolation, s
 
 https://github.com/user-attachments/assets/b4456321-277a-4663-9d5d-572689b5b28e
 
-Direct files: [demo.mp4 (with voiceover)](https://github.com/webxtekstudio/hestiacp-mcp/blob/main/docs/assets/demo.mp4) | [demo-no-voice.mp4 (music only)](https://github.com/webxtekstudio/hestiacp-mcp/blob/main/docs/assets/demo-no-voice.mp4)
+Direct file: [demo.mp4 (Full HD with voiceover)](https://github.com/webxtekstudio/hestiacp-mcp/blob/main/docs/assets/demo.mp4)
 
 </details>
 
