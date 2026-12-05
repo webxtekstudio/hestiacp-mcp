@@ -90,7 +90,8 @@ jobs:
                 nftables \
                 openssl \
                 curl \
-                ca-certificates
+                ca-certificates \
+                git
               if ! command -v sudo >/dev/null 2>&1; then
                 if [ "$EXPECTED_SUDO" = "sudo-rs" ]; then
                   apt-get install -y -qq --no-install-recommends sudo-rs || apt-get install -y -qq --no-install-recommends sudo
@@ -216,10 +217,14 @@ jobs:
             cat > /etc/sudoers.d/hestiacp-mcp
             chown root:root /etc/sudoers.d/hestiacp-mcp
             chmod 0440 /etc/sudoers.d/hestiacp-mcp
-            PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" visudo -cf /etc/sudoers.d/hestiacp-mcp
+            if PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" command -v visudo >/dev/null 2>&1; then
+              PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" visudo -cf /etc/sudoers.d/hestiacp-mcp
+            else
+              echo "visudo not installed in this distro; skipping visudo -cf check."
+            fi
           ' < "$SUDOERS_LOCAL"
 
-      - name: Run live MCP platform compatibility runner (direct + sudo)
+      - name: Run live MCP platform compatibility runner (direct + sudo + stub fixture)
         shell: bash
         run: |
           set -euo pipefail
@@ -231,6 +236,7 @@ jobs:
             --key "${{ env.SSH_KEY_PATH }}" \
             --known-hosts "${{ env.SSH_KNOWN_HOSTS_PATH }}" \
             --modes direct,sudo \
+            --stub-fixture \
             --distro "${{ matrix.image }}"
 
       - name: Cleanup container and temporary SSH material

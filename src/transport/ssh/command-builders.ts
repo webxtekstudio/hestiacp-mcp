@@ -1295,18 +1295,22 @@ export function deriveControlMasterPaths(
   target: SshTargetConfig,
   baseTmpDir: string = tmpdir(),
 ): { readonly dir: string; readonly socketPath: string } {
-  const effectiveBase =
-    baseTmpDir.length > 44 && process.platform !== 'win32' && baseTmpDir.startsWith('/')
-      ? '/tmp'
-      : baseTmpDir;
   const uidSuffix = typeof process.getuid === 'function' ? String(process.getuid()) : 'u';
-  const dirName = effectiveBase.length > 34 ? 'h' : `hmcp-${uidSuffix}`;
+  const dirName = `hmcp-${uidSuffix}`;
+  const candidateDir = path.join(baseTmpDir, dirName);
+  const needsTmpFallback =
+    process.platform !== 'win32' &&
+    baseTmpDir.startsWith('/') &&
+    candidateDir.length + 1 + 9 > MAX_CONTROL_SOCKET_PATH_CHARS;
+  const effectiveBase = needsTmpFallback ? '/tmp' : baseTmpDir;
   const dir = path.join(effectiveBase, dirName);
   const hash = createHash('sha256')
-    .update(`${target.id}\0${target.user}\0${target.host}\0${target.port}`)
+    .update(
+      `${target.id}\0${target.user}\0${target.host}\0${target.port}\0${target.privateKeyPath ?? ''}\0${target.knownHostsPath ?? ''}\0${target.strictHostKeyChecking}`,
+    )
     .digest('hex');
 
-  const availableNameChars = Math.max(10, MAX_CONTROL_SOCKET_PATH_CHARS - dir.length - 1);
+  const availableNameChars = Math.max(9, MAX_CONTROL_SOCKET_PATH_CHARS - dir.length - 1);
   const hashLen = Math.max(6, Math.min(16, availableNameChars - 3));
   const socketPath = path.join(dir, `cm-${hash.slice(0, hashLen)}`);
   return { dir, socketPath };
@@ -1326,7 +1330,6 @@ export function ensureControlMasterSocketPath(
   }
 
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  chmodSync(dir, 0o700);
   const stat = lstatSync(dir);
   if (stat.isSymbolicLink() || !stat.isDirectory()) {
     throw new Error('SSH ControlMaster socket directory is not a regular directory.');
@@ -1334,6 +1337,7 @@ export function ensureControlMasterSocketPath(
   if (typeof process.getuid === 'function' && stat.uid !== process.getuid()) {
     throw new Error('SSH ControlMaster socket directory has unexpected owner.');
   }
+  chmodSync(dir, 0o700);
 
   return socketPath;
 }

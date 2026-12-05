@@ -149,7 +149,9 @@ export class SshHestiaTransport implements HestiaTransport {
   }
 
   private runWithPolicy(
-    sshArgv: readonly string[],
+    sshArgvOrBuilder:
+      | readonly string[]
+      | ((attemptTimeoutMs: number) => readonly string[]),
     options: SshRunnerOptions,
     allowRetry: boolean,
   ): Promise<SshProcessResult> {
@@ -157,9 +159,6 @@ export class SshHestiaTransport implements HestiaTransport {
       this.controlMasterUsed = true;
     }
     const effectiveSignal = options.signal ?? getCurrentAbortSignal();
-    const runnerOptions: SshRunnerOptions = effectiveSignal
-      ? { ...options, signal: effectiveSignal }
-      : options;
     return runWithSshRetryPolicy({
       semaphore: this.semaphore,
       targetId: this.targetId,
@@ -167,7 +166,25 @@ export class SshHestiaTransport implements HestiaTransport {
       timeoutMs: options.timeoutMs,
       allowRetry,
       ...(effectiveSignal ? { signal: effectiveSignal } : {}),
-      run: () => this.runner('ssh', sshArgv, runnerOptions),
+      run: (remainingTimeoutMs) => {
+        const attemptConnectTimeoutSec = Math.max(
+          1,
+          Math.min(60, Math.ceil(remainingTimeoutMs / 1000)),
+        );
+        const baseArgv =
+          typeof sshArgvOrBuilder === 'function'
+            ? sshArgvOrBuilder(remainingTimeoutMs)
+            : sshArgvOrBuilder;
+        const attemptArgv = baseArgv.map((arg) =>
+          arg.startsWith('ConnectTimeout=')
+            ? `ConnectTimeout=${attemptConnectTimeoutSec}`
+            : arg,
+        );
+        const attemptRunnerOptions: SshRunnerOptions = effectiveSignal
+          ? { ...options, timeoutMs: remainingTimeoutMs, signal: effectiveSignal }
+          : { ...options, timeoutMs: remainingTimeoutMs };
+        return this.runner('ssh', attemptArgv, attemptRunnerOptions);
+      },
     });
   }
 
@@ -215,17 +232,17 @@ export class SshHestiaTransport implements HestiaTransport {
     readonly signal?: AbortSignal;
   }): Promise<ExecutionResult> {
     const startedAt = Date.now();
-    const sshArgv = buildSshArgv(
-      this.target,
-      options.remoteCommand,
-      options.timeoutMs,
-      this.controlPath,
-    );
 
     try {
       const effectiveSignal = options.signal ?? getCurrentAbortSignal();
       const result = await this.runWithPolicy(
-        sshArgv,
+        (attemptTimeoutMs) =>
+          buildSshArgv(
+            this.target,
+            options.remoteCommand,
+            attemptTimeoutMs,
+            this.controlPath,
+          ),
         {
           timeoutMs: options.timeoutMs,
           maxOutputBytes: options.maxOutputBytes,
@@ -359,13 +376,13 @@ export class SshHestiaTransport implements HestiaTransport {
       this.getCachedProfileIfFresh(),
       this.target.binDir,
     );
-    const sshArgv = buildSshArgv(this.target, command, request.timeoutMs, this.controlPath);
     const startedAt = Date.now();
     const targetSecrets = collectTargetSecrets(this.target);
 
     try {
       const result = await this.runWithPolicy(
-        sshArgv,
+        (attemptTimeoutMs) =>
+          buildSshArgv(this.target, command, attemptTimeoutMs, this.controlPath),
         {
           timeoutMs: request.timeoutMs,
           maxOutputBytes: request.maxOutputBytes,
@@ -606,9 +623,18 @@ export class SshHestiaTransport implements HestiaTransport {
       this.target.sshExecMode,
       this.getCachedProfileIfFresh(),
     );
+    let remoteCommand = command;
+    if (command.includes('set -euo pipefail') && !command.startsWith('bash ')) {
+      // Allow '\n' in multi-line host scripts while rejecting NUL and other control chars.
+      // eslint-disable-next-line no-control-regex
+      if (/[\x00-\x09\x0b-\x1f\x7f]/.test(command)) {
+        throw new Error('Host mutation command contains forbidden control characters.');
+      }
+      remoteCommand = `bash -euo pipefail -c '${command.replaceAll("'", "'\\''")}'`;
+    }
     return this.runRemoteAndFormat({
       commandLabel,
-      remoteCommand: command,
+      remoteCommand,
       timeoutMs: request.timeoutMs,
       maxOutputBytes: boundedBytes,
       extraSecrets: collectTargetSecrets(this.target),

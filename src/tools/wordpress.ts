@@ -456,6 +456,11 @@ export function registerWordpressMutationTools(
           targetId,
           dryRun,
           canonicalArgs: [argCheck.user, argCheck.domain, ...(aliases ?? [])],
+          scope: {
+            user: argCheck.user,
+            domain: argCheck.domain,
+            ...(aliases !== undefined ? { aliases } : {}),
+          },
           checkTargetUnsupported: (target) =>
             target.transport === 'ssh' && target.sshExecMode === 'sudo'
               ? {
@@ -515,6 +520,10 @@ export function registerWordpressMutationTools(
           confirm,
           confirmationToken,
           canonicalArgs: [argCheck.user, argCheck.domain],
+          scope: {
+            user: argCheck.user,
+            domain: argCheck.domain,
+          },
           checkTargetUnsupported: (target) =>
             target.transport === 'ssh' && target.sshExecMode === 'sudo'
               ? {

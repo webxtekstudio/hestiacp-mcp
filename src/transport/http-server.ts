@@ -1,9 +1,10 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { BlockList, isIP } from 'node:net';
 import {
+  createMcpHandler,
   validateHostHeader,
   validateOriginHeader,
-  WebStandardStreamableHTTPServerTransport,
   type McpServer,
 } from '@modelcontextprotocol/server';
 import { redactError, redactText } from '../security/redact.js';
@@ -27,6 +28,7 @@ export interface HttpMcpServerOptions {
   readonly port?: number;
   readonly authToken: string;
   readonly allowedOrigins?: readonly string[];
+  readonly trustedProxies?: readonly string[];
   readonly requestTimeoutMs?: number;
   readonly maxConcurrentRequests?: number;
   readonly authFailureMaxAttempts?: number;
@@ -364,6 +366,7 @@ function buildWebRequest(
   requestPathAndQuery: string,
   fallbackHost: string,
   body: Uint8Array,
+  signal?: AbortSignal,
 ): Request {
   const headers = new Headers();
   for (const [key, value] of Object.entries(req.headers)) {
@@ -388,6 +391,7 @@ function buildWebRequest(
     method,
     headers,
     body: hasBody ? new Uint8Array(body) : undefined,
+    ...(signal ? { signal } : {}),
   });
 }
 
@@ -494,11 +498,136 @@ function buildCorsHeaders(originHeader: string | undefined): Record<string, stri
   }
   return {
     'Access-Control-Allow-Origin': originHeader,
-    'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'Authorization, Content-Type, Accept, Mcp-Session-Id, Last-Event-ID',
+    'Access-Control-Allow-Methods': 'POST, OPTIONS',
+    'Access-Control-Allow-Headers':
+      'Authorization, Content-Type, Accept, MCP-Protocol-Version, Mcp-Method, Mcp-Name',
     'Access-Control-Expose-Headers': 'Mcp-Session-Id',
     Vary: 'Origin',
   };
+}
+
+function normalizeIpAddress(rawIp: string | undefined): string {
+  if (typeof rawIp !== 'string') {
+    return 'unknown';
+  }
+  const trimmed = rawIp.trim();
+  if (trimmed.length === 0) {
+    return 'unknown';
+  }
+  if (trimmed.toLowerCase().startsWith('::ffff:')) {
+    const mappedV4 = trimmed.slice(7);
+    if (isIP(mappedV4) === 4) {
+      return mappedV4;
+    }
+  }
+  return trimmed;
+}
+
+export function buildTrustedProxyBlockList(
+  trustedProxies?: readonly string[],
+): BlockList | undefined {
+  if (!trustedProxies || trustedProxies.length === 0) {
+    return undefined;
+  }
+  const blockList = new BlockList();
+  for (const rawEntry of trustedProxies) {
+    const entry = rawEntry.trim();
+    if (entry.length === 0) {
+      throw new Error('Invalid empty entry in trustedProxies.');
+    }
+    if (entry.includes('/')) {
+      const parts = entry.split('/');
+      if (parts.length !== 2) {
+        throw new Error(`Invalid CIDR entry "${entry}" in trustedProxies.`);
+      }
+      const ipPart = parts[0]!;
+      const prefixPart = parts[1]!;
+      const ipVersion = isIP(ipPart);
+      if (ipVersion === 0 || !/^[0-9]+$/.test(prefixPart)) {
+        throw new Error(`Invalid CIDR entry "${entry}" in trustedProxies.`);
+      }
+      const prefix = Number(prefixPart);
+      const maxPrefix = ipVersion === 4 ? 32 : 128;
+      if (!Number.isInteger(prefix) || prefix < 0 || prefix > maxPrefix) {
+        throw new Error(`Invalid CIDR prefix "${entry}" in trustedProxies.`);
+      }
+      blockList.addSubnet(ipPart, prefix, ipVersion === 4 ? 'ipv4' : 'ipv6');
+      continue;
+    }
+
+    const ipVersion = isIP(entry);
+    if (ipVersion === 0) {
+      throw new Error(`Invalid IP address "${entry}" in trustedProxies.`);
+    }
+    const normalized = normalizeIpAddress(entry);
+    const normalizedVersion = isIP(normalized);
+    blockList.addAddress(normalized, normalizedVersion === 4 ? 'ipv4' : 'ipv6');
+  }
+  return blockList;
+}
+
+export function resolveClientIpForRateLimit(
+  req: IncomingMessage,
+  trustedProxyBlockList: BlockList | undefined,
+):
+  | { readonly ok: true; readonly clientIp: string }
+  | { readonly ok: false; readonly statusCode: 400; readonly message: string } {
+  const peerIp = normalizeIpAddress(req.socket?.remoteAddress);
+  if (!trustedProxyBlockList) {
+    return { ok: true, clientIp: peerIp };
+  }
+
+  const peerVersion = isIP(peerIp);
+  const isTrustedPeer =
+    peerVersion === 4
+      ? trustedProxyBlockList.check(peerIp, 'ipv4')
+      : peerVersion === 6
+        ? trustedProxyBlockList.check(peerIp, 'ipv6')
+        : false;
+  if (!isTrustedPeer) {
+    return { ok: true, clientIp: peerIp };
+  }
+
+  const rawXff = req.headers['x-forwarded-for'];
+  if (rawXff === undefined) {
+    return {
+      ok: false,
+      statusCode: 400,
+      message: 'Bad Request: missing X-Forwarded-For header from trusted proxy',
+    };
+  }
+  if (Array.isArray(rawXff)) {
+    if (rawXff.length !== 1) {
+      return {
+        ok: false,
+        statusCode: 400,
+        message: 'Bad Request: multiple X-Forwarded-For headers are not permitted',
+      };
+    }
+  }
+  const singleXff = (Array.isArray(rawXff) ? rawXff[0]! : rawXff).trim();
+  if (singleXff.length === 0) {
+    return {
+      ok: false,
+      statusCode: 400,
+      message: 'Bad Request: empty X-Forwarded-For header from trusted proxy',
+    };
+  }
+  if (singleXff.includes(',')) {
+    return {
+      ok: false,
+      statusCode: 400,
+      message: 'Bad Request: X-Forwarded-For must contain a single client IP',
+    };
+  }
+  if (isIP(singleXff) === 0) {
+    return {
+      ok: false,
+      statusCode: 400,
+      message: 'Bad Request: invalid IP address in X-Forwarded-For header',
+    };
+  }
+  return { ok: true, clientIp: normalizeIpAddress(singleXff) };
 }
 
 interface AuthFailureEntry {
@@ -509,7 +638,7 @@ interface AuthFailureEntry {
 
 /**
  * Starts a fail-closed, stateless Streamable HTTP MCP server using Node's built-in HTTP server
- * and `@modelcontextprotocol/server`'s `WebStandardStreamableHTTPServerTransport`.
+ * and `@modelcontextprotocol/server`'s `createMcpHandler` (supporting both 2025-11-25 and 2026-07-28).
  */
 export async function startHttpMcpServer(
   options: HttpMcpServerOptions,
@@ -542,6 +671,8 @@ export async function startHttpMcpServer(
     throw new Error(`Invalid maxConcurrentRequests: ${String(options.maxConcurrentRequests)}`);
   }
 
+  const trustedProxyBlockList = buildTrustedProxyBlockList(options.trustedProxies);
+
   const authFailureMaxAttempts =
     options.authFailureMaxAttempts ?? DEFAULT_HTTP_AUTH_FAILURE_LIMIT;
   const authFailureWindowMs =
@@ -553,7 +684,7 @@ export async function startHttpMcpServer(
   const expectedTokenDigest = createHash('sha256').update(authToken, 'utf8').digest();
   const allowedHostnames = buildAllowedHostnames(host);
   const originAllowlist = buildAllowedOrigins(host, options.allowedOrigins);
-  const activeCloseHooks = new Set<() => Promise<void>>();
+  const activeControllers = new Set<AbortController>();
   const authFailuresByIp = new Map<string, AuthFailureEntry>();
   let inFlightRequests = 0;
   let closing = false;
@@ -561,6 +692,21 @@ export async function startHttpMcpServer(
   const logSafe = (line: string) => {
     options.logger?.(redactText(line, [authToken]));
   };
+
+  const mcpHandler = createMcpHandler(
+    () => {
+      const mcpServer = options.createServer();
+      disableTasksForStatelessHttp(mcpServer);
+      return mcpServer;
+    },
+    {
+      legacy: 'stateless',
+      maxRequestBodySize: MAX_HTTP_REQUEST_BODY_BYTES,
+      onerror: (err) => {
+        logSafe(`HTTP MCP handler error: ${redactError(err, [authToken])}`);
+      },
+    },
+  );
 
   const pruneExpiredAuthFailures = (now: number) => {
     if (authFailuresByIp.size < MAX_TRACKED_AUTH_FAILURE_IPS) {
@@ -639,14 +785,21 @@ export async function startHttpMcpServer(
           res.setHeader(key, value);
         }
       } else {
-        res.setHeader('Allow', 'GET, POST, DELETE, OPTIONS');
+        res.setHeader('Allow', 'POST, OPTIONS');
         res.setHeader('Vary', 'Origin');
       }
       res.end();
       return;
     }
 
-    const clientIp = req.socket?.remoteAddress || 'unknown';
+    const clientIpResult = resolveClientIpForRateLimit(req, trustedProxyBlockList);
+    if (!clientIpResult.ok) {
+      logSafe(`Rejected /mcp request due to invalid proxy forwarding header (${clientIpResult.message}).`);
+      sendJsonRpcError(res, clientIpResult.statusCode, -32600, clientIpResult.message, corsHeaders);
+      return;
+    }
+
+    const clientIp = clientIpResult.clientIp;
     const now = Date.now();
     const existingFailure = authFailuresByIp.get(clientIp);
     if (existingFailure && existingFailure.blockedUntil > now) {
@@ -694,10 +847,10 @@ export async function startHttpMcpServer(
       authFailuresByIp.delete(clientIp);
     }
 
-    if (method !== 'POST' && method !== 'GET' && method !== 'DELETE') {
+    if (method !== 'POST') {
       sendJsonRpcError(res, 405, -32000, 'Method not allowed', {
         ...(corsHeaders ?? {}),
-        Allow: 'GET, POST, DELETE, OPTIONS',
+        Allow: 'POST, OPTIONS',
       });
       return;
     }
@@ -713,63 +866,87 @@ export async function startHttpMcpServer(
 
     inFlightRequests += 1;
     try {
-      let bodyBuffer: Uint8Array = new Uint8Array(0);
-      if (method === 'POST') {
-        const bodyResult = await readBoundedBody(req, MAX_HTTP_REQUEST_BODY_BYTES);
-        if (!bodyResult.ok) {
-          if (bodyResult.statusCode === 413) {
-            await drainOversizedRequest(
-              req,
-              bodyResult.bytesRead ?? 0,
-              bodyResult.declaredLength,
-            );
-            sendJsonRpcError(res, 413, -32000, bodyResult.message, {
-              ...(corsHeaders ?? {}),
-              Connection: 'close',
-            });
-            return;
-          }
-          sendJsonRpcError(res, bodyResult.statusCode, -32700, bodyResult.message, corsHeaders);
+      const bodyResult = await readBoundedBody(req, MAX_HTTP_REQUEST_BODY_BYTES);
+      if (!bodyResult.ok) {
+        if (bodyResult.statusCode === 413) {
+          await drainOversizedRequest(
+            req,
+            bodyResult.bytesRead ?? 0,
+            bodyResult.declaredLength,
+          );
+          sendJsonRpcError(res, 413, -32000, bodyResult.message, {
+            ...(corsHeaders ?? {}),
+            Connection: 'close',
+          });
           return;
         }
-        bodyBuffer = bodyResult.body;
+        sendJsonRpcError(res, bodyResult.statusCode, -32700, bodyResult.message, corsHeaders);
+        return;
       }
 
       const fallbackHost = `${formatHostForUrl(host)}:${boundPort}`;
+      const ac = new AbortController();
+      let timedOut = false;
+      const onResClose = () => {
+        if (!res.writableFinished && !res.writableEnded && !ac.signal.aborted) {
+          ac.abort(new Error('Client disconnected'));
+        }
+      };
+      res.on('close', onResClose);
+      const timeoutTimer = setTimeout(() => {
+        timedOut = true;
+        if (!ac.signal.aborted) {
+          ac.abort(new Error('Request execution timeout'));
+        }
+      }, normalizedRequestTimeoutMs);
+      timeoutTimer.unref?.();
+
+      activeControllers.add(ac);
       const webRequest = buildWebRequest(
         req,
         `${parsedUrl.pathname}${parsedUrl.search}`,
         fallbackHost,
-        bodyBuffer,
+        bodyResult.body,
+        ac.signal,
       );
 
-      const mcpServer = options.createServer();
-      disableTasksForStatelessHttp(mcpServer);
-      const transport = new WebStandardStreamableHTTPServerTransport({
-        sessionIdGenerator: undefined,
-        maxRequestBodySize: MAX_HTTP_REQUEST_BODY_BYTES,
-      });
-
-      const closeExchange = async () => {
-        await transport.close().catch(() => {});
-        await mcpServer.close().catch(() => {});
-      };
-      activeCloseHooks.add(closeExchange);
-
       try {
-        await mcpServer.connect(transport);
-        const webResponse = await transport.handleRequest(webRequest);
+        const webResponse = await mcpHandler.fetch(webRequest);
+        if (timedOut && !res.headersSent) {
+          await webResponse.body?.cancel().catch(() => {});
+          sendJsonRpcError(
+            res,
+            504,
+            -32000,
+            'Gateway Timeout: request execution exceeded timeout',
+            corsHeaders,
+          );
+          return;
+        }
         await writeWebResponseToNode(webResponse, res, corsHeaders);
       } catch (error) {
-        logSafe(`HTTP MCP request failed: ${redactError(error, [authToken])}`);
-        if (!res.headersSent) {
-          sendJsonRpcError(res, 500, -32603, 'Internal server error', corsHeaders);
-        } else if (!res.destroyed && !res.writableEnded) {
-          res.end();
+        if (timedOut && !res.headersSent) {
+          sendJsonRpcError(
+            res,
+            504,
+            -32000,
+            'Gateway Timeout: request execution exceeded timeout',
+            corsHeaders,
+          );
+        } else if (ac.signal.aborted && (res.destroyed || res.writableEnded)) {
+          // Client closed connection prematurely; nothing left to write.
+        } else {
+          logSafe(`HTTP MCP request failed: ${redactError(error, [authToken])}`);
+          if (!res.headersSent) {
+            sendJsonRpcError(res, 500, -32603, 'Internal server error', corsHeaders);
+          } else if (!res.destroyed && !res.writableEnded) {
+            res.end();
+          }
         }
       } finally {
-        activeCloseHooks.delete(closeExchange);
-        await closeExchange();
+        activeControllers.delete(ac);
+        clearTimeout(timeoutTimer);
+        res.off('close', onResClose);
       }
     } finally {
       inFlightRequests -= 1;
@@ -824,7 +1001,12 @@ export async function startHttpMcpServer(
         return;
       }
       closing = true;
-      await Promise.allSettled([...activeCloseHooks].map((fn) => fn()));
+      for (const ac of activeControllers) {
+        if (!ac.signal.aborted) {
+          ac.abort(new Error('HTTP MCP server is shutting down'));
+        }
+      }
+      await mcpHandler.close().catch(() => {});
       httpServer.closeIdleConnections?.();
       httpServer.closeAllConnections?.();
       await new Promise<void>((resolve, reject) => {

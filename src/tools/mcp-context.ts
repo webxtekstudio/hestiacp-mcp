@@ -129,7 +129,7 @@ export function buildExecutorMcpContext(
       : undefined);
 
   return {
-    clientSupportsElicitation: clientSupportsFormElicitation(server, ctx),
+    clientSupportsElicitation: !isTask && clientSupportsFormElicitation(server, ctx),
     ...(isTask ? { isTask: true } : {}),
     ...(signal ? { signal } : {}),
     ...(inputResponses ? { inputResponses } : {}),

@@ -98,23 +98,21 @@ export function createHestiaMcpServer(options: CreateHestiaMcpServerOptions): Mc
     },
   );
 
-  const logBridge = new McpLogBridge(server, { registry: options.registry });
-  const executorLogBridge: ExecutorLogBridge = {
-    log: (level, logger, data) => {
-      void logBridge.log(level, data, logger);
-    },
-  };
-
-  const executor: HestiaExecutor =
-    options.sharedExecutor ??
-    createHestiaExecutor({
+  let executor: HestiaExecutor;
+  if (options.sharedExecutor) {
+    executor = options.sharedExecutor;
+  } else {
+    const logBridge = new McpLogBridge(server, { registry: options.registry });
+    const executorLogBridge: ExecutorLogBridge = {
+      log: (level, logger, data) => {
+        void logBridge.log(level, data, logger);
+      },
+    };
+    executor = createHestiaExecutor({
       registry: options.registry,
       transportFactory: options.transportFactory,
       logBridge: executorLogBridge,
     });
-
-  if (options.sharedExecutor) {
-    executor.setLogBridge?.(executorLogBridge);
   }
 
   const closeExecutorOnServerClose =
@@ -254,8 +252,6 @@ export function createHestiaMcpServer(options: CreateHestiaMcpServerOptions): Mc
     taskManager?.close();
     if (closeExecutorOnServerClose) {
       void executor.close();
-    } else if (options.sharedExecutor) {
-      executor.setLogBridge?.(undefined);
     }
     previousOnClose?.();
   };

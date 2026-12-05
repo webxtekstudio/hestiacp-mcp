@@ -1,6 +1,7 @@
 import { getHestiaExitCode } from '../catalog/exit-codes.js';
 import { getCommand } from '../catalog/query.js';
 import type { ApiTargetConfig } from '../config/env.js';
+import { isDomainAllowedByScope, isUserAllowedByScope } from '../security/policy.js';
 import { collectTargetSecrets, redactError, redactText } from '../security/redact.js';
 import type { DiagnosticLogId } from '../security/types.js';
 import { validateArgValue } from '../security/validators.js';
@@ -185,6 +186,19 @@ export class UnsafeJsonKeyError extends Error {
   }
 }
 
+/**
+ * Error thrown when an HTTP 2xx HestiaCP API response lacks a valid numeric Hestia-Exit-Code header.
+ */
+export class MissingHestiaExitCodeError extends Error {
+  constructor(status: number, rawHeader: string | null) {
+    const detail = rawHeader === null ? 'missing' : 'malformed';
+    super(
+      `Missing or malformed Hestia-Exit-Code header on HTTP 2xx response (status ${status}, header ${detail}).`,
+    );
+    this.name = 'MissingHestiaExitCodeError';
+  }
+}
+
 function isLoopbackHostname(hostname: string): boolean {
   const normalized = hostname.toLowerCase();
   return (
@@ -326,6 +340,11 @@ async function readStreamWithCap(
           : new Error('HestiaCP API request aborted.');
       }
       const { done, value } = await reader.read();
+      if (signal?.aborted) {
+        throw signal.reason instanceof Error
+          ? signal.reason
+          : new Error('HestiaCP API request aborted.');
+      }
       if (done) {
         break;
       }
@@ -372,10 +391,16 @@ function parseHestiaExitCode(response: Response): number {
   if (headerValue !== null) {
     const trimmed = headerValue.trim();
     if (/^[0-9]+$/.test(trimmed)) {
-      return Number(trimmed);
+      const parsed = Number(trimmed);
+      if (Number.isSafeInteger(parsed)) {
+        return parsed;
+      }
     }
   }
-  return response.ok ? 0 : response.status || 1;
+  if (response.ok) {
+    throw new MissingHestiaExitCodeError(response.status, headerValue);
+  }
+  return response.status || 1;
 }
 
 function looksLikeJsonPayload(text: string, contentType: string | null): boolean {
@@ -390,7 +415,12 @@ function looksLikeJsonPayload(text: string, contentType: string | null): boolean
 }
 
 function isNonRetryableApiError(err: unknown, timedOut: boolean, externalSignal?: AbortSignal): boolean {
-  if (timedOut || externalSignal?.aborted || err instanceof UnsafeJsonKeyError) {
+  if (
+    timedOut ||
+    externalSignal?.aborted ||
+    err instanceof UnsafeJsonKeyError ||
+    err instanceof MissingHestiaExitCodeError
+  ) {
     return true;
   }
   const msg = err instanceof Error ? err.message : String(err);
@@ -574,7 +604,19 @@ export class ApiHestiaTransport implements HestiaTransport {
             await delayMs(Math.min(100, Math.max(15, Math.floor(budgetLeft / 4))), externalSignal);
             continue;
           }
-          throw new Error(redactError(err, extraSecrets));
+          const redactedMessage = redactError(err, extraSecrets);
+          if (
+            !isRead &&
+            (timedOut ||
+              externalSignal?.aborted ||
+              controller.signal.aborted ||
+              (err instanceof Error && err.name === 'AbortError'))
+          ) {
+            throw new Error(
+              `Outcome uncertain: remote mutation may have executed before timeout/cancellation (${redactedMessage})`,
+            );
+          }
+          throw new Error(redactedMessage);
         } finally {
           clearTimeout(timer);
           externalSignal?.removeEventListener('abort', onExternalAbort);
@@ -614,6 +656,17 @@ export class ApiHestiaTransport implements HestiaTransport {
       throw new Error(`INVALID_ARGUMENTS: ${reason}`);
     }
     const validatedDomain = domainCheck.value;
+
+    if (
+      this.target.policy.allowedDomains !== undefined &&
+      !isDomainAllowedByScope(validatedDomain, this.target.policy.allowedDomains)
+    ) {
+      const err = new Error(
+        `SCOPE_DENIED: Domain "${validatedDomain}" is outside allowedDomains scope on target "${this.targetId}".`,
+      ) as Error & { reasonCode?: string };
+      err.reasonCode = 'SCOPE_DENIED';
+      throw err;
+    }
 
     const logCommandName =
       request.logId === 'domain-access'
@@ -674,6 +727,15 @@ export class ApiHestiaTransport implements HestiaTransport {
         };
       }
       owner = ownerCheck.value;
+    }
+
+    const userAllowed = isUserAllowedByScope(this.target.policy, owner, false);
+    if (!userAllowed.ok) {
+      const err = new Error(`SCOPE_DENIED: ${userAllowed.reason}`) as Error & {
+        reasonCode?: string;
+      };
+      err.reasonCode = 'SCOPE_DENIED';
+      throw err;
     }
 
     const args = [owner, validatedDomain, String(boundedLines)];

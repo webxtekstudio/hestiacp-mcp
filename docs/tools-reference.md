@@ -147,7 +147,7 @@ Typed, shell-safe SSH tools for general Linux host administration, hygiene, guid
 Registered **only** when `HESTIACP_OVERLAY_DIR` defines at least one custom command (`commands.json`) or read-only status file (`status-files.json`):
 
 - `hestia_list_overlay_commands`: List administrator-defined custom commands from `commands.json` (read-only).
-- `hestia_run_overlay_command`: Execute an allowlisted custom command from `commands.json` over SSH only, enforcing the command's configured `risk` tier, optional `dryRun` preview, RBAC scoping, and human confirmation/elicitation for `destructive` or `system` commands. Overlay binaries are forbidden from shadowing `v-*` binaries, catalog/blocked/toolkit commands, `/usr/local/hestia/bin/`, or OS shells/interpreters.
+- `hestia_run_overlay_command`: Execute an allowlisted custom command from `commands.json` over SSH only, enforcing the command's configured `risk` tier, optional `dryRun` preview, and human confirmation/elicitation for `destructive` or `system` commands. Fails closed with `SCOPE_DENIED` whenever target RBAC user or domain scope restrictions (`allowedUsers`, `deniedUsers`, `allowedDomains`, or `protectAdminUser`) are active, because overlay definitions have no declared subject scope. Overlay binaries are forbidden from shadowing `v-*` binaries, catalog/blocked/toolkit commands, `/usr/local/hestia/bin/`, or OS shells/interpreters.
 - `hestia_read_overlay_status`: Read a bounded (`maxBytes`) status or log summary file declared in `status-files.json` with automatic secret redaction.
 
 ---

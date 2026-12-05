@@ -584,6 +584,9 @@ describe('v1.3.0 security, RBAC scoping, resilience, and fuzz checks', () => {
         valid: true,
         checked: 5,
         checkedCount: 5,
+        startsAtGenesis: true,
+        partialChain: false,
+        status: 'valid_complete',
       });
 
       // Tampering detection
@@ -622,6 +625,9 @@ describe('v1.3.0 security, RBAC scoping, resilience, and fuzz checks', () => {
         valid: true,
         checked: 6,
         checkedCount: 6,
+        startsAtGenesis: true,
+        partialChain: false,
+        status: 'valid_complete',
       });
 
       // Refuse rotation if backup .1 is a symlink

@@ -512,10 +512,10 @@ describe('Stateless Streamable HTTP MCP Transport', () => {
       'https://trusted.example.test:8443',
     );
     expect(okPreflight.headers.get('access-control-allow-methods')).toBe(
-      'GET, POST, DELETE, OPTIONS',
+      'POST, OPTIONS',
     );
     expect(okPreflight.headers.get('access-control-allow-headers')).toBe(
-      'Authorization, Content-Type, Accept, Mcp-Session-Id, Last-Event-ID',
+      'Authorization, Content-Type, Accept, MCP-Protocol-Version, Mcp-Method, Mcp-Name',
     );
     expect(okPreflight.headers.get('access-control-expose-headers')).toBe('Mcp-Session-Id');
     expect(okPreflight.headers.get('vary')).toBe('Origin');

@@ -89,32 +89,39 @@ jobs:
           node -v
           npm -v
 
-      - name: Publish package to npm (OIDC Trusted Publishing)
+      - name: Pack deterministic npm tarball and checksums
+        shell: bash
         run: |
+          set -euo pipefail
+          rm -f ./*.tgz SHA256SUMS.txt
+          TARBALL="$(npm pack --silent | tail -n 1)"
+          test -f "${TARBALL}"
+          sha256sum "${TARBALL}" > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          echo "TARBALL=${TARBALL}" >> "$GITHUB_ENV"
+
+      - name: Publish package to npm (OIDC Trusted Publishing)
+        shell: bash
+        run: |
+          set -euo pipefail
           PKG_NAME="$(node -p "require('./package.json').name")"
           PKG_VERSION="$(node -p "require('./package.json').version")"
           if npm view "${PKG_NAME}@${PKG_VERSION}" version >/dev/null 2>&1; then
             echo "${PKG_NAME}@${PKG_VERSION} is already published on npm; skipping npm publish."
           else
-            npm publish --provenance --access public
+            npm publish "./${TARBALL}" --provenance --access public
           fi
 
-      - name: Create npm tarball asset and checksums
-        shell: bash
-        run: |
-          set -euo pipefail
-          npm pack
-          sha256sum ./*.tgz > SHA256SUMS.txt
-          cat SHA256SUMS.txt
-
       - name: Create or update GitHub Release
+        shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -euo pipefail
           if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
-            gh release upload "${GITHUB_REF_NAME}" ./*.tgz SHA256SUMS.txt --clobber
+            gh release upload "${GITHUB_REF_NAME}" "./${TARBALL}" SHA256SUMS.txt --clobber
           else
-            gh release create "${GITHUB_REF_NAME}" ./*.tgz SHA256SUMS.txt \
+            gh release create "${GITHUB_REF_NAME}" "./${TARBALL}" SHA256SUMS.txt \
               --title "${GITHUB_REF_NAME}" \
               --generate-notes
           fi

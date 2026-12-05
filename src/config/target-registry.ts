@@ -29,6 +29,8 @@ export interface EffectiveSurfaceCapabilities {
   readonly allowDestructive: boolean;
   readonly allowSystem: boolean;
   readonly allowNonInteractiveConfirm: boolean;
+  readonly hasProTarget?: boolean;
+  readonly hasUltraTarget?: boolean;
   readonly enabledToolsets?: readonly ToolsetName[];
 }
 
@@ -269,6 +271,10 @@ export class TargetRegistry {
       allowDestructive: policies.some((policy) => policy.allowDestructive),
       allowSystem: policies.some((policy) => policy.allowSystem),
       allowNonInteractiveConfirm: policies.some((policy) => policy.allowNonInteractiveConfirm),
+      hasProTarget: policies.some((policy) => policy.allowWrite && policy.allowSystem),
+      hasUltraTarget: policies.some(
+        (policy) => policy.allowWrite && policy.allowSystem && policy.allowDestructive,
+      ),
       enabledToolsets: TOOLSET_NAMES.filter((name) => this.enabledToolsets.has(name)),
     };
   }

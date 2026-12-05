@@ -1,9 +1,13 @@
 /* global console, process */
 
+import { execFile } from 'node:child_process';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
+
+const execFileAsync = promisify(execFile);
 
 function fail(message) {
   throw new Error(`[platform-compat] ${message}`);
@@ -53,6 +57,7 @@ function parseCliArgs(argv) {
     keyPath: process.env.HESTIACP_SSH_PRIVATE_KEY_PATH ?? '',
     knownHostsPath: process.env.HESTIACP_SSH_KNOWN_HOSTS_PATH ?? '',
     modes: ['direct', 'sudo'],
+    stubFixture: process.env.COMPAT_STUB_FIXTURE === 'true',
     toolsets: process.env.HESTIACP_TOOLSETS ?? 'ops',
     distro: process.env.COMPAT_DISTRO ?? 'unknown',
     serverEntry: path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'dist', 'index.js'),
@@ -85,6 +90,8 @@ function parseCliArgs(argv) {
         .map((m) => m.trim())
         .filter((m) => m.length > 0);
       i += 1;
+    } else if (arg === '--stub-fixture') {
+      options.stubFixture = true;
     } else if (arg === '--toolsets' && next) {
       options.toolsets = next;
       i += 1;
@@ -96,7 +103,7 @@ function parseCliArgs(argv) {
       i += 1;
     } else if (arg === '--help' || arg === '-h') {
       console.log(
-        'Usage: node scripts/run-platform-compat.mjs --key <path> --known-hosts <path> [--host 127.0.0.1] [--port 2222] [--direct-user root] [--sudo-user hestia-mcp] [--modes direct,sudo] [--toolsets ops] [--distro label]',
+        'Usage: node scripts/run-platform-compat.mjs --key <path> --known-hosts <path> [--host 127.0.0.1] [--port 2222] [--direct-user root] [--sudo-user hestia-mcp] [--modes direct,sudo] [--stub-fixture] [--toolsets ops] [--distro label]',
       );
       process.exit(0);
     }
@@ -336,10 +343,242 @@ async function runModeChecks(options, mode) {
   }
 }
 
+async function execSshRoot(options, remoteCommand, stdinContent) {
+  const sshArgs = [
+    '-o',
+    'BatchMode=yes',
+    '-o',
+    'StrictHostKeyChecking=yes',
+    '-o',
+    `UserKnownHostsFile=${options.knownHostsPath}`,
+    '-i',
+    options.keyPath,
+    '-p',
+    String(options.port),
+    '--',
+    `${options.directUser}@${options.host}`,
+    remoteCommand,
+  ];
+  return new Promise((resolve, reject) => {
+    const child = execFile(
+      'ssh',
+      sshArgs,
+      { maxBuffer: 2 * 1024 * 1024, timeout: 60_000 },
+      (error, stdout, stderr) => {
+        if (error) {
+          const detail = stderr?.trim() || stdout?.trim() || error.message;
+          reject(new Error(`SSH root command failed: ${detail}`));
+          return;
+        }
+        resolve({ stdout, stderr });
+      },
+    );
+    if (child.stdin) {
+      if (stdinContent !== undefined) {
+        child.stdin.write(stdinContent, 'utf8');
+      }
+      child.stdin.end();
+    }
+  });
+}
+
+async function runStubFixtureChecks(options) {
+  console.log(`[platform-compat] Starting controlled stub fixture phase (${options.distro})`);
+
+  const distDir = path.dirname(options.serverEntry);
+  const [{ SshHestiaTransport }, { getCommand }, { buildHostMutationCommand }] = await Promise.all([
+    import(pathToFileURL(path.join(distDir, 'transport', 'ssh-transport.js')).href),
+    import(pathToFileURL(path.join(distDir, 'catalog', 'query.js')).href),
+    import(pathToFileURL(path.join(distDir, 'transport', 'ssh', 'host-commands.js')).href),
+  ]);
+
+  const vListSysConfigSpec = getCommand('v-list-sys-config');
+  const vListUsersSpec = getCommand('v-list-users');
+  assert(vListSysConfigSpec, 'stub-fixture: missing v-list-sys-config in catalog');
+  assert(vListUsersSpec, 'stub-fixture: missing v-list-users in catalog');
+
+  let fixtureCreated = false;
+  let transport;
+
+  try {
+    // 1. Install minimal stub /usr/local/hestia/bin scripts and clean toolkit git fixture
+    const setupScript = [
+      'set -euo pipefail',
+      'if [ -e /usr/local/hestia/bin ] || [ -e /usr/local/hestiacp-toolkit ]; then',
+      '  echo "FIXTURE_PATH_ALREADY_EXISTS" >&2',
+      '  exit 1',
+      'fi',
+      'mkdir -p /usr/local/hestia/bin /usr/local/hestiacp-toolkit/bin',
+      'chmod 0755 /usr/local/hestia /usr/local/hestia/bin /usr/local/hestiacp-toolkit /usr/local/hestiacp-toolkit/bin',
+      "cat > /usr/local/hestia/bin/v-list-sys-config <<'EOF_SYS_CFG'",
+      '#!/bin/sh',
+      'if [ "${1:-}" = "json" ]; then',
+      '  printf \'%s\\n\' \'{"config":{"VERSION":"1.10.10","WEB_SYSTEM":"nginx","MAIL_SYSTEM":"exim4","DB_SYSTEM":"mysql"}}\'',
+      '  exit 0',
+      'fi',
+      'printf \'%s\\n\' "VERSION=\'1.10.10\'"',
+      'EOF_SYS_CFG',
+      "cat > /usr/local/hestia/bin/v-list-users <<'EOF_USERS'",
+      '#!/bin/sh',
+      'if [ "${1:-}" = "json" ]; then',
+      '  printf \'%s\\n\' \'{"admin":{"NAME":"Admin","PACKAGE":"default","WEB_DOMAINS":"0"}}\'',
+      '  exit 0',
+      'fi',
+      'printf \'%s\\n\' "USER PACKAGE"',
+      'EOF_USERS',
+      'chown root:root /usr/local/hestia/bin/v-list-sys-config /usr/local/hestia/bin/v-list-users',
+      'chmod 0755 /usr/local/hestia/bin/v-list-sys-config /usr/local/hestia/bin/v-list-users',
+      'cp /usr/local/hestia/bin/v-list-sys-config /usr/local/hestiacp-toolkit/bin/v-list-sys-config',
+      'cp /usr/local/hestia/bin/v-list-users /usr/local/hestiacp-toolkit/bin/v-list-users',
+      'chmod 0755 /usr/local/hestiacp-toolkit/bin/v-list-sys-config /usr/local/hestiacp-toolkit/bin/v-list-users',
+      'git -C /usr/local/hestiacp-toolkit init -q',
+      'git -C /usr/local/hestiacp-toolkit config user.email "ci@example.com"',
+      'git -C /usr/local/hestiacp-toolkit config user.name "CI"',
+      'git -C /usr/local/hestiacp-toolkit remote add origin https://github.com/webxtekstudio/hestiacp-toolkit.git',
+      'git -C /usr/local/hestiacp-toolkit add .',
+      'git -C /usr/local/hestiacp-toolkit commit -q -m "platform compat stub fixture"',
+    ].join('\n');
+
+    await execSshRoot(options, 'bash -euo pipefail -s', setupScript);
+    fixtureCreated = true;
+
+    // 2. Emit real doctor --print-sudoers output for hestia-mcp and validate with visudo -cf
+    const { stdout: sudoersText } = await execFileAsync(
+      process.execPath,
+      [options.serverEntry, 'doctor', '--print-sudoers', '--probe', '--user', options.sudoUser],
+      {
+        env: buildServerEnv(options, 'direct'),
+        maxBuffer: 2 * 1024 * 1024,
+        timeout: 60_000,
+      },
+    );
+    assert(
+      sudoersText.includes('/usr/local/hestia/bin/v-list-sys-config json'),
+      'stub-fixture: doctor --print-sudoers missing v-list-sys-config json rule',
+    );
+    assert(
+      sudoersText.includes('/usr/local/hestia/bin/v-list-users json'),
+      'stub-fixture: doctor --print-sudoers missing v-list-users json rule',
+    );
+
+    const installSudoersCmd = [
+      'set -eu',
+      'cat > /etc/sudoers.d/hestiacp-mcp',
+      'chown root:root /etc/sudoers.d/hestiacp-mcp',
+      'chmod 0440 /etc/sudoers.d/hestiacp-mcp',
+      'if PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" command -v visudo >/dev/null 2>&1; then PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" visudo -cf /etc/sudoers.d/hestiacp-mcp; else echo "visudo not installed in this distro; skipping visudo -cf check."; fi',
+    ].join(' && ');
+    const sudoersCheckRes = await execSshRoot(options, installSudoersCmd, sudoersText);
+    console.log(`[platform-compat] stub-fixture sudoers check: ${sudoersCheckRes.stdout.trim()}`);
+
+    // 3. Execute stubbed Hestia commands via SshHestiaTransport in sudo mode (sudo -n / sudo-rs)
+    transport = new SshHestiaTransport({
+      id: 'compat-stub',
+      transport: 'ssh',
+      host: options.host,
+      port: Number(options.port),
+      user: options.sudoUser,
+      privateKeyPath: options.keyPath,
+      knownHostsPath: options.knownHostsPath,
+      sshExecMode: 'sudo',
+      strictHostKeyChecking: 'yes',
+      binDir: '/usr/local/hestia/bin',
+      expectedVersion: '1.10.10',
+      policy: {
+        allowWrite: false,
+        allowDestructive: false,
+        allowSystem: false,
+        allowNonInteractiveConfirm: false,
+        allowUnverifiedVersion: true,
+        allowInsecureHttp: false,
+        timeoutMs: 30_000,
+        longRunningTimeoutMs: 300_000,
+        maxOutputBytes: 1_048_576,
+      },
+    });
+
+    const sysCfgResult = await transport.execute({
+      targetId: 'compat-stub',
+      command: vListSysConfigSpec,
+      args: ['json'],
+      redactedArgs: ['json'],
+      timeoutMs: 30_000,
+      maxOutputBytes: 1_048_576,
+    });
+    assert(sysCfgResult.ok === true, `stub-fixture: sudo v-list-sys-config failed: ${sysCfgResult.stderr}`);
+    assert(sysCfgResult.exitCode === 0, `stub-fixture: expected exit 0, got ${sysCfgResult.exitCode}`);
+    assert(
+      sysCfgResult.parsedJson?.config?.VERSION === '1.10.10',
+      'stub-fixture: v-list-sys-config parsedJson.config.VERSION mismatch',
+    );
+
+    const usersResult = await transport.execute({
+      targetId: 'compat-stub',
+      command: vListUsersSpec,
+      args: ['json'],
+      redactedArgs: ['json'],
+      timeoutMs: 30_000,
+      maxOutputBytes: 1_048_576,
+    });
+    assert(usersResult.ok === true, `stub-fixture: sudo v-list-users failed: ${usersResult.stderr}`);
+    assert(usersResult.exitCode === 0, `stub-fixture: expected exit 0, got ${usersResult.exitCode}`);
+    assert(
+      usersResult.parsedJson?.admin?.PACKAGE === 'default',
+      'stub-fixture: v-list-users parsedJson.admin.PACKAGE mismatch',
+    );
+
+    // 4. Execute generated verify_integrity shell check over bash -euo pipefail
+    const verifyMutation = buildHostMutationCommand(
+      {
+        kind: 'toolkit_manage',
+        targetId: 'compat-stub',
+        action: 'verify_integrity',
+        timeoutMs: 30_000,
+        maxOutputBytes: 65_536,
+      },
+      'direct',
+    );
+    const verifyRes = await execSshRoot(options, 'bash -euo pipefail -s', verifyMutation.command);
+    assert(
+      verifyRes.stdout.includes('TOOLKIT_ACTION=verify_integrity'),
+      'stub-fixture: verify_integrity missing TOOLKIT_ACTION marker',
+    );
+    assert(
+      verifyRes.stdout.includes('TOOLKIT_ORIGIN=https://github.com/webxtekstudio/hestiacp-toolkit.git'),
+      'stub-fixture: verify_integrity missing TOOLKIT_ORIGIN marker',
+    );
+    assert(
+      verifyRes.stdout.includes('MATCH ') &&
+        verifyRes.stdout.includes('/usr/local/hestia/bin/v-list-sys-config') &&
+        verifyRes.stdout.includes('/usr/local/hestia/bin/v-list-users'),
+      'stub-fixture: verify_integrity did not match both stubbed scripts',
+    );
+
+    console.log(
+      `[platform-compat] PASS stub-fixture phase (${options.distro}): sudo-exec + verify_integrity passed`,
+    );
+  } finally {
+    if (transport) {
+      await transport.close().catch(() => undefined);
+    }
+    if (fixtureCreated) {
+      await execSshRoot(
+        options,
+        'rm -rf /usr/local/hestiacp-toolkit /usr/local/hestia/bin /usr/local/hestia /etc/sudoers.d/hestiacp-mcp',
+      ).catch((err) => {
+        console.error(`[platform-compat] stub-fixture cleanup warning: ${err.message}`);
+      });
+    }
+  }
+}
+
 async function main() {
   const options = parseCliArgs(process.argv.slice(2));
   for (const mode of options.modes) {
     await runModeChecks(options, mode);
+  }
+  if (options.stubFixture) {
+    await runStubFixtureChecks(options);
   }
   console.log(`[platform-compat] All requested modes passed (${options.modes.join(', ')})`);
 }

@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import {
   acceptedContent,
   inputRequired,
@@ -116,14 +116,50 @@ const confirmationTokenField = z
  * Returns the number of Pro/Ultra host mutation tools enabled for the given capabilities.
  */
 export function countHostProUltraMutationTools(
-  access: Pick<EffectiveSurfaceCapabilities, 'allowWrite' | 'allowDestructive' | 'allowSystem'>,
+  access: Pick<
+    EffectiveSurfaceCapabilities,
+    'allowWrite' | 'allowDestructive' | 'allowSystem' | 'hasProTarget' | 'hasUltraTarget'
+  >,
 ): number {
-  if (!access.allowWrite || !access.allowSystem) {
-    return 0;
+  const hasPro = access.hasProTarget ?? (access.allowWrite && access.allowSystem);
+  const hasUltra =
+    access.hasUltraTarget ??
+    (access.allowWrite && access.allowSystem && access.allowDestructive);
+  return (
+    (hasPro ? HOST_PRO_MUTATION_TOOL_COUNT : 0) +
+    (hasUltra ? HOST_ULTRA_MUTATION_TOOL_COUNT : 0)
+  );
+}
+
+const targetCompositeLocks = new Map<string, Promise<void>>();
+
+async function withTargetCompositeLock<T>(
+  targetId: string,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const previous = targetCompositeLocks.get(targetId) ?? Promise.resolve();
+  let release!: () => void;
+  const current = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const tail = previous.then(
+    () => current,
+    () => current,
+  );
+  targetCompositeLocks.set(targetId, tail);
+  await previous;
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (targetCompositeLocks.get(targetId) === tail) {
+      targetCompositeLocks.delete(targetId);
+    }
   }
-  return access.allowDestructive
-    ? HOST_PRO_MUTATION_TOOL_COUNT + HOST_ULTRA_MUTATION_TOOL_COUNT
-    : HOST_PRO_MUTATION_TOOL_COUNT;
+}
+
+function computePlanFingerprint(planPayload: unknown): string {
+  return createHash('sha256').update(JSON.stringify(planPayload), 'utf8').digest('hex');
 }
 
 function resolveDryRunFlag(
@@ -291,6 +327,7 @@ function enforceCompositeConfirmationGate(options: {
   | { readonly ok: false; readonly result: CallToolResult | InputRequiredResult } {
   const startedAt = Date.now();
   const mcpContext = buildExecutorMcpContext(options.server, options.ctx);
+  const canElicit = !mcpContext.isTask && mcpContext.clientSupportsElicitation;
   const redactedArgs = options.canonicalArgs.map((a) => redactText(a, options.secrets));
   const argsHash = computeArgsHash(options.canonicalArgs);
   const redactedPreview = redactText(options.previewSummary, options.secrets);
@@ -303,7 +340,7 @@ function enforceCompositeConfirmationGate(options: {
 
   if (options.dryRun) {
     const issuedToken =
-      !mcpContext.clientSupportsElicitation && options.target.policy.allowNonInteractiveConfirm
+      !canElicit && options.target.policy.allowNonInteractiveConfirm
         ? options.confirmationManager.issueToken(binding)
         : undefined;
     options.executor.recordAuditEvent({
@@ -335,7 +372,7 @@ function enforceCompositeConfirmationGate(options: {
     });
   };
 
-  if (mcpContext.clientSupportsElicitation) {
+  if (canElicit) {
     const respView = inputResponse(mcpContext.inputResponses, 'confirm');
     if (respView.kind === 'missing') {
       const requestState = options.confirmationManager.sealElicitationState(binding);
@@ -538,8 +575,11 @@ export interface PlannedFirewallAddition {
 
 export interface PlannedFirewallDeletion {
   readonly ruleId: string;
-  readonly port: string;
+  readonly action: string;
   readonly ip: string;
+  readonly port: string;
+  readonly protocol: string;
+  readonly comment: string;
   readonly reason: string;
   readonly touchesManagementPort: boolean;
 }
@@ -687,8 +727,11 @@ export function buildProfileFirewallPlan(options: {
     }
     addDeletion({
       ruleId,
-      port: existing.port,
+      action: existing.action,
       ip: existing.ip,
+      port: existing.port,
+      protocol: existing.protocol,
+      comment: existing.comment,
       reason: 'Explicit deleteRuleIds request',
       touchesManagementPort: touchesProtected,
     });
@@ -741,8 +784,11 @@ export function buildProfileFirewallPlan(options: {
             );
             addDeletion({
               ruleId: wr.id,
-              port: wr.port,
+              action: wr.action,
               ip: wr.ip,
+              port: wr.port,
+              protocol: wr.protocol,
+              comment: wr.comment,
               reason: `Replace world-open panel access with adminCidrs`,
               touchesManagementPort: true,
             });
@@ -783,8 +829,11 @@ export function buildProfileFirewallPlan(options: {
             );
             addDeletion({
               ruleId: wr.id,
-              port: wr.port,
+              action: wr.action,
               ip: wr.ip,
+              port: wr.port,
+              protocol: wr.protocol,
+              comment: wr.comment,
               reason: `Replace world-open SSH access with adminCidrs`,
               touchesManagementPort: true,
             });
@@ -810,8 +859,11 @@ export function buildProfileFirewallPlan(options: {
       for (const fr of ftpWorldRules) {
         addDeletion({
           ruleId: fr.id,
-          port: fr.port,
+          action: fr.action,
           ip: fr.ip,
+          port: fr.port,
+          protocol: fr.protocol,
+          comment: fr.comment,
           reason: finding.title,
           touchesManagementPort: false,
         });
@@ -842,8 +894,11 @@ export function buildProfileFirewallPlan(options: {
         if (allUnused) {
           addDeletion({
             ruleId: rule.id,
-            port: rule.port,
+            action: rule.action,
             ip: rule.ip,
+            port: rule.port,
+            protocol: rule.protocol,
+            comment: rule.comment,
             reason: finding.title,
             touchesManagementPort: false,
           });
@@ -872,10 +927,16 @@ export function registerHostProUltraMutationTools(
   ).confirmations ?? new ConfirmationManager(),
 ): void {
   const caps = registry.getEffectiveSurfaceCapabilities();
+  const hasPro = caps.hasProTarget ?? (caps.allowWrite && caps.allowSystem);
+  const hasUltra =
+    caps.hasUltraTarget ??
+    (caps.allowWrite && caps.allowSystem && caps.allowDestructive);
 
-  if (!caps.allowWrite || !caps.allowSystem) {
+  if (!hasPro && !hasUltra) {
     return;
   }
+
+  if (hasPro) {
 
   // 1. Pro tool: hestia_guided_hardening_apply
   server.registerTool(
@@ -979,8 +1040,10 @@ export function registerHostProUltraMutationTools(
           'hestia_guided_hardening_apply requires SSH toolkit execution support.',
         );
       }
+      const runToolkitCommand = transport.executeToolkitCommand.bind(transport);
 
-      try {
+      return withTargetCompositeLock(target.id, async () => {
+        try {
         await reportToolProgress(ctx, 0, 3, 'Synthesizing guided hardening plan', secrets);
         const advisorResult = await runHardeningAdvisor({
           target,
@@ -1169,6 +1232,18 @@ export function registerHostProUltraMutationTools(
             ? previews.map((p) => p.commandPreview).join(' && ')
             : `no automated toolkit steps matched (${selectedProfile})`;
 
+        const planFingerprint = computePlanFingerprint({
+          tool: 'hestia_guided_hardening_apply',
+          targetId: target.id,
+          steps: runnable.map((s) => ({
+            id: s.automatedTool,
+            script: s.scriptName,
+            args: s.args,
+          })),
+          skipped: missing.map((s) => s.automatedTool),
+        });
+        const effectiveCanonicalArgs = [...canonicalArgs, `plan=${planFingerprint}`];
+
         const gate = enforceCompositeConfirmationGate({
           server,
           executor,
@@ -1180,7 +1255,7 @@ export function registerHostProUltraMutationTools(
           secrets,
           toolName: 'hestia_guided_hardening_apply',
           commandLabel: `hardening:apply:${selectedProfile}`,
-          canonicalArgs,
+          canonicalArgs: effectiveCanonicalArgs,
           previewSummary,
           dryRun: dryFlag.dryRun,
           confirm,
@@ -1258,7 +1333,7 @@ export function registerHostProUltraMutationTools(
         }> = [];
 
         for (const item of runnable) {
-          const res = await transport.executeToolkitCommand({
+          const res = await runToolkitCommand({
             targetId: target.id,
             scriptName: item.scriptName,
             args: item.args,
@@ -1282,8 +1357,8 @@ export function registerHostProUltraMutationTools(
           command: `hardening:apply:${selectedProfile}`,
           risk: 'system',
           decision: 'allow',
-          argsHash: computeArgsHash(canonicalArgs),
-          redactedArgs: canonicalArgs,
+          argsHash: computeArgsHash(effectiveCanonicalArgs),
+          redactedArgs: effectiveCanonicalArgs,
           ok: allOk,
           durationMs: 0,
         });
@@ -1313,9 +1388,10 @@ export function registerHostProUltraMutationTools(
           },
           ...(allOk ? {} : { isError: true }),
         };
-      } catch (error) {
-        return transportErrorResult(target.id, error, secrets);
-      }
+        } catch (error) {
+          return transportErrorResult(target.id, error, secrets);
+        }
+      });
     },
   );
 
@@ -1453,7 +1529,8 @@ export function registerHostProUltraMutationTools(
 
       const { target, transport, detectedVersion, versionDriftWarning, secrets } = precheck;
 
-      try {
+      return withTargetCompositeLock(target.id, async () => {
+        try {
         await reportToolProgress(ctx, 0, 3, 'Running live port exposure and firewall audit', secrets);
         const nonce = randomBytes(6).toString('hex');
         const probeRes = await transport.executeRegisteredProbe!({
@@ -1600,6 +1677,26 @@ export function registerHostProUltraMutationTools(
             ? commandPreviews.join(' && ')
             : `no firewall rule changes required (${selectedProfile})`;
 
+        const orderedDeletions = [...plan.deletions].sort(
+          (a, b) => Number.parseInt(b.ruleId, 10) - Number.parseInt(a.ruleId, 10),
+        );
+        const planFingerprint = computePlanFingerprint({
+          tool: 'hestia_apply_profile_firewall',
+          targetId: target.id,
+          profile: selectedProfile,
+          syncFirewall: syncFirewall !== false,
+          additions: plan.additions,
+          deletions: orderedDeletions.map((d) => ({
+            ruleId: d.ruleId,
+            action: d.action,
+            ip: d.ip,
+            port: d.port,
+            protocol: d.protocol,
+            comment: d.comment,
+          })),
+        });
+        const effectiveCanonicalArgs = [...canonicalArgs, `plan=${planFingerprint}`];
+
         const gate = enforceCompositeConfirmationGate({
           server,
           executor,
@@ -1611,7 +1708,7 @@ export function registerHostProUltraMutationTools(
           secrets,
           toolName: 'hestia_apply_profile_firewall',
           commandLabel: `firewall:apply_profile:${selectedProfile}`,
-          canonicalArgs,
+          canonicalArgs: effectiveCanonicalArgs,
           previewSummary,
           dryRun: dryFlag.dryRun,
           confirm,
@@ -1739,9 +1836,62 @@ export function registerHostProUltraMutationTools(
         }
 
         // Delete higher rule numbers first so lower rule numbers remain stable if Hestia renumbers
-        const orderedDeletions = [...plan.deletions].sort(
-          (a, b) => Number.parseInt(b.ruleId, 10) - Number.parseInt(a.ruleId, 10),
-        );
+        if (orderedDeletions.length > 0) {
+          const latestFwRes = await executeCatalogRead({
+            transport,
+            target,
+            commandName: 'v-list-firewall',
+            args: ['json'],
+          });
+          const latestFirewallRules = latestFwRes.ok
+            ? (extractParsedRecord(latestFwRes, secrets) ?? null)
+            : null;
+          if (!latestFwRes.ok || !latestFirewallRules) {
+            const detail = !latestFwRes.ok
+              ? redactText(latestFwRes.stderr || `exit ${latestFwRes.exitCode}`, secrets)
+              : 'v-list-firewall returned non-JSON or empty output.';
+            const reason = `Aborted firewall deletions before v-delete-firewall-rule: unable to re-verify live firewall rules (${detail}).`;
+            return {
+              content: [{ type: 'text', text: reason }],
+              structuredContent: {
+                ok: false,
+                targetId: target.id,
+                reasonCode: 'FIREWALL_DRIFT_DETECTED',
+                reason,
+                executedSteps,
+              },
+              isError: true,
+            };
+          }
+          const liveRulesById = new Map(
+            extractActiveFirewallRules(latestFirewallRules).map((r) => [r.id, r]),
+          );
+          for (const deletion of orderedDeletions) {
+            const live = liveRulesById.get(deletion.ruleId);
+            if (
+              !live ||
+              live.action !== deletion.action ||
+              live.ip !== deletion.ip ||
+              live.port !== deletion.port ||
+              live.protocol !== deletion.protocol
+            ) {
+              const reason = live
+                ? `Aborted firewall deletions: rule #${deletion.ruleId} drifted on host (expected ${deletion.action} ${deletion.ip} ${deletion.port}/${deletion.protocol}, found ${live.action} ${live.ip} ${live.port}/${live.protocol}).`
+                : `Aborted firewall deletions: rule #${deletion.ruleId} (${deletion.action} ${deletion.ip} ${deletion.port}/${deletion.protocol}) no longer exists on host.`;
+              return {
+                content: [{ type: 'text', text: reason }],
+                structuredContent: {
+                  ok: false,
+                  targetId: target.id,
+                  reasonCode: 'FIREWALL_DRIFT_DETECTED',
+                  reason,
+                  executedSteps,
+                },
+                isError: true,
+              };
+            }
+          }
+        }
         for (const deletion of orderedDeletions) {
           await runValidatedFirewallCmd('v-delete-firewall-rule', [deletion.ruleId]);
         }
@@ -1757,8 +1907,8 @@ export function registerHostProUltraMutationTools(
           command: `firewall:apply_profile:${selectedProfile}`,
           risk: 'system',
           decision: 'allow',
-          argsHash: computeArgsHash(canonicalArgs),
-          redactedArgs: canonicalArgs,
+          argsHash: computeArgsHash(effectiveCanonicalArgs),
+          redactedArgs: effectiveCanonicalArgs,
           ok: allOk,
           durationMs: 0,
         });
@@ -1786,9 +1936,10 @@ export function registerHostProUltraMutationTools(
           },
           ...(allOk ? {} : { isError: true }),
         };
-      } catch (error) {
-        return transportErrorResult(target.id, error, secrets);
-      }
+        } catch (error) {
+          return transportErrorResult(target.id, error, secrets);
+        }
+      });
     },
   );
 
@@ -1912,9 +2063,10 @@ export function registerHostProUltraMutationTools(
       });
     },
   );
+  }
 
   // Ultra-only tools (MUST NOT register in basic, medium, or pro)
-  if (!caps.allowDestructive) {
+  if (!hasUltra) {
     return;
   }
 
@@ -1988,6 +2140,11 @@ export function registerHostProUltraMutationTools(
             };
           }
           return undefined;
+        },
+        onAfterExecute: (target) => {
+          (
+            executor as { invalidateTargetVersion?: (id: string) => void }
+          ).invalidateTargetVersion?.(target.id);
         },
       });
     },

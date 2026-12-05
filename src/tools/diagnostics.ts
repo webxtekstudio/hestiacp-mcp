@@ -2,6 +2,11 @@ import type { CallToolResult, McpServer, ToolAnnotations } from '@modelcontextpr
 import { z } from 'zod';
 import { getHestiaExitCode } from '../catalog/exit-codes.js';
 import { TOOL_OUTPUT_SCHEMAS } from '../protocol/output-schemas.js';
+import {
+  hasActiveUserScope,
+  isDomainAllowedByScope,
+  isUserAllowedByScope,
+} from '../security/policy.js';
 import { redactError, redactText } from '../security/redact.js';
 import { DIAGNOSTIC_LOG_IDS } from '../security/types.js';
 import { validateArgValue } from '../security/validators.js';
@@ -207,7 +212,7 @@ export function registerDiagnosticTools(
     {
       title: 'Tail Allowlisted Server Log',
       description:
-        'Read the trailing lines (1-500, rounded up to sudoers-safe buckets 50/100/200/500) of an allowlisted service or domain error log over SSH with byte capping and secret redaction.',
+        'Read the trailing lines (1-500, rounded up to sudoers-safe buckets 50/100/200/500) of an allowlisted service or domain log (over SSH, or domain-access/domain-error via REST API) with byte capping and secret redaction.',
       inputSchema: z.object({
         logId: z.enum(DIAGNOSTIC_LOG_IDS).describe('Allowlisted log identifier.'),
         lines: z
@@ -221,7 +226,7 @@ export function registerDiagnosticTools(
           .string()
           .max(255)
           .optional()
-          .describe('Domain name (required when logId is "domain-error").'),
+          .describe('Domain name (required when logId is "domain-error" or "domain-access").'),
         phpVersion: z
           .string()
           .max(16)
@@ -236,11 +241,11 @@ export function registerDiagnosticTools(
       const linesBucket = roundToLineBucket(effectiveLines);
 
       let validatedDomain: string | undefined;
-      if (logId === 'domain-error') {
+      if (logId === 'domain-error' || logId === 'domain-access') {
         const domainCheck = validateArgValue('domain', domain ?? '');
         if (!domainCheck.ok || domainCheck.value.startsWith('*.')) {
           const msg = domainCheck.ok
-            ? 'Wildcard domains are not allowed for domain-error log inspection.'
+            ? `Wildcard domains are not allowed for ${logId} log inspection.`
             : `Invalid domain: ${domainCheck.error}`;
           return {
             content: [{ type: 'text', text: msg }],
@@ -268,9 +273,12 @@ export function registerDiagnosticTools(
       }
 
       const { target, transport, detectedVersion, versionDriftWarning, secrets } = resolved;
-      if (transport.kind !== 'ssh' || !transport.readDiagnosticLog) {
+      const supportsApiDomainLog =
+        (logId === 'domain-access' || logId === 'domain-error') &&
+        Boolean(transport.readDiagnosticLog);
+      if ((transport.kind !== 'ssh' && !supportsApiDomainLog) || !transport.readDiagnosticLog) {
         const reason =
-          'Reading server log files requires an SSH target transport (REST API transport does not expose system logs).';
+          'Reading server log files requires an SSH target transport (REST API transport supports domain-access and domain-error logs only).';
         return {
           content: [{ type: 'text', text: reason }],
           structuredContent: {
@@ -282,6 +290,83 @@ export function registerDiagnosticTools(
           },
           isError: true,
         };
+      }
+
+      if (
+        validatedDomain !== undefined &&
+        target.policy.allowedDomains !== undefined &&
+        !isDomainAllowedByScope(validatedDomain, target.policy.allowedDomains)
+      ) {
+        const reason = `Domain "${validatedDomain}" is outside allowedDomains scope on target "${target.id}".`;
+        return {
+          content: [{ type: 'text', text: reason }],
+          structuredContent: {
+            ok: false,
+            targetId: target.id,
+            logId,
+            domain: validatedDomain,
+            reasonCode: 'SCOPE_DENIED',
+            reason,
+          },
+          isError: true,
+        };
+      }
+
+      if (
+        transport.kind === 'ssh' &&
+        (logId === 'domain-access' || logId === 'domain-error') &&
+        validatedDomain !== undefined &&
+        hasActiveUserScope(target.policy) &&
+        (target.policy.allowedUsers !== undefined || target.policy.deniedUsers !== undefined)
+      ) {
+        let resolvedOwner: string | undefined;
+        try {
+          const ownerRes = await executeCatalogRead({
+            transport,
+            target,
+            commandName: 'v-search-domain-owner',
+            args: [validatedDomain, 'web'],
+          });
+          const candidateOwner = ownerRes.stdout.trim().split(/\s+/)[0] ?? '';
+          const ownerCheck = validateArgValue('user', candidateOwner);
+          if (ownerRes.ok && ownerCheck.ok) {
+            resolvedOwner = ownerCheck.value;
+          }
+        } catch {
+          resolvedOwner = undefined;
+        }
+
+        if (!resolvedOwner) {
+          const reason = `Unable to verify owner of domain "${validatedDomain}" against user scope on target "${target.id}".`;
+          return {
+            content: [{ type: 'text', text: reason }],
+            structuredContent: {
+              ok: false,
+              targetId: target.id,
+              logId,
+              domain: validatedDomain,
+              reasonCode: 'SCOPE_DENIED',
+              reason,
+            },
+            isError: true,
+          };
+        }
+
+        const userAllowed = isUserAllowedByScope(target.policy, resolvedOwner, false);
+        if (!userAllowed.ok) {
+          return {
+            content: [{ type: 'text', text: userAllowed.reason }],
+            structuredContent: {
+              ok: false,
+              targetId: target.id,
+              logId,
+              domain: validatedDomain,
+              reasonCode: 'SCOPE_DENIED',
+              reason: userAllowed.reason,
+            },
+            isError: true,
+          };
+        }
       }
 
       try {
@@ -328,13 +413,18 @@ export function registerDiagnosticTools(
         };
       } catch (error) {
         const reason = redactError(error, secrets);
+        const reasonCode =
+          (error as { readonly reasonCode?: unknown } | null)?.reasonCode === 'SCOPE_DENIED' ||
+          reason.startsWith('SCOPE_DENIED:')
+            ? 'SCOPE_DENIED'
+            : 'TRANSPORT_ERROR';
         return {
           content: [{ type: 'text', text: reason }],
           structuredContent: {
             ok: false,
             targetId: target.id,
             logId,
-            reasonCode: 'TRANSPORT_ERROR',
+            reasonCode,
             reason,
           },
           isError: true,
@@ -810,6 +900,19 @@ export function registerDiagnosticTools(
 
       let targetUsers: string[];
       if (scopedUser) {
+        const userScope = isUserAllowedByScope(target.policy, scopedUser, false);
+        if (!userScope.ok) {
+          return {
+            content: [{ type: 'text', text: userScope.reason }],
+            structuredContent: {
+              ok: false,
+              targetId: target.id,
+              reasonCode: 'SCOPE_DENIED',
+              reason: userScope.reason,
+            },
+            isError: true,
+          };
+        }
         targetUsers = [scopedUser];
       } else {
         try {
@@ -837,7 +940,9 @@ export function registerDiagnosticTools(
             };
           }
           targetUsers = Object.keys(usersMap).filter(
-            (name) => validateArgValue('user', name).ok,
+            (name) =>
+              validateArgValue('user', name).ok &&
+              isUserAllowedByScope(target.policy, name, false).ok,
           );
         } catch (error) {
           const msg = redactError(error, secrets);
@@ -860,70 +965,98 @@ export function registerDiagnosticTools(
         readonly kind: 'web' | 'mail';
       }
 
-      const candidates: DomainTarget[] = [];
+      const isDomainInScope = (domainName: string): boolean =>
+        target.policy.allowedDomains === undefined ||
+        isDomainAllowedByScope(domainName, target.policy.allowedDomains);
 
-      for (const account of targetUsers) {
-        try {
-          const webRes = await executeCatalogRead({
-            transport,
-            target,
-            commandName: 'v-list-web-domains',
-            args: [account, 'json'],
-          });
-          const webMap = webRes.ok ? extractParsedRecord(webRes, secrets) : undefined;
-          if (webMap) {
-            for (const [domainName, rawEntry] of Object.entries(webMap)) {
-              const entry =
-                rawEntry !== null && typeof rawEntry === 'object'
-                  ? (rawEntry as Record<string, unknown>)
-                  : undefined;
-              if (
-                String(entry?.['SSL'] ?? '').toLowerCase() === 'yes' &&
-                validateArgValue('domain', domainName).ok
-              ) {
-                candidates.push({ user: account, domain: domainName, kind: 'web' });
-              }
-            }
-          } else if (!webRes.ok) {
-            errors.push(
-              `web-domains(${account}): ${redactText(webRes.stderr.trim() || `exit ${webRes.exitCode}`, secrets)}`,
-            );
+      let totalFoundCandidates = 0;
+      const perAccountResults = await runWithConcurrency(
+        targetUsers,
+        SSL_AUDIT_CONCURRENCY,
+        async (
+          account,
+        ): Promise<{ readonly items: DomainTarget[]; readonly errs: string[] }> => {
+          if (totalFoundCandidates > effectiveMaxDomains) {
+            return { items: [], errs: [] };
           }
-        } catch (error) {
-          errors.push(`web-domains(${account}): ${redactError(error, secrets)}`);
-        }
 
-        if (effectiveIncludeMail) {
+          const items: DomainTarget[] = [];
+          const errs: string[] = [];
+
           try {
-            const mailRes = await executeCatalogRead({
+            const webRes = await executeCatalogRead({
               transport,
               target,
-              commandName: 'v-list-mail-domains',
+              commandName: 'v-list-web-domains',
               args: [account, 'json'],
             });
-            const mailMap = mailRes.ok ? extractParsedRecord(mailRes, secrets) : undefined;
-            if (mailMap) {
-              for (const [domainName, rawEntry] of Object.entries(mailMap)) {
+            const webMap = webRes.ok ? extractParsedRecord(webRes, secrets) : undefined;
+            if (webMap) {
+              for (const [domainName, rawEntry] of Object.entries(webMap)) {
                 const entry =
                   rawEntry !== null && typeof rawEntry === 'object'
                     ? (rawEntry as Record<string, unknown>)
                     : undefined;
                 if (
                   String(entry?.['SSL'] ?? '').toLowerCase() === 'yes' &&
-                  validateArgValue('domain', domainName).ok
+                  validateArgValue('domain', domainName).ok &&
+                  isDomainInScope(domainName)
                 ) {
-                  candidates.push({ user: account, domain: domainName, kind: 'mail' });
+                  items.push({ user: account, domain: domainName, kind: 'web' });
+                  totalFoundCandidates += 1;
                 }
               }
-            } else if (!mailRes.ok) {
-              errors.push(
-                `mail-domains(${account}): ${redactText(mailRes.stderr.trim() || `exit ${mailRes.exitCode}`, secrets)}`,
+            } else if (!webRes.ok) {
+              errs.push(
+                `web-domains(${account}): ${redactText(webRes.stderr.trim() || `exit ${webRes.exitCode}`, secrets)}`,
               );
             }
           } catch (error) {
-            errors.push(`mail-domains(${account}): ${redactError(error, secrets)}`);
+            errs.push(`web-domains(${account}): ${redactError(error, secrets)}`);
           }
-        }
+
+          if (effectiveIncludeMail && totalFoundCandidates <= effectiveMaxDomains) {
+            try {
+              const mailRes = await executeCatalogRead({
+                transport,
+                target,
+                commandName: 'v-list-mail-domains',
+                args: [account, 'json'],
+              });
+              const mailMap = mailRes.ok ? extractParsedRecord(mailRes, secrets) : undefined;
+              if (mailMap) {
+                for (const [domainName, rawEntry] of Object.entries(mailMap)) {
+                  const entry =
+                    rawEntry !== null && typeof rawEntry === 'object'
+                      ? (rawEntry as Record<string, unknown>)
+                      : undefined;
+                  if (
+                    String(entry?.['SSL'] ?? '').toLowerCase() === 'yes' &&
+                    validateArgValue('domain', domainName).ok &&
+                    isDomainInScope(domainName)
+                  ) {
+                    items.push({ user: account, domain: domainName, kind: 'mail' });
+                    totalFoundCandidates += 1;
+                  }
+                }
+              } else if (!mailRes.ok) {
+                errs.push(
+                  `mail-domains(${account}): ${redactText(mailRes.stderr.trim() || `exit ${mailRes.exitCode}`, secrets)}`,
+                );
+              }
+            } catch (error) {
+              errs.push(`mail-domains(${account}): ${redactError(error, secrets)}`);
+            }
+          }
+
+          return { items, errs };
+        },
+      );
+
+      const candidates: DomainTarget[] = [];
+      for (const accountResult of perAccountResults) {
+        candidates.push(...accountResult.items);
+        errors.push(...accountResult.errs);
       }
 
       const truncatedByLimit = candidates.length > effectiveMaxDomains;

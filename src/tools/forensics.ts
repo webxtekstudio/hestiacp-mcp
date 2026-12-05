@@ -1,6 +1,11 @@
 import type { McpServer, ToolAnnotations } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { TOOL_OUTPUT_SCHEMAS } from '../protocol/output-schemas.js';
+import {
+  hasActiveUserScope,
+  isDomainAllowedByScope,
+  isUserAllowedByScope,
+} from '../security/policy.js';
 import { redactError, redactText } from '../security/redact.js';
 import { DIAGNOSTIC_LOG_IDS, type DiagnosticLogId } from '../security/types.js';
 import { validateArgValue } from '../security/validators.js';
@@ -21,6 +26,7 @@ import {
 } from './host/web-template-audit.js';
 import { reportToolProgress } from './mcp-context.js';
 import {
+  executeCatalogRead,
   hasIpv6FirewallGuard,
   invalidArgsResult,
   parseMarkerSections as parseSharedMarkerSections,
@@ -1288,6 +1294,79 @@ export function registerForensicsTools(
               target.id,
               'Reading domain access logs requires an SSH target transport.',
             );
+          }
+
+          if (
+            target.policy.allowedDomains !== undefined &&
+            !isDomainAllowedByScope(validatedDomain, target.policy.allowedDomains)
+          ) {
+            const reason = `Domain "${validatedDomain}" is outside allowedDomains scope on target "${target.id}".`;
+            return {
+              content: [{ type: 'text', text: reason }],
+              structuredContent: {
+                ok: false,
+                targetId: target.id,
+                scope: 'domain',
+                domain: validatedDomain,
+                reasonCode: 'SCOPE_DENIED',
+                reason,
+              },
+              isError: true,
+            };
+          }
+
+          if (
+            hasActiveUserScope(target.policy) &&
+            (target.policy.allowedUsers !== undefined || target.policy.deniedUsers !== undefined)
+          ) {
+            let resolvedOwner: string | undefined;
+            try {
+              const ownerRes = await executeCatalogRead({
+                transport,
+                target,
+                commandName: 'v-search-domain-owner',
+                args: [validatedDomain, 'web'],
+              });
+              const candidateOwner = ownerRes.stdout.trim().split(/\s+/)[0] ?? '';
+              const ownerCheck = validateArgValue('user', candidateOwner);
+              if (ownerRes.ok && ownerCheck.ok) {
+                resolvedOwner = ownerCheck.value;
+              }
+            } catch {
+              resolvedOwner = undefined;
+            }
+
+            if (!resolvedOwner) {
+              const reason = `Unable to verify owner of domain "${validatedDomain}" against user scope on target "${target.id}".`;
+              return {
+                content: [{ type: 'text', text: reason }],
+                structuredContent: {
+                  ok: false,
+                  targetId: target.id,
+                  scope: 'domain',
+                  domain: validatedDomain,
+                  reasonCode: 'SCOPE_DENIED',
+                  reason,
+                },
+                isError: true,
+              };
+            }
+
+            const userAllowed = isUserAllowedByScope(target.policy, resolvedOwner, false);
+            if (!userAllowed.ok) {
+              return {
+                content: [{ type: 'text', text: userAllowed.reason }],
+                structuredContent: {
+                  ok: false,
+                  targetId: target.id,
+                  scope: 'domain',
+                  domain: validatedDomain,
+                  reasonCode: 'SCOPE_DENIED',
+                  reason: userAllowed.reason,
+                },
+                isError: true,
+              };
+            }
           }
 
           const [accessRes, errorRes] = await Promise.all([

@@ -15,6 +15,7 @@ import { validateArgValue } from '../../security/validators.js';
 import {
   HESTIACP_TOOLKIT_INSTALL_DIR,
   HESTIACP_TOOLKIT_REPO_URL,
+  validateToolkitGitRef,
 } from '../../transport/ssh/host-commands.js';
 import { OPS_PROBE_IDS, registerOpsProbes } from '../../transport/ssh/ops-probes.js';
 import { HOST_TOOLKIT_MANAGE_ACTIONS } from '../../transport/types.js';
@@ -936,6 +937,7 @@ export function registerUsefulMutationTools(
         }
 
         const args: string[] = [userCheck.value];
+        let validatedDomain: string | undefined;
 
         if (domain !== undefined) {
           const domainCheck = validateArgValue('domain', domain);
@@ -953,7 +955,8 @@ export function registerUsefulMutationTools(
               isError: true,
             };
           }
-          args.push(domainCheck.value);
+          validatedDomain = domainCheck.value;
+          args.push(validatedDomain);
         }
 
         const effectiveMode = mode ?? 'dry';
@@ -984,6 +987,11 @@ export function registerUsefulMutationTools(
           scriptName: 'v-fix-web-permissions',
           args,
           risk: 'write',
+          scope: {
+            user: userCheck.value,
+            ...(validatedDomain !== undefined ? { domain: validatedDomain } : {}),
+            globalAllUsers: !userCheck.value,
+          },
           longRunning: true,
           dryRun,
           mcpContext: buildExecutorMcpContext(server, ctx),
@@ -1039,6 +1047,9 @@ export function registerUsefulMutationTools(
           scriptName: 'v-restic-manager',
           args,
           risk: 'write',
+          scope: {
+            user: userCheck.value,
+          },
           longRunning: true,
           dryRun,
           mcpContext: buildExecutorMcpContext(server, ctx),
@@ -1085,6 +1096,10 @@ export function registerUsefulMutationTools(
           scriptName: 'v-prune-backups',
           args,
           risk: 'destructive',
+          scope: {
+            ...(validatedUser !== undefined ? { user: validatedUser } : {}),
+            globalAllUsers: !validatedUser,
+          },
           longRunning: true,
           dryRun,
           confirm,
@@ -1512,6 +1527,12 @@ export function registerUsefulMutationTools(
             .boolean()
             .optional()
             .describe('Pass --setup-crons to install.sh during install or update (default false).'),
+          ref: z
+            .string()
+            .min(1)
+            .max(128)
+            .optional()
+            .describe('Optional git ref (40-char commit SHA, tag, or branch) to pin install or update.'),
           dry_run: z
             .boolean()
             .optional()
@@ -1523,11 +1544,48 @@ export function registerUsefulMutationTools(
         }),
         annotations: TOOLKIT_SYSTEM_ANNOTATIONS,
       },
-      async ({ action, setupCrons, dry_run, dryRun, confirm, confirmationToken, targetId }, ctx) => {
+      async ({ action, setupCrons, ref, dry_run, dryRun, confirm, confirmationToken, targetId }, ctx) => {
         if (dry_run !== undefined && dryRun !== undefined && dry_run !== dryRun) {
           return invalidArgsResult('Conflicting dry_run and dryRun values were supplied.');
         }
         const effectiveDryRun = dry_run ?? dryRun ?? true;
+
+        let validatedRef: string | undefined;
+        if (ref !== undefined) {
+          try {
+            validatedRef = validateToolkitGitRef(ref);
+          } catch (err) {
+            return invalidArgsResult(
+              err instanceof Error ? err.message : 'Invalid toolkit git ref.',
+            );
+          }
+        }
+
+        const rawEnvRef = process.env.HESTIACP_TOOLKIT_GIT_REF?.trim();
+        if (rawEnvRef && rawEnvRef.length > 0 && validatedRef !== undefined) {
+          let validatedEnvRef: string;
+          try {
+            validatedEnvRef = validateToolkitGitRef(rawEnvRef);
+          } catch (err) {
+            return invalidArgsResult(
+              err instanceof Error ? err.message : 'Invalid HESTIACP_TOOLKIT_GIT_REF.',
+            );
+          }
+          if (validatedRef !== validatedEnvRef) {
+            const reason = `Requested toolkit ref "${validatedRef}" conflicts with operator-pinned HESTIACP_TOOLKIT_GIT_REF ("${validatedEnvRef}").`;
+            return {
+              content: [{ type: 'text', text: reason }],
+              structuredContent: {
+                ok: false,
+                reasonCode: 'TOOLKIT_REF_PIN_CONFLICT',
+                reason,
+                repositoryUrl: HESTIACP_TOOLKIT_REPO_URL,
+                installDir: HESTIACP_TOOLKIT_INSTALL_DIR,
+              },
+              isError: true,
+            };
+          }
+        }
 
         const result = await executeHostMutationWithGates({
           server,
@@ -1542,7 +1600,11 @@ export function registerUsefulMutationTools(
           dryRun: effectiveDryRun,
           confirm,
           confirmationToken,
-          canonicalArgs: [action, setupCrons ? 'setup-crons' : 'no-crons'],
+          canonicalArgs: [
+            action,
+            setupCrons ? 'setup-crons' : 'no-crons',
+            ...(validatedRef !== undefined ? [`ref=${validatedRef}`] : []),
+          ],
           checkTargetUnsupported: (target) =>
             !target.policy.allowWrite
               ? {
@@ -1555,6 +1617,7 @@ export function registerUsefulMutationTools(
             targetId: target.id,
             action,
             ...(setupCrons !== undefined ? { setupCrons } : {}),
+            ...(validatedRef !== undefined ? { ref: validatedRef } : {}),
             timeoutMs: target.policy.longRunningTimeoutMs,
             maxOutputBytes: target.policy.maxOutputBytes,
           }),
@@ -1579,6 +1642,48 @@ export function registerUsefulMutationTools(
               return {
                 reasonCode: 'TOOLKIT_ORIGIN_MISMATCH',
                 reason: `Existing git remote origin does not match allowlisted ${HESTIACP_TOOLKIT_REPO_URL}.`,
+              };
+            }
+            if (combined.includes('TOOLKIT_REF_PIN_CONFLICT')) {
+              return {
+                reasonCode: 'TOOLKIT_REF_PIN_CONFLICT',
+                reason: 'Requested toolkit git ref conflicts with operator-pinned HESTIACP_TOOLKIT_GIT_REF.',
+              };
+            }
+            if (combined.includes('TOOLKIT_REF_MISMATCH')) {
+              return {
+                reasonCode: 'TOOLKIT_REF_MISMATCH',
+                reason: 'Fetched FETCH_HEAD SHA did not match the pinned 40-character commit SHA.',
+              };
+            }
+            if (combined.includes('TOOLKIT_INSTALLER_MISSING')) {
+              return {
+                reasonCode: 'TOOLKIT_INSTALLER_MISSING',
+                reason: `${HESTIACP_TOOLKIT_INSTALL_DIR}/install.sh is missing or is a symlink.`,
+              };
+            }
+            if (combined.includes('TOOLKIT_DIRTY_WORKTREE')) {
+              return {
+                reasonCode: 'TOOLKIT_DIRTY_WORKTREE',
+                reason: `${HESTIACP_TOOLKIT_INSTALL_DIR} has uncommitted or untracked changes in git status.`,
+              };
+            }
+            if (combined.includes('TOOLKIT_MISSING_INSTALLED_SCRIPT')) {
+              return {
+                reasonCode: 'TOOLKIT_MISSING_INSTALLED_SCRIPT',
+                reason: 'One or more companion toolkit scripts from the repository are missing or symlinked in /usr/local/hestia/bin.',
+              };
+            }
+            if (combined.includes('TOOLKIT_CHECKSUM_MISMATCH')) {
+              return {
+                reasonCode: 'TOOLKIT_CHECKSUM_MISMATCH',
+                reason: 'SHA-256 checksum mismatch between installed /usr/local/hestia/bin/v-* script and repository source.',
+              };
+            }
+            if (combined.includes('TOOLKIT_ZERO_FILES_VERIFIED')) {
+              return {
+                reasonCode: 'TOOLKIT_ZERO_FILES_VERIFIED',
+                reason: 'Zero companion toolkit scripts were verified during verify_integrity.',
               };
             }
             return undefined;

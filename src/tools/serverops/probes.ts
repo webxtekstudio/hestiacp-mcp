@@ -614,6 +614,7 @@ export function registerProbeTools(
             const errors: string[] = [];
 
             let effectiveVersion = detectedVersion;
+            let liveVersionDetected = false;
             let servicesTotal: number | null = null;
             let servicesRunning: number | null = null;
             const stoppedServices: string[] = [];
@@ -651,8 +652,14 @@ export function registerProbeTools(
                   batchRes.parsedJson !== null && typeof batchRes.parsedJson === 'object'
                     ? (batchRes.parsedJson as Record<string, unknown>)
                     : (safeJsonParse(batchRes.stdout) as Record<string, unknown> | undefined);
-                if (typeof summary?.['detectedVersion'] === 'string' && !effectiveVersion) {
-                  effectiveVersion = summary['detectedVersion'];
+                if (
+                  typeof summary?.['detectedVersion'] === 'string' &&
+                  summary['detectedVersion'].trim().length > 0
+                ) {
+                  liveVersionDetected = true;
+                  if (!effectiveVersion) {
+                    effectiveVersion = summary['detectedVersion'].trim();
+                  }
                 }
                 const svcObj = summary?.['services'];
                 if (
@@ -738,20 +745,22 @@ export function registerProbeTools(
               }
             }
 
-            const reachable = servicesOk || bansOk || effectiveVersion !== null;
+            const reachable = servicesOk || bansOk || liveVersionDetected;
+            const reportedVersion = reachable ? effectiveVersion : null;
             const versionDrift = Boolean(
-              versionDriftWarning ||
-                (effectiveVersion !== null && effectiveVersion !== target.expectedVersion),
+              reachable &&
+                (versionDriftWarning ||
+                  (reportedVersion !== null && reportedVersion !== target.expectedVersion)),
             );
 
             return {
               targetId: target.id,
               reachable,
               transport: transport.kind,
-              detectedVersion: effectiveVersion,
+              detectedVersion: reportedVersion,
               expectedVersion: target.expectedVersion,
               versionDrift,
-              ...(versionDriftWarning ? { versionDriftWarning } : {}),
+              ...(reachable && versionDriftWarning ? { versionDriftWarning } : {}),
               servicesTotal,
               servicesRunning,
               stoppedServices,

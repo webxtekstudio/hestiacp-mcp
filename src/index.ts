@@ -1,11 +1,6 @@
 #!/usr/bin/env node
 
 import {
-  closeSync,
-  constants,
-  fstatSync,
-  lstatSync,
-  openSync,
   readFileSync,
   realpathSync,
 } from 'node:fs';
@@ -17,8 +12,8 @@ import { formatStartupConfigError } from './config/env.js';
 import { TargetRegistry } from './config/target-registry.js';
 import {
   validateAuditLogPath,
-  verifyAuditLogChain,
-  type AuditEvent,
+  verifyAuditLogSegments,
+  type AuditChainStatus,
 } from './security/audit-log.js';
 import { redactError, redactText } from './security/redact.js';
 import { createHestiaMcpServer } from './server.js';
@@ -32,15 +27,14 @@ import {
 
 const DEFAULT_AUDIT_TAIL = 50;
 const MAX_AUDIT_TAIL = 10_000;
-const MAX_AUDIT_READ_BYTES = 20 * 1024 * 1024;
 
 function readPackageVersion(): string {
   try {
     const pkgPath = new URL('../package.json', import.meta.url);
     const parsed = JSON.parse(readFileSync(pkgPath, 'utf8')) as { version?: unknown };
-    return typeof parsed.version === 'string' && parsed.version.length > 0 ? parsed.version : '1.3.0';
+    return typeof parsed.version === 'string' && parsed.version.length > 0 ? parsed.version : '1.3.1';
   } catch {
-    return '1.3.0';
+    return '1.3.1';
   }
 }
 
@@ -51,6 +45,9 @@ function logStderr(message: string): void {
 export interface AuditChainVerification {
   readonly valid: boolean;
   readonly checkedCount: number;
+  readonly startsAtGenesis?: boolean;
+  readonly partialChain?: boolean;
+  readonly status?: AuditChainStatus;
   readonly brokenIndex?: number;
   readonly reason?: string;
 }
@@ -148,64 +145,63 @@ export function runAuditCli(options: RunAuditCliOptions): number {
     return fail(redactError(error));
   }
 
-  let rawContent: string;
-  let fd: number | undefined;
+  let segments;
   try {
-    const lstat = lstatSync(resolvedPath);
-    if (lstat.isSymbolicLink() || !lstat.isFile()) {
-      return fail('Audit log target must be a regular non-symlink file.');
-    }
-    fd = openSync(resolvedPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-    const stat = fstatSync(fd);
-    if (!stat.isFile()) {
-      return fail('Audit log file descriptor is not a regular file.');
-    }
-    if (stat.size > MAX_AUDIT_READ_BYTES) {
-      return fail(
-        `Audit log file exceeds maximum safe read size (${stat.size} > ${MAX_AUDIT_READ_BYTES} bytes).`,
-      );
-    }
-    rawContent = readFileSync(fd, 'utf8');
+    segments = verifyAuditLogSegments(resolvedPath);
   } catch (error) {
     return fail(redactError(error));
-  } finally {
-    if (fd !== undefined) {
-      try {
-        closeSync(fd);
-      } catch {
-        // Ignore close errors.
-      }
-    }
   }
 
-  const lines = rawContent
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0);
-  const events: AuditEvent[] = [];
-  for (let i = 0; i < lines.length; i += 1) {
-    try {
-      const parsed = JSON.parse(lines[i]!) as unknown;
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        return fail(`Invalid audit log JSON object on line ${i + 1}.`);
-      }
-      events.push(parsed as AuditEvent);
-    } catch {
-      return fail(`Malformed JSON on audit log line ${i + 1}.`);
-    }
+  if (!segments.hasBackupSegment && !segments.hasActiveSegment) {
+    return fail(`Audit log file does not exist: ${resolvedPath}`);
   }
 
-  const chainIntegrity = verifyAuditLogChain(events);
-  const tailedEvents = events.slice(-tailCount);
+  const tailedEvents = segments.events.slice(-tailCount);
+  const chainIntegrity = {
+    valid: segments.valid,
+    checked: segments.checked,
+    checkedCount: segments.checkedCount,
+    startsAtGenesis: segments.startsAtGenesis,
+    partialChain: segments.partialChain,
+    status: segments.status,
+    ...(segments.brokenAtIndex !== undefined ? { brokenAtIndex: segments.brokenAtIndex } : {}),
+    ...(segments.brokenIndex !== undefined ? { brokenIndex: segments.brokenIndex } : {}),
+    ...(segments.reason !== undefined ? { reason: segments.reason } : {}),
+  };
+  const ok = segments.status !== 'broken';
+
+  const formatChainStatusLabel = (): string => {
+    switch (segments.status) {
+      case 'valid_complete':
+        return `VALID (complete from genesis, ${segments.checkedCount} checked)`;
+      case 'valid_partial':
+        return `VALID (partial chain: rotated or missing prefix, ${segments.checkedCount} checked)`;
+      case 'empty':
+        return 'EMPTY (0 entries)';
+      case 'legacy':
+        return `LEGACY (${segments.totalEvents} pre-hash entries)`;
+      case 'broken':
+        return `BROKEN (${segments.reason ?? 'integrity check failed'})`;
+    }
+  };
 
   if (jsonOutput) {
     writeStdout(
       `${JSON.stringify(
         {
-          ok: chainIntegrity.valid,
-          filePath: resolvedPath,
-          totalEvents: events.length,
+          ok,
+          filePath: segments.filePath,
+          backupPath: segments.backupPath,
+          hasBackupSegment: segments.hasBackupSegment,
+          hasActiveSegment: segments.hasActiveSegment,
+          segmentsRead: segments.segmentsRead,
+          backupEventCount: segments.backupEventCount,
+          activeEventCount: segments.activeEventCount,
+          totalEvents: segments.totalEvents,
           returnedEvents: tailedEvents.length,
+          status: segments.status,
+          startsAtGenesis: segments.startsAtGenesis,
+          partialChain: segments.partialChain,
           chainIntegrity,
           events: tailedEvents,
         },
@@ -215,12 +211,9 @@ export function runAuditCli(options: RunAuditCliOptions): number {
     );
   } else {
     const outLines: string[] = [
-      `hestiacp-mcp audit: ${resolvedPath}`,
-      `Events: ${tailedEvents.length} shown of ${events.length} total | Hash chain: ${
-        chainIntegrity.valid
-          ? `VALID (${chainIntegrity.checkedCount} checked)`
-          : `INVALID (${chainIntegrity.reason ?? 'integrity check failed'})`
-      }`,
+      `hestiacp-mcp audit: ${segments.filePath}`,
+      `Segments: ${segments.segmentsRead.length > 0 ? segments.segmentsRead.join(' -> ') : 'none'} (backup=${segments.backupEventCount}, active=${segments.activeEventCount})`,
+      `Events: ${tailedEvents.length} shown of ${segments.totalEvents} total | Hash chain: ${formatChainStatusLabel()}`,
       '',
     ];
     for (const ev of tailedEvents) {
@@ -231,7 +224,7 @@ export function runAuditCli(options: RunAuditCliOptions): number {
     writeStdout(`${outLines.join('\n')}\n`);
   }
 
-  return chainIntegrity.valid ? 0 : 1;
+  return ok ? 0 : 1;
 }
 
 function formatHelpText(serverVersion: string): string {
@@ -286,6 +279,7 @@ function formatHelpText(serverVersion: string): string {
     '  HESTIACP_HTTP_PORT               HTTP listen port (default: 3100)',
     '  HESTIACP_HTTP_AUTH_TOKEN         Required Bearer token (>= 32 chars) when HTTP transport is active',
     '  HESTIACP_HTTP_ALLOWED_ORIGINS    Optional comma-separated http/https Origin allowlist',
+    '  HESTIACP_HTTP_TRUSTED_PROXIES    Optional comma-separated trusted proxy IPs or CIDRs for X-Forwarded-For',
     '  HESTIACP_AUDIT_LOG               Optional JSONL audit ledger file path',
     '  HESTIACP_OVERLAY_DIR             Optional local overlay directory',
     '  HESTIACP_SSH_MAX_CONCURRENT      Per-target SSH concurrency limit (1..16, default: 4)',
@@ -370,6 +364,7 @@ async function main(): Promise<void> {
       port: httpConfig?.port ?? DEFAULT_HTTP_PORT,
       authToken,
       allowedOrigins: httpConfig?.allowedOrigins,
+      trustedProxies: httpConfig?.trustedProxies,
       createServer: () =>
         createHestiaMcpServer({
           registry,

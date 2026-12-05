@@ -1,3 +1,4 @@
+import { isIP } from 'node:net';
 import { z } from 'zod';
 import { VERIFIED_HESTIA_VERSION } from '../catalog/query.js';
 import { isSafeAbsoluteBinaryPath } from '../platform/profile.js';
@@ -66,6 +67,7 @@ export interface HttpServerEnvConfig {
   readonly port: number;
   readonly authToken?: string;
   readonly allowedOrigins: readonly string[];
+  readonly trustedProxies?: readonly string[];
 }
 
 export interface LoadedEnvConfig {
@@ -208,6 +210,7 @@ const RawEnvSchema = z.object({
   HESTIACP_HTTP_PORT: z.unknown().optional(),
   HESTIACP_HTTP_AUTH_TOKEN: optionalNonEmptyString(),
   HESTIACP_HTTP_ALLOWED_ORIGINS: optionalNonEmptyString(),
+  HESTIACP_HTTP_TRUSTED_PROXIES: optionalNonEmptyString(),
 });
 
 const ApiCredentialsSchema = z.object({
@@ -332,6 +335,67 @@ function parseAllowedOriginsEnv(rawValue: string | undefined): readonly string[]
   return normalized;
 }
 
+function parseTrustedProxiesEnv(rawValue: string | undefined): readonly string[] | undefined {
+  if (rawValue === undefined) {
+    return undefined;
+  }
+  const rawParts = rawValue.split(',').map((item) => item.trim());
+  if (rawParts.length === 0 || rawParts.some((item) => item.length === 0)) {
+    throw new Error(
+      'Invalid empty entry in HESTIACP_HTTP_TRUSTED_PROXIES (expected comma-separated IPv4/IPv6 addresses or CIDRs).',
+    );
+  }
+  const normalized: string[] = [];
+  const seen = new Set<string>();
+  for (const item of rawParts) {
+    if (item.includes('/')) {
+      const slashParts = item.split('/');
+      if (slashParts.length !== 2) {
+        throw new Error(
+          `Invalid CIDR "${item}" in HESTIACP_HTTP_TRUSTED_PROXIES (expected <ip>/<prefix>).`,
+        );
+      }
+      const ipPart = slashParts[0]!;
+      const prefixPart = slashParts[1]!;
+      const ipVersion = isIP(ipPart);
+      if (ipVersion === 0) {
+        throw new Error(
+          `Invalid CIDR IP "${item}" in HESTIACP_HTTP_TRUSTED_PROXIES (expected valid IPv4/IPv6 address).`,
+        );
+      }
+      if (!/^[0-9]+$/.test(prefixPart)) {
+        throw new Error(
+          `Invalid CIDR prefix "${item}" in HESTIACP_HTTP_TRUSTED_PROXIES (expected numeric prefix).`,
+        );
+      }
+      const prefix = Number(prefixPart);
+      const maxPrefix = ipVersion === 4 ? 32 : 128;
+      if (!Number.isInteger(prefix) || prefix < 0 || prefix > maxPrefix) {
+        throw new Error(
+          `Invalid CIDR prefix "${item}" in HESTIACP_HTTP_TRUSTED_PROXIES (expected 0..${maxPrefix} for IPv${ipVersion}).`,
+        );
+      }
+      const canonical = `${ipPart}/${prefix}`;
+      if (!seen.has(canonical)) {
+        seen.add(canonical);
+        normalized.push(canonical);
+      }
+      continue;
+    }
+
+    if (isIP(item) === 0) {
+      throw new Error(
+        `Invalid IP or CIDR "${item}" in HESTIACP_HTTP_TRUSTED_PROXIES (expected valid IPv4/IPv6 address or CIDR).`,
+      );
+    }
+    if (!seen.has(item)) {
+      seen.add(item);
+      normalized.push(item);
+    }
+  }
+  return normalized;
+}
+
 const HttpServerConfigSchema = z.object({
   enabled: envBoolean(false),
   host: z
@@ -342,6 +406,7 @@ const HttpServerConfigSchema = z.object({
   port: envPositiveInt(3100, 65535),
   authToken: z.string().trim().min(1).optional(),
   allowedOrigins: z.array(z.string().min(1)),
+  trustedProxies: z.array(z.string().min(1)).optional(),
 });
 
 function parseHttpServerEnv(raw: z.infer<typeof RawEnvSchema>): HttpServerEnvConfig | undefined {
@@ -350,7 +415,8 @@ function parseHttpServerEnv(raw: z.infer<typeof RawEnvSchema>): HttpServerEnvCon
     raw.HESTIACP_HTTP_HOST !== undefined ||
     (raw.HESTIACP_HTTP_PORT !== undefined && raw.HESTIACP_HTTP_PORT !== '') ||
     raw.HESTIACP_HTTP_AUTH_TOKEN !== undefined ||
-    raw.HESTIACP_HTTP_ALLOWED_ORIGINS !== undefined;
+    raw.HESTIACP_HTTP_ALLOWED_ORIGINS !== undefined ||
+    raw.HESTIACP_HTTP_TRUSTED_PROXIES !== undefined;
 
   if (!hasAnyHttpVar) {
     return undefined;
@@ -362,6 +428,7 @@ function parseHttpServerEnv(raw: z.infer<typeof RawEnvSchema>): HttpServerEnvCon
     port: raw.HESTIACP_HTTP_PORT,
     authToken: raw.HESTIACP_HTTP_AUTH_TOKEN,
     allowedOrigins: parseAllowedOriginsEnv(raw.HESTIACP_HTTP_ALLOWED_ORIGINS),
+    trustedProxies: parseTrustedProxiesEnv(raw.HESTIACP_HTTP_TRUSTED_PROXIES),
   });
 
   return {
@@ -370,6 +437,7 @@ function parseHttpServerEnv(raw: z.infer<typeof RawEnvSchema>): HttpServerEnvCon
     port: parsed.port,
     ...(parsed.authToken ? { authToken: parsed.authToken } : {}),
     allowedOrigins: parsed.allowedOrigins,
+    ...(parsed.trustedProxies !== undefined ? { trustedProxies: parsed.trustedProxies } : {}),
   };
 }
 
@@ -468,6 +536,7 @@ const STARTUP_FIELD_HINTS: Readonly<Record<string, string>> = {
   allowSystem: 'HESTIACP_ALLOW_SYSTEM (allowSystem)',
   authToken: 'HESTIACP_HTTP_AUTH_TOKEN (authToken)',
   allowedOrigins: 'HESTIACP_HTTP_ALLOWED_ORIGINS (allowedOrigins)',
+  trustedProxies: 'HESTIACP_HTTP_TRUSTED_PROXIES (trustedProxies)',
 };
 
 /**

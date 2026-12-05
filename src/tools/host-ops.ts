@@ -17,6 +17,7 @@ import type {
 } from '../config/target-registry.js';
 import { computeArgsHash, type AuditDecision } from '../security/audit-log.js';
 import { ConfirmationManager, type OperationBinding } from '../security/confirmation.js';
+import { evaluateSubjectScope } from '../security/policy.js';
 import { redactError, redactText } from '../security/redact.js';
 import {
   ARG_VALIDATORS,
@@ -1404,6 +1405,12 @@ export interface HostMutationGateOptions {
   readonly confirm?: boolean;
   readonly confirmationToken?: string;
   readonly canonicalArgs: readonly string[];
+  readonly scope?: {
+    readonly user?: string;
+    readonly domain?: string;
+    readonly aliases?: readonly string[];
+    readonly globalAllUsers?: boolean;
+  };
   readonly buildRequest: (target: TargetConfig) => HostMutationRequest;
   readonly checkTargetUnsupported?: (
     target: TargetConfig,
@@ -1414,6 +1421,7 @@ export interface HostMutationGateOptions {
     readonly stderr: string;
     readonly exitCode: number;
   }) => { readonly reasonCode: string; readonly reason: string } | undefined;
+  readonly onAfterExecute?: (target: TargetConfig) => void;
 }
 
 export async function executeHostMutationWithGates(
@@ -1473,6 +1481,50 @@ export async function executeHostMutationWithGates(
       },
       isError: true,
     };
+  }
+
+  if (opts.scope) {
+    const scopeDomains = [
+      ...(opts.scope.domain !== undefined ? [opts.scope.domain] : []),
+      ...(opts.scope.aliases ?? []),
+    ];
+    const scopeDenied = evaluateSubjectScope({
+      target,
+      commandName: opts.toolName,
+      risk: effectiveRisk,
+      ...(opts.scope.user !== undefined ? { users: [opts.scope.user] } : {}),
+      ...(scopeDomains.length > 0 ? { domains: scopeDomains } : {}),
+      ...(opts.scope.globalAllUsers !== undefined
+        ? { globalAllUsers: opts.scope.globalAllUsers }
+        : {}),
+    });
+    if (scopeDenied) {
+      opts.executor.recordAuditEvent({
+        targetId: target.id,
+        tool: opts.toolName,
+        command: opts.commandLabel,
+        risk: effectiveRisk,
+        decision: 'deny',
+        reasonCode: 'SCOPE_DENIED',
+        argsHash,
+        redactedArgs,
+        ok: false,
+        durationMs: Date.now() - startedAt,
+      });
+      return {
+        content: [{ type: 'text', text: scopeDenied.reason }],
+        structuredContent: {
+          ok: false,
+          targetId: target.id,
+          command: opts.commandLabel,
+          reasonCode: 'SCOPE_DENIED',
+          reason: scopeDenied.reason,
+          detectedVersion,
+          ...(versionDriftWarning ? { versionDriftWarning } : {}),
+        },
+        isError: true,
+      };
+    }
   }
 
   if (
@@ -1597,6 +1649,7 @@ export async function executeHostMutationWithGates(
 
   const redactedPreview = redactText(preview, secrets);
   const mcpContext = buildExecutorMcpContext(opts.server, opts.ctx);
+  const canElicit = !mcpContext.isTask && mcpContext.clientSupportsElicitation;
   const binding: OperationBinding | undefined =
     effectiveRisk === 'system'
       ? {
@@ -1610,7 +1663,7 @@ export async function executeHostMutationWithGates(
   if (opts.dryRun) {
     const issued =
       binding &&
-      !mcpContext.clientSupportsElicitation &&
+      !canElicit &&
       target.policy.allowNonInteractiveConfirm
         ? opts.confirmationManager.issueToken(binding)
         : undefined;
@@ -1670,7 +1723,7 @@ export async function executeHostMutationWithGates(
   };
 
   if (binding) {
-    if (mcpContext.clientSupportsElicitation) {
+    if (canElicit) {
       const respView = inputResponse(mcpContext.inputResponses, 'confirm');
       if (respView.kind === 'missing') {
         const requestState = opts.confirmationManager.sealElicitationState(binding);
@@ -1878,6 +1931,7 @@ export async function executeHostMutationWithGates(
     }
 
     const result = await transport.executeHostMutation(mutationRequest);
+    opts.onAfterExecute?.(target);
     await reportToolProgress(
       opts.ctx,
       1,

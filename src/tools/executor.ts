@@ -24,7 +24,13 @@ import {
   type AuditRisk,
 } from '../security/audit-log.js';
 import { ConfirmationManager, type OperationBinding } from '../security/confirmation.js';
-import { evaluateAndValidateInvocation } from '../security/policy.js';
+import {
+  evaluateAndValidateInvocation,
+  evaluateSubjectScope,
+  filterScopedCollectionPayload,
+  hasActiveDomainScope,
+  hasActiveUserScope,
+} from '../security/policy.js';
 import {
   buildDryRunPreview,
   buildRemoteHestiaCommand,
@@ -53,6 +59,7 @@ import type { ToolkitScriptName } from './useful-tools/catalog.js';
 import { detectToolkitCapabilities } from './useful-tools/detect.js';
 
 export const VERIFIED_CATALOG_VERSION = VERIFIED_HESTIA_VERSION;
+export const DEFAULT_VERSION_CACHE_TTL_MS = 300_000;
 
 const ElicitationConfirmSchema = z.object({
   confirm: z
@@ -154,6 +161,12 @@ export interface ExecuteToolkitMutationInput {
   readonly scriptName: ToolkitScriptName;
   readonly args: readonly string[];
   readonly risk: 'write' | 'destructive' | 'system';
+  readonly scope?: {
+    readonly user?: string;
+    readonly domain?: string;
+    readonly aliases?: readonly string[];
+    readonly globalAllUsers?: boolean;
+  };
   readonly longRunning?: boolean;
   readonly supportsJson?: boolean;
   readonly dryRun?: boolean;
@@ -166,6 +179,7 @@ export interface ExecuteToolkitMutationInput {
 export interface HestiaExecutor {
   readonly confirmations: ConfirmationManager;
   setLogBridge?(bridge?: ExecutorLogBridge): void;
+  invalidateTargetVersion?(targetId: string): void;
   execute(input: ExecuteHestiaCommandInput): Promise<CallToolResult | InputRequiredResult>;
   resolveTargetTransport(
     targetId?: string,
@@ -210,6 +224,26 @@ const SSL_PRIVATE_KEY_COMMANDS = new Set<string>([
   'v-list-mail-domain-ssl',
   'v-list-sys-hestia-ssl',
 ]);
+
+const DOMAIN_COLLECTION_LIST_COMMANDS = new Set<string>([
+  'v-list-web-domains',
+  'v-list-mail-domains',
+  'v-list-dns-domains',
+]);
+
+const VERSION_INVALIDATING_COMMANDS = new Set<string>([
+  'v-update-sys-hestia',
+  'v-update-sys-hestia-all',
+  'v-update-sys-hestia-git',
+]);
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
 
 function resolveEffectiveArgs(
   commandName: string,
@@ -378,7 +412,10 @@ export function createHestiaExecutor(options: CreateHestiaExecutorOptions): Hest
   } = options;
   let activeLogBridge = options.logBridge;
   const transports = new Map<string, HestiaTransport>();
-  const detectedVersions = new Map<string, Promise<string | null>>();
+  const detectedVersions = new Map<
+    string,
+    { readonly promise: Promise<string | null>; readonly expiresAt: number }
+  >();
 
   function emitLogEventSafe(
     level: 'info' | 'warning' | 'error',
@@ -475,9 +512,13 @@ export function createHestiaExecutor(options: CreateHestiaExecutorOptions): Hest
     transport: HestiaTransport,
     signal?: AbortSignal,
   ): Promise<string | null> {
+    const now = Date.now();
     const cached = detectedVersions.get(target.id);
+    if (cached && now < cached.expiresAt) {
+      return cached.promise;
+    }
     if (cached) {
-      return cached;
+      detectedVersions.delete(target.id);
     }
 
     const probe = (async () => {
@@ -501,9 +542,13 @@ export function createHestiaExecutor(options: CreateHestiaExecutorOptions): Hest
       }
     })();
 
-    detectedVersions.set(target.id, probe);
+    const cacheEntry = {
+      promise: probe,
+      expiresAt: now + DEFAULT_VERSION_CACHE_TTL_MS,
+    };
+    detectedVersions.set(target.id, cacheEntry);
     const resolved = await probe;
-    if (resolved === null && detectedVersions.get(target.id) === probe) {
+    if (resolved === null && detectedVersions.get(target.id) === cacheEntry) {
       detectedVersions.delete(target.id);
     }
     return resolved;
@@ -802,6 +847,13 @@ export function createHestiaExecutor(options: CreateHestiaExecutorOptions): Hest
 
     setLogBridge(bridge?: ExecutorLogBridge): void {
       activeLogBridge = bridge;
+    },
+
+    invalidateTargetVersion(targetId: string): void {
+      const normalized = targetId.trim();
+      if (normalized.length > 0) {
+        detectedVersions.delete(normalized);
+      }
     },
 
     resolveTargetTransport: resolveTargetTransportInternal,
@@ -1114,6 +1166,9 @@ export function createHestiaExecutor(options: CreateHestiaExecutorOptions): Hest
             ...(effectiveSignal ? { signal: effectiveSignal } : {}),
           } as ExecutionRequest),
         );
+        if (VERSION_INVALIDATING_COMMANDS.has(invocation.command.name)) {
+          detectedVersions.delete(target.id);
+        }
         if (emitProgress) {
           try {
             await reportProgress!(
@@ -1129,6 +1184,88 @@ export function createHestiaExecutor(options: CreateHestiaExecutorOptions): Hest
           }
         }
 
+        let effectiveResult = result;
+        const needsUserCollectionFilter =
+          invocation.command.name === 'v-list-users' &&
+          (target.policy.allowedUsers !== undefined || target.policy.deniedUsers !== undefined);
+        const needsDomainCollectionFilter =
+          DOMAIN_COLLECTION_LIST_COMMANDS.has(invocation.command.name) &&
+          target.policy.allowedDomains !== undefined;
+
+        if (result.ok && (needsUserCollectionFilter || needsDomainCollectionFilter)) {
+          const trimmedStdout = result.stdout.trim();
+          let candidatePayload: unknown;
+          let parseFailed = false;
+
+          if (trimmedStdout.length > 0) {
+            const parsed = safeJsonParseStrict(trimmedStdout);
+            if (!parsed.ok) {
+              parseFailed = true;
+            } else {
+              candidatePayload = parsed.value;
+            }
+          } else if (result.parsedJson !== undefined) {
+            candidatePayload = result.parsedJson;
+          }
+
+          if (trimmedStdout.length > 0 || result.parsedJson !== undefined) {
+            const isEmptyArray =
+              Array.isArray(candidatePayload) && candidatePayload.length === 0;
+            if (parseFailed || (!isEmptyArray && !isPlainRecord(candidatePayload))) {
+              const reason = `Collection output from "${invocation.command.name}" on target "${target.id}" failed fail-closed RBAC JSON validation and was withheld.`;
+              recordAuditEventSafe(
+                {
+                  targetId: target.id,
+                  tool: toolLabel,
+                  command: invocation.command.name,
+                  risk: invocation.command.risk,
+                  decision: 'deny',
+                  reasonCode: 'SCOPE_DENIED',
+                  argsHash: effectiveArgsHash,
+                  redactedArgs: safeRedactedArgs,
+                  exitCode: result.exitCode,
+                  ok: false,
+                  durationMs: result.durationMs,
+                  truncated: result.truncated,
+                },
+                { secrets: allSecrets, reason },
+              );
+              return {
+                content: [{ type: 'text', text: reason }],
+                structuredContent: {
+                  ok: false,
+                  targetId: target.id,
+                  command: invocation.command.name,
+                  reasonCode: 'SCOPE_DENIED',
+                  reason,
+                  detectedVersion,
+                  ...(versionDriftWarning ? { versionDriftWarning } : {}),
+                },
+                isError: true,
+              };
+            }
+
+            if (isEmptyArray) {
+              effectiveResult = {
+                ...result,
+                stdout: '[]',
+                parsedJson: [],
+              };
+            } else {
+              const { filtered } = filterScopedCollectionPayload(
+                invocation.command.name,
+                candidatePayload,
+                target.policy,
+              );
+              effectiveResult = {
+                ...result,
+                stdout: JSON.stringify(filtered),
+                parsedJson: filtered,
+              };
+            }
+          }
+        }
+
         recordAuditEventSafe({
           targetId: target.id,
           tool: toolLabel,
@@ -1137,14 +1274,14 @@ export function createHestiaExecutor(options: CreateHestiaExecutorOptions): Hest
           decision: 'allow',
           argsHash: effectiveArgsHash,
           redactedArgs: safeRedactedArgs,
-          exitCode: result.exitCode,
-          ok: result.ok,
-          durationMs: result.durationMs,
-          truncated: result.truncated,
+          exitCode: effectiveResult.exitCode,
+          ok: effectiveResult.ok,
+          durationMs: effectiveResult.durationMs,
+          truncated: effectiveResult.truncated,
         });
 
         const formatted = formatExecutionResult(
-          result,
+          effectiveResult,
           allSecrets,
           invocation.maxOutputBytes,
           detectedVersion,
@@ -1266,6 +1403,38 @@ export function createHestiaExecutor(options: CreateHestiaExecutorOptions): Hest
             targetId: target.id,
             command: input.definition.name,
             reasonCode: 'RISK_NOT_ALLOWED',
+            reason,
+            detectedVersion,
+            ...(versionDriftWarning ? { versionDriftWarning } : {}),
+          },
+          isError: true,
+        };
+      }
+
+      if (hasActiveUserScope(target.policy) || hasActiveDomainScope(target.policy)) {
+        const reason = `Overlay command "${input.definition.name}" denied on target "${target.id}": overlay commands lack declared user or domain subjects and are blocked when target scope restrictions are active.`;
+        recordAuditEventSafe(
+          {
+            targetId: target.id,
+            tool: toolLabel,
+            command: commandLabel,
+            risk,
+            decision: 'deny',
+            reasonCode: 'SCOPE_DENIED',
+            argsHash,
+            redactedArgs,
+            ok: false,
+            durationMs: Date.now() - startedAt,
+          },
+          { secrets, reason },
+        );
+        return {
+          content: [{ type: 'text', text: reason }],
+          structuredContent: {
+            ok: false,
+            targetId: target.id,
+            command: input.definition.name,
+            reasonCode: 'SCOPE_DENIED',
             reason,
             detectedVersion,
             ...(versionDriftWarning ? { versionDriftWarning } : {}),
@@ -1739,6 +1908,55 @@ export function createHestiaExecutor(options: CreateHestiaExecutorOptions): Hest
             command: input.scriptName,
             reasonCode: 'RISK_NOT_ALLOWED',
             reason,
+            detectedVersion,
+            ...(versionDriftWarning ? { versionDriftWarning } : {}),
+          },
+          isError: true,
+        };
+      }
+
+      const toolkitDomains: string[] = [];
+      if (input.scope?.domain !== undefined) {
+        toolkitDomains.push(input.scope.domain);
+      }
+      if (input.scope?.aliases) {
+        toolkitDomains.push(...input.scope.aliases);
+      }
+      const scopeDenied = evaluateSubjectScope({
+        target,
+        commandName: input.scriptName,
+        risk: input.risk,
+        ...(input.scope?.user !== undefined ? { users: [input.scope.user] } : {}),
+        ...(toolkitDomains.length > 0 ? { domains: toolkitDomains } : {}),
+        ...(input.scope?.globalAllUsers !== undefined
+          ? { globalAllUsers: input.scope.globalAllUsers }
+          : {}),
+      });
+      if (scopeDenied) {
+        const redactedReason = redactText(scopeDenied.reason, secrets);
+        recordAuditEventSafe(
+          {
+            targetId: target.id,
+            tool: toolLabel,
+            command: input.scriptName,
+            risk: input.risk,
+            decision: 'deny',
+            reasonCode: 'SCOPE_DENIED',
+            argsHash,
+            redactedArgs,
+            ok: false,
+            durationMs: Date.now() - startedAt,
+          },
+          { secrets, reason: redactedReason },
+        );
+        return {
+          content: [{ type: 'text', text: redactedReason }],
+          structuredContent: {
+            ok: false,
+            targetId: target.id,
+            command: input.scriptName,
+            reasonCode: 'SCOPE_DENIED',
+            reason: redactedReason,
             detectedVersion,
             ...(versionDriftWarning ? { versionDriftWarning } : {}),
           },
