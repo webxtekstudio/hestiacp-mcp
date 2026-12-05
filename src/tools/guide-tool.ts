@@ -1,6 +1,7 @@
 import type { McpServer, ToolAnnotations } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import type { KnowledgeRepository } from '../knowledge/loader.js';
+import { TOOL_OUTPUT_SCHEMAS } from '../protocol/output-schemas.js';
 import type { HestiaExecutor } from './executor.js';
 import { detectToolkitCapabilities } from './useful-tools/detect.js';
 
@@ -46,6 +47,7 @@ export function registerGuideTool(
           .optional()
           .describe('Optional target ID to check installed toolkit scripts and HestiaCP version drift.'),
       }),
+      outputSchema: TOOL_OUTPUT_SCHEMAS.hestia_get_guide,
       annotations: GUIDE_READ_ANNOTATIONS,
     },
     async ({ topic, scope, targetId }) => {

@@ -186,6 +186,7 @@ export function registerMetaTools(
       description:
         `Search the 526-command HestiaCP ${VERIFIED_HESTIA_VERSION} catalog by keyword, domain, or risk class to discover available operations and argument shapes.`,
       inputSchema: SearchCommandsInputSchema,
+      outputSchema: TOOL_OUTPUT_SCHEMAS.hestia_search_commands,
       annotations: META_READ_ANNOTATIONS,
     },
     async ({ query, domain, risk, includeBlocked, limit }) => {
@@ -238,6 +239,7 @@ export function registerMetaTools(
       description:
         'Return the full catalog specification for a single HestiaCP CLI command including positional arguments, types, JSON support, and risk classification.',
       inputSchema: DescribeCommandInputSchema,
+      outputSchema: TOOL_OUTPUT_SCHEMAS.hestia_describe_command,
       annotations: META_READ_ANNOTATIONS,
     },
     async ({ command }) => {

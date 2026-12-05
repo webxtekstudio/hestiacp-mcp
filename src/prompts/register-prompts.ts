@@ -4,37 +4,96 @@ import type { TargetRegistry } from '../config/target-registry.js';
 import { ARG_VALIDATORS } from '../security/validators.js';
 import { HOST_SYSTEMD_UNITS } from '../tools/host-ops.js';
 
-const PromptUserSchema = ARG_VALIDATORS.user.optional().describe('Optional HestiaCP username.');
-const PromptDomainSchema = ARG_VALIDATORS.domain.optional().describe('Optional domain name.');
-
-const PromptFocusSchema = z
-  .string()
-  .regex(
-    /^(?:all|(?:SSH|KRN|FW|FS|PATCH|WEB)(?:,(?:SSH|KRN|FW|FS|PATCH|WEB))*)$/,
-    'Invalid focus/categories format (expected "all" or comma-separated SSH, KRN, FW, FS, PATCH, WEB).',
-  )
-  .max(40)
-  .optional()
-  .describe('Optional hardening category focus ("all" or comma-separated SSH, KRN, FW, FS, PATCH, WEB).');
-
-const PromptServerProfileSchema = z
-  .enum([
-    'public_hosting',
-    'cloudflare_origin',
-    'wordpress_agency',
-    'web_only_no_mail',
-    'private_panel',
-  ])
-  .optional()
-  .describe(
-    'Server security profile ("public_hosting", "cloudflare_origin", "wordpress_agency", "web_only_no_mail", or "private_panel").',
-  );
-
 export const PROMPT_COUNT = 13;
 
 const MAX_COMPLETION_ITEMS = 100;
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHAR_REGEX = /[\x00-\x1f\x7f]/;
+
+const PROMPT_FOCUS_COMPLETIONS = ['all', 'SSH', 'KRN', 'FW', 'FS', 'PATCH', 'WEB'] as const;
+const SERVER_PROFILE_OPTIONS = [
+  'public_hosting',
+  'cloudflare_origin',
+  'wordpress_agency',
+  'web_only_no_mail',
+  'private_panel',
+] as const;
+
+const PromptUserSchema = ARG_VALIDATORS.user.optional().describe('Optional HestiaCP username.');
+const PromptDomainSchema = ARG_VALIDATORS.domain.optional().describe('Optional domain name.');
+
+const PromptFocusSchema = completable(
+  z
+    .string()
+    .regex(
+      /^(?:all|(?:SSH|KRN|FW|FS|PATCH|WEB)(?:,(?:SSH|KRN|FW|FS|PATCH|WEB))*)$/,
+      'Invalid focus/categories format (expected "all" or comma-separated SSH, KRN, FW, FS, PATCH, WEB).',
+    )
+    .max(40)
+    .describe('Optional hardening category focus ("all" or comma-separated SSH, KRN, FW, FS, PATCH, WEB).'),
+  (value: string) => {
+    if (CONTROL_CHAR_REGEX.test(value)) {
+      return [];
+    }
+    const trimmed = value.trim();
+    const lastComma = trimmed.lastIndexOf(',');
+    if (lastComma !== -1) {
+      const prefix = trimmed.slice(0, lastComma + 1);
+      const already = new Set(
+        trimmed
+          .slice(0, lastComma)
+          .split(',')
+          .map((item) => item.trim().toUpperCase())
+          .filter(Boolean),
+      );
+      const tokenPrefix = trimmed.slice(lastComma + 1).trim().toLowerCase();
+      return PROMPT_FOCUS_COMPLETIONS.filter(
+        (opt) =>
+          opt !== 'all' &&
+          !already.has(opt) &&
+          opt.toLowerCase().startsWith(tokenPrefix),
+      )
+        .map((opt) => `${prefix}${opt}`)
+        .slice(0, MAX_COMPLETION_ITEMS);
+    }
+    const prefix = trimmed.toLowerCase();
+    return PROMPT_FOCUS_COMPLETIONS.filter((opt) =>
+      opt.toLowerCase().startsWith(prefix),
+    ).slice(0, MAX_COMPLETION_ITEMS);
+  },
+).optional();
+
+const PromptServerProfileSchema = completable(
+  z
+    .enum(SERVER_PROFILE_OPTIONS)
+    .describe(
+      'Server security profile ("public_hosting", "cloudflare_origin", "wordpress_agency", "web_only_no_mail", or "private_panel").',
+    ),
+  (value: string) => {
+    if (CONTROL_CHAR_REGEX.test(value)) {
+      return [];
+    }
+    const prefix = value.trim().toLowerCase();
+    return SERVER_PROFILE_OPTIONS.filter((opt) => opt.toLowerCase().startsWith(prefix)).slice(
+      0,
+      MAX_COMPLETION_ITEMS,
+    );
+  },
+).optional();
+
+const PromptSystemdUnitSchema = completable(
+  z.enum(HOST_SYSTEMD_UNITS).describe('Optional allowlisted systemd unit name.'),
+  (value: string) => {
+    if (CONTROL_CHAR_REGEX.test(value)) {
+      return [];
+    }
+    const prefix = value.trim().toLowerCase();
+    return HOST_SYSTEMD_UNITS.filter((u) => u.toLowerCase().startsWith(prefix)).slice(
+      0,
+      MAX_COMPLETION_ITEMS,
+    );
+  },
+).optional();
 
 /**
  * Registers curated MCP Prompts for structured, read-first HestiaCP diagnostics.
@@ -439,7 +498,7 @@ export function registerPrompts(server: McpServer, registry?: TargetRegistry): v
       description:
         'Run a read-first Linux host triage starting with hardening advisor and access inventory, then drilling into systemd units, journald logs, CPU/memory/disk hotspots, sockets, APT/cron metadata, and TLS ports before any dryRun-previewed host mutation.',
       argsSchema: {
-        unit: z.enum(HOST_SYSTEMD_UNITS).optional().describe('Optional allowlisted systemd unit name.'),
+        unit: PromptSystemdUnitSchema,
         ip: ARG_VALIDATORS.ip.optional().describe('Optional suspicious IPv4/IPv6.'),
         targetId: PromptTargetIdSchema,
       },

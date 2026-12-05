@@ -71,7 +71,7 @@
   <rect x="321" y="148" width="288" height="82" rx="4" fill="#0d160f" stroke="#245c31" stroke-width="1.25"/>
   <rect x="321" y="148" width="4" height="82" rx="2" fill="#54ff8a"/>
   <text x="335" y="170" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="bold" fill="#f2f7f3">1. Access Modes &amp; Protocol v1.0</text>
-  <text x="335" y="191" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#95a89a">basic 42/101 | medium 151 | pro 190 | ultra 214</text>
+  <text x="335" y="191" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#95a89a">basic 46/105 | medium 159 | pro 202 | ultra 228</text>
   <text x="335" y="211" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="10.5" fill="#54ff8a">27 Tasks, Logging, Completions, Progress</text>
 
   <line x1="465" y1="230" x2="465" y2="246" stroke="#54ff8a" stroke-width="1.75" marker-end="url(#arrowGreen)"/>

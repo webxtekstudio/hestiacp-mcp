@@ -26,6 +26,61 @@ export const TOOL_OUTPUT_SCHEMAS = {
     targets: z.array(z.record(z.string(), z.unknown())).optional(),
     overlay: z.record(z.string(), z.unknown()).optional(),
     surface: z.record(z.string(), z.unknown()).optional(),
+    protocolFeatures: z.record(z.string(), z.unknown()).optional(),
+  }),
+
+  hestia_search_commands: makeStructuredOutputSchema({
+    returned: z.number().int().nonnegative().optional(),
+    limit: z.number().int().positive().optional(),
+    commands: z.array(z.record(z.string(), z.unknown())).optional(),
+  }),
+
+  hestia_describe_command: makeStructuredOutputSchema({
+    usage: z.string().optional(),
+    isExecutable: z.boolean().optional(),
+    command: z.record(z.string(), z.unknown()).optional(),
+  }),
+
+  hestia_manage_toolsets: makeStructuredOutputSchema({
+    action: z.enum(['list', 'enable', 'disable']).optional(),
+    dynamicMode: z.boolean().optional(),
+    surfaceCapabilities: z.record(z.string(), z.boolean()).optional(),
+    requestedToolsets: z.array(z.string()).optional(),
+    rejectedToolsets: z.array(z.string()).optional(),
+    changedTools: z.array(z.string()).optional(),
+    changedCount: z.number().int().nonnegative().optional(),
+    notes: z.array(z.string()).optional(),
+    mutationsBlockedByPolicy: z.boolean().optional(),
+    mutationsEnabledCount: z.number().int().nonnegative().optional(),
+    totalRegisteredTools: z.number().int().nonnegative().optional(),
+    totalEnabledTools: z.number().int().nonnegative().optional(),
+    toolsets: z.array(z.record(z.string(), z.unknown())).optional(),
+  }),
+
+  hestia_get_guide: makeStructuredOutputSchema({
+    verifiedHestiaVersion: z.string().optional(),
+    guides: z.array(z.record(z.string(), z.unknown())).optional(),
+    availableTopics: z.array(z.string()).optional(),
+    topic: z.string().optional(),
+    title: z.string().optional(),
+    scope: z.enum(['core', 'toolkit', 'overlay']).optional(),
+    verifiedHestia: z.string().optional(),
+    content: z.string().optional(),
+  }),
+
+  hestia_threat_hunt_snapshot: makeStructuredOutputSchema({
+    transport: z.enum(['api', 'ssh']).optional(),
+    listeningSocketsCount: z.number().int().nonnegative().optional(),
+    publicInternalPortBindings: z.array(z.record(z.string(), z.unknown())).optional(),
+    filelessExecutables: z.array(z.string()).optional(),
+    kernelThreadMasquerades: z.array(z.string()).optional(),
+    ldSoPreloadPresent: z.boolean().optional(),
+    ldSoPreloadStat: z.string().optional(),
+    tmpExecutables: z.array(z.string()).optional(),
+    uploadsPhpFiles: z.array(z.string()).optional(),
+    recentPersistenceChanges: z.array(z.string()).optional(),
+    findingsCount: z.number().int().nonnegative().optional(),
+    truncated: z.boolean().optional(),
   }),
 
   hestia_host_scorecard: makeStructuredOutputSchema({

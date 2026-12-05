@@ -2,6 +2,7 @@ import type { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { ARG_VALIDATORS } from '../../security/validators.js';
 import type { HestiaExecutor } from '../executor.js';
+import { buildExecutorMcpContext } from '../mcp-context.js';
 import {
   CURATED_READ_ANNOTATIONS,
   packPositionalArgs,
@@ -67,12 +68,61 @@ export function registerBackupCuratedTools(server: McpServer, executor: HestiaEx
       }),
       annotations: CURATED_READ_ANNOTATIONS,
     },
-    async ({ user, snapshot, folder, targetId }) =>
+    async ({ user, snapshot, folder, targetId }, ctx) =>
       executor.execute({
         targetId,
         commandName: 'v-list-user-files-restic',
         rawArgs: packPositionalArgs([user, snapshot, folder]),
         autoJson: true,
+        mcpContext: buildExecutorMcpContext(server, ctx),
+      }),
+  );
+
+  server.registerTool(
+    'hestia_list_backup_hosts',
+    {
+      title: 'List Remote Backup Hosts',
+      description:
+        'List configured remote backup storage hosts (FTP, SFTP, Backblaze B2, Rclone) for classic tar backups via v-list-backup-host. Secrets and keys are redacted automatically. Returns { ok, targetId, command, data }.',
+      inputSchema: z.object({
+        type: ARG_VALIDATORS.identifier.describe(
+          'Backup host type/protocol (e.g., ftp, sftp, b2, rclone).',
+        ),
+        targetId: targetIdField,
+      }),
+      annotations: CURATED_READ_ANNOTATIONS,
+    },
+    async ({ type, targetId }, ctx) =>
+      executor.execute({
+        targetId,
+        commandName: 'v-list-backup-host',
+        rawArgs: [type],
+        autoJson: true,
+        mcpContext: buildExecutorMcpContext(server, ctx),
+      }),
+  );
+
+  server.registerTool(
+    'hestia_list_backup_hosts_restic',
+    {
+      title: 'List Restic Backup Hosts',
+      description:
+        'List configured Restic backup host/repository targets via v-list-backup-host-restic. Secrets and repository keys are redacted automatically. Returns { ok, targetId, command, data }.',
+      inputSchema: z.object({
+        type: ARG_VALIDATORS.identifier.describe(
+          'Restic repository type (e.g., sftp, b2, rclone, s3, rest, local).',
+        ),
+        targetId: targetIdField,
+      }),
+      annotations: CURATED_READ_ANNOTATIONS,
+    },
+    async ({ type, targetId }, ctx) =>
+      executor.execute({
+        targetId,
+        commandName: 'v-list-backup-host-restic',
+        rawArgs: [type],
+        autoJson: true,
+        mcpContext: buildExecutorMcpContext(server, ctx),
       }),
   );
 }

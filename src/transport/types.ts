@@ -459,6 +459,7 @@ export type HostMutationRequest =
         readonly targetId: string;
         readonly action: HostToolkitManageAction;
         readonly setupCrons?: boolean;
+        readonly ref?: string;
         readonly timeoutMs: number;
         readonly maxOutputBytes: number;
       }

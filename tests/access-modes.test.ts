@@ -712,13 +712,13 @@ describe('access modes (basic, medium, pro, ultra)', () => {
       expect(errPro).toContain('Invalid selection "invalid"');
       expect(outPro).toContain('1) basic');
       expect(outPro).toContain('3) pro');
-      expect(outPro).toContain('hestiacp-mcp init v1.2.2 (mode=pro, client=claude, transport=ssh, target=default, toolsets=all)');
+      expect(outPro).toContain('hestiacp-mcp init v1.2.2 (mode=pro, client=claude, transport=ssh, http=false, target=default, toolsets=all)');
       expect(outPro).toContain('"HESTIACP_MODE": "pro"');
       expect(outPro).toContain('"HESTIACP_TOOLSETS": "all"');
       expect(outPro).not.toContain('\u2014');
       expect(errPro).not.toContain('\u2014');
 
-      // Selecting '1' (basic) defaults toolsets to ops.
+      // Selecting '1' (basic) defaults toolsets to dynamic.
       const stdinBasic = new PassThrough();
       stdinBasic.end('1\n');
       let outBasic = '';
@@ -733,7 +733,7 @@ describe('access modes (basic, medium, pro, ultra)', () => {
       });
       expect(basicCode).toBe(0);
       expect(outBasic).toContain('mode=basic');
-      expect(outBasic).toContain('toolsets=ops');
+      expect(outBasic).toContain('toolsets=dynamic');
       expect(outBasic).toContain('"HESTIACP_MODE": "basic"');
 
       // EOF without valid selection fails closed with exit 1.

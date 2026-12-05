@@ -409,7 +409,9 @@ export function registerWordpressMutationTools(
   server: McpServer,
   registry: TargetRegistry,
   executor: HestiaExecutor,
-  confirmationManager: ConfirmationManager = new ConfirmationManager(),
+  confirmationManager: ConfirmationManager = (
+    executor as { readonly confirmations?: ConfirmationManager }
+  ).confirmations ?? new ConfirmationManager(),
 ): void {
   const caps = registry.getEffectiveSurfaceCapabilities();
 

@@ -36,7 +36,7 @@ export const MAX_SSH_CONCURRENT = 16;
 export const DEFAULT_SSH_READ_RETRIES = 1;
 export const MAX_SSH_READ_RETRIES = 2;
 export const MAX_SSH_QUEUE_LENGTH = 64;
-export const MAX_SEMAPHORE_ACQUIRE_TIMEOUT_MS = 30_000;
+export const MAX_SEMAPHORE_ACQUIRE_TIMEOUT_MS = 120_000;
 
 export interface SshProcessResult {
   readonly exitCode: number;
@@ -253,25 +253,36 @@ export interface RetryPolicyRunOptions {
   readonly timeoutMs: number;
   readonly allowRetry: boolean;
   readonly signal?: AbortSignal;
-  readonly run: () => Promise<SshProcessResult>;
+  readonly run: (remainingTimeoutMs: number) => Promise<SshProcessResult>;
 }
 
 /**
  * Runs an SSH command under the shared semaphore, retrying strictly read-only
- * exit-255 connection drops with bounded jittered backoff.
+ * exit-255 connection drops within the caller's overall deadline budget.
  */
 export async function runWithSshRetryPolicy(
   options: RetryPolicyRunOptions,
 ): Promise<SshProcessResult> {
+  const budgetMs =
+    Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
+      ? Math.trunc(options.timeoutMs)
+      : MAX_SEMAPHORE_ACQUIRE_TIMEOUT_MS;
+  const deadlineMs = Date.now() + budgetMs;
   const maxRetries = options.allowRetry ? options.readRetries : 0;
   const effectiveSignal = options.signal ?? getCurrentAbortSignal();
   let attempt = 0;
 
   while (true) {
-    await options.semaphore.acquire(options.timeoutMs, effectiveSignal);
+    const remainingBeforeAcquire = deadlineMs - Date.now();
+    if (remainingBeforeAcquire <= 0) {
+      throw new Error(`SSH command exceeded deadline budget of ${budgetMs}ms.`);
+    }
+
+    await options.semaphore.acquire(remainingBeforeAcquire, effectiveSignal);
     let result: SshProcessResult;
     try {
-      result = await options.run();
+      const remainingBeforeRun = Math.max(1, deadlineMs - Date.now());
+      result = await options.run(remainingBeforeRun);
     } finally {
       options.semaphore.release();
     }
@@ -291,6 +302,11 @@ export async function runWithSshRetryPolicy(
       attempt === 0
         ? 150 + Math.floor(Math.random() * 151)
         : 350 + Math.floor(Math.random() * 251);
+    const remainingBeforeBackoff = deadlineMs - Date.now();
+    if (remainingBeforeBackoff <= backoffMs) {
+      return result;
+    }
+
     attempt += 1;
     await delayMs(backoffMs, effectiveSignal);
     if (effectiveSignal?.aborted) {
@@ -298,6 +314,9 @@ export async function runWithSshRetryPolicy(
     }
     if (options.semaphore.isClosed()) {
       throw new Error(`SSH transport for target "${options.targetId}" is closed.`);
+    }
+    if (Date.now() >= deadlineMs) {
+      return result;
     }
   }
 }

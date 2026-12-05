@@ -12,8 +12,8 @@ jobs:
   verify:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: npm
@@ -42,9 +42,9 @@ jobs:
       packages: write
       id-token: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: npm
@@ -53,10 +53,10 @@ jobs:
       - run: npm run build
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v3
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -64,7 +64,7 @@ jobs:
 
       - name: Extract Docker metadata
         id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ghcr.io/webxtekstudio/hestiacp-mcp
           tags: |
@@ -73,17 +73,19 @@ jobs:
             type=raw,value=latest
 
       - name: Build and push OCI image
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           platforms: linux/amd64,linux/arm64
           push: true
+          sbom: true
+          provenance: mode=max
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
 
       - name: Upgrade npm CLI for OIDC Trusted Publishing
         run: |
-          npm install -g npm@11
+          npm install -g npm@11.21.3
           node -v
           npm -v
 
@@ -97,17 +99,22 @@ jobs:
             npm publish --provenance --access public
           fi
 
-      - name: Create npm tarball asset
-        run: npm pack
+      - name: Create npm tarball asset and checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm pack
+          sha256sum ./*.tgz > SHA256SUMS.txt
+          cat SHA256SUMS.txt
 
       - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
-            gh release upload "${GITHUB_REF_NAME}" ./*.tgz --clobber
+            gh release upload "${GITHUB_REF_NAME}" ./*.tgz SHA256SUMS.txt --clobber
           else
-            gh release create "${GITHUB_REF_NAME}" ./*.tgz \
+            gh release create "${GITHUB_REF_NAME}" ./*.tgz SHA256SUMS.txt \
               --title "${GITHUB_REF_NAME}" \
               --generate-notes
           fi

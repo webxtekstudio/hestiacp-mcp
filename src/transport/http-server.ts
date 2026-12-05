@@ -12,6 +12,13 @@ export const DEFAULT_HTTP_HOST = '127.0.0.1';
 export const DEFAULT_HTTP_PORT = 3100;
 export const MIN_HTTP_AUTH_TOKEN_LENGTH = 32;
 export const MAX_HTTP_REQUEST_BODY_BYTES = 1_048_576;
+export const DEFAULT_HTTP_REQUEST_TIMEOUT_MS = 360_000;
+export const DEFAULT_HTTP_HEADERS_TIMEOUT_MS = 15_000;
+export const DEFAULT_HTTP_MAX_CONCURRENT_REQUESTS = 64;
+export const DEFAULT_HTTP_AUTH_FAILURE_LIMIT = 20;
+export const DEFAULT_HTTP_AUTH_FAILURE_WINDOW_MS = 60_000;
+export const DEFAULT_HTTP_AUTH_BLOCK_SECONDS = 60;
+const MAX_TRACKED_AUTH_FAILURE_IPS = 4096;
 const MAX_HTTP_413_DRAIN_BYTES = 4 * MAX_HTTP_REQUEST_BODY_BYTES;
 const HTTP_413_DRAIN_TIMEOUT_MS = 500;
 
@@ -20,6 +27,11 @@ export interface HttpMcpServerOptions {
   readonly port?: number;
   readonly authToken: string;
   readonly allowedOrigins?: readonly string[];
+  readonly requestTimeoutMs?: number;
+  readonly maxConcurrentRequests?: number;
+  readonly authFailureMaxAttempts?: number;
+  readonly authFailureWindowMs?: number;
+  readonly authFailureBlockSeconds?: number;
   readonly createServer: () => McpServer;
   readonly logger?: (line: string) => void;
 }
@@ -382,6 +394,7 @@ function buildWebRequest(
 async function writeWebResponseToNode(
   webResponse: Response,
   res: ServerResponse,
+  extraHeaders?: Readonly<Record<string, string>>,
 ): Promise<void> {
   if (res.destroyed || res.writableEnded) {
     await webResponse.body?.cancel().catch(() => {});
@@ -392,6 +405,11 @@ async function writeWebResponseToNode(
   webResponse.headers.forEach((value, key) => {
     res.setHeader(key, value);
   });
+  if (extraHeaders) {
+    for (const [key, value] of Object.entries(extraHeaders)) {
+      res.setHeader(key, value);
+    }
+  }
   res.setHeader('X-Content-Type-Options', 'nosniff');
 
   if (webResponse.body) {
@@ -470,6 +488,25 @@ function disableTasksForStatelessHttp(mcpServer: McpServer): void {
   }
 }
 
+function buildCorsHeaders(originHeader: string | undefined): Record<string, string> | undefined {
+  if (typeof originHeader !== 'string' || originHeader.trim().length === 0) {
+    return undefined;
+  }
+  return {
+    'Access-Control-Allow-Origin': originHeader,
+    'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
+    'Access-Control-Allow-Headers': 'Authorization, Content-Type, Accept, Mcp-Session-Id, Last-Event-ID',
+    'Access-Control-Expose-Headers': 'Mcp-Session-Id',
+    Vary: 'Origin',
+  };
+}
+
+interface AuthFailureEntry {
+  count: number;
+  windowStart: number;
+  blockedUntil: number;
+}
+
 /**
  * Starts a fail-closed, stateless Streamable HTTP MCP server using Node's built-in HTTP server
  * and `@modelcontextprotocol/server`'s `WebStandardStreamableHTTPServerTransport`.
@@ -493,15 +530,53 @@ export async function startHttpMcpServer(
     throw new Error(`Invalid HTTP port: ${String(requestedPort)}`);
   }
 
+  const requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_HTTP_REQUEST_TIMEOUT_MS;
+  if (!Number.isFinite(requestTimeoutMs) || requestTimeoutMs <= 0) {
+    throw new Error(`Invalid requestTimeoutMs: ${String(options.requestTimeoutMs)}`);
+  }
+  const normalizedRequestTimeoutMs = Math.floor(requestTimeoutMs);
+
+  const maxConcurrentRequests =
+    options.maxConcurrentRequests ?? DEFAULT_HTTP_MAX_CONCURRENT_REQUESTS;
+  if (!Number.isInteger(maxConcurrentRequests) || maxConcurrentRequests < 1) {
+    throw new Error(`Invalid maxConcurrentRequests: ${String(options.maxConcurrentRequests)}`);
+  }
+
+  const authFailureMaxAttempts =
+    options.authFailureMaxAttempts ?? DEFAULT_HTTP_AUTH_FAILURE_LIMIT;
+  const authFailureWindowMs =
+    options.authFailureWindowMs ?? DEFAULT_HTTP_AUTH_FAILURE_WINDOW_MS;
+  const authFailureBlockSeconds =
+    options.authFailureBlockSeconds ?? DEFAULT_HTTP_AUTH_BLOCK_SECONDS;
+
   const authToken = options.authToken.trim();
   const expectedTokenDigest = createHash('sha256').update(authToken, 'utf8').digest();
   const allowedHostnames = buildAllowedHostnames(host);
   const originAllowlist = buildAllowedOrigins(host, options.allowedOrigins);
   const activeCloseHooks = new Set<() => Promise<void>>();
+  const authFailuresByIp = new Map<string, AuthFailureEntry>();
+  let inFlightRequests = 0;
   let closing = false;
 
   const logSafe = (line: string) => {
     options.logger?.(redactText(line, [authToken]));
+  };
+
+  const pruneExpiredAuthFailures = (now: number) => {
+    if (authFailuresByIp.size < MAX_TRACKED_AUTH_FAILURE_IPS) {
+      return;
+    }
+    for (const [ip, entry] of authFailuresByIp.entries()) {
+      if (entry.blockedUntil <= now && now - entry.windowStart >= authFailureWindowMs) {
+        authFailuresByIp.delete(ip);
+      }
+    }
+    if (authFailuresByIp.size >= MAX_TRACKED_AUTH_FAILURE_IPS) {
+      const oldestKey = authFailuresByIp.keys().next().value;
+      if (oldestKey !== undefined) {
+        authFailuresByIp.delete(oldestKey);
+      }
+    }
   };
 
   let boundPort = requestedPort;
@@ -550,75 +625,154 @@ export async function startHttpMcpServer(
       return;
     }
 
+    const corsHeaders = buildCorsHeaders(req.headers.origin);
+
+    if (method === 'OPTIONS') {
+      if (res.writableEnded || res.destroyed) {
+        return;
+      }
+      res.statusCode = 204;
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      if (corsHeaders) {
+        for (const [key, value] of Object.entries(corsHeaders)) {
+          res.setHeader(key, value);
+        }
+      } else {
+        res.setHeader('Allow', 'GET, POST, DELETE, OPTIONS');
+        res.setHeader('Vary', 'Origin');
+      }
+      res.end();
+      return;
+    }
+
+    const clientIp = req.socket?.remoteAddress || 'unknown';
+    const now = Date.now();
+    const existingFailure = authFailuresByIp.get(clientIp);
+    if (existingFailure && existingFailure.blockedUntil > now) {
+      logSafe('Rejected /mcp request due to per-IP authentication rate limit.');
+      sendJsonRpcError(res, 429, -32000, 'Too Many Requests: authentication rate limit exceeded', {
+        ...(corsHeaders ?? {}),
+        'Retry-After': String(authFailureBlockSeconds),
+      });
+      return;
+    }
+
     if (!verifyBearerAuthorization(req.headers.authorization, expectedTokenDigest)) {
+      pruneExpiredAuthFailures(now);
+      let entry = authFailuresByIp.get(clientIp);
+      if (!entry || now - entry.windowStart >= authFailureWindowMs) {
+        entry = { count: 0, windowStart: now, blockedUntil: 0 };
+      }
+      entry.count += 1;
+      if (entry.count > authFailureMaxAttempts) {
+        entry.blockedUntil = now + authFailureBlockSeconds * 1000;
+        authFailuresByIp.set(clientIp, entry);
+        logSafe('Throttled /mcp client after repeated authentication failures.');
+        sendJsonRpcError(
+          res,
+          429,
+          -32000,
+          'Too Many Requests: authentication rate limit exceeded',
+          {
+            ...(corsHeaders ?? {}),
+            'Retry-After': String(authFailureBlockSeconds),
+          },
+        );
+        return;
+      }
+      authFailuresByIp.set(clientIp, entry);
       logSafe('Rejected /mcp request due to missing or invalid Bearer token.');
       sendJsonRpcError(res, 401, -32000, 'Unauthorized', {
+        ...(corsHeaders ?? {}),
         'WWW-Authenticate': 'Bearer',
       });
       return;
     }
 
+    if (existingFailure) {
+      authFailuresByIp.delete(clientIp);
+    }
+
     if (method !== 'POST' && method !== 'GET' && method !== 'DELETE') {
       sendJsonRpcError(res, 405, -32000, 'Method not allowed', {
-        Allow: 'GET, POST, DELETE',
+        ...(corsHeaders ?? {}),
+        Allow: 'GET, POST, DELETE, OPTIONS',
       });
       return;
     }
 
-    let bodyBuffer: Uint8Array = new Uint8Array(0);
-    if (method === 'POST') {
-      const bodyResult = await readBoundedBody(req, MAX_HTTP_REQUEST_BODY_BYTES);
-      if (!bodyResult.ok) {
-        if (bodyResult.statusCode === 413) {
-          await drainOversizedRequest(
-            req,
-            bodyResult.bytesRead ?? 0,
-            bodyResult.declaredLength,
-          );
-          sendJsonRpcError(res, 413, -32000, bodyResult.message, { Connection: 'close' });
-          return;
-        }
-        sendJsonRpcError(res, bodyResult.statusCode, -32700, bodyResult.message);
-        return;
-      }
-      bodyBuffer = bodyResult.body;
+    if (inFlightRequests >= maxConcurrentRequests) {
+      logSafe(`Rejected /mcp request: concurrent request limit (${maxConcurrentRequests}) exceeded.`);
+      sendJsonRpcError(res, 503, -32000, 'Service Unavailable: too many concurrent requests', {
+        ...(corsHeaders ?? {}),
+        'Retry-After': '1',
+      });
+      return;
     }
 
-    const fallbackHost = `${formatHostForUrl(host)}:${boundPort}`;
-    const webRequest = buildWebRequest(
-      req,
-      `${parsedUrl.pathname}${parsedUrl.search}`,
-      fallbackHost,
-      bodyBuffer,
-    );
-
-    const mcpServer = options.createServer();
-    disableTasksForStatelessHttp(mcpServer);
-    const transport = new WebStandardStreamableHTTPServerTransport({
-      sessionIdGenerator: undefined,
-      maxRequestBodySize: MAX_HTTP_REQUEST_BODY_BYTES,
-    });
-
-    const closeExchange = async () => {
-      await transport.close().catch(() => {});
-      await mcpServer.close().catch(() => {});
-    };
-    activeCloseHooks.add(closeExchange);
-
+    inFlightRequests += 1;
     try {
-      await mcpServer.connect(transport);
-      const webResponse = await transport.handleRequest(webRequest);
-      await writeWebResponseToNode(webResponse, res);
-    } catch (error) {
-      logSafe(`HTTP MCP request failed: ${redactError(error, [authToken])}`);
-      if (!res.headersSent) {
-        sendJsonRpcError(res, 500, -32603, 'Internal server error');
-      } else if (!res.destroyed && !res.writableEnded) {
-        res.end();
+      let bodyBuffer: Uint8Array = new Uint8Array(0);
+      if (method === 'POST') {
+        const bodyResult = await readBoundedBody(req, MAX_HTTP_REQUEST_BODY_BYTES);
+        if (!bodyResult.ok) {
+          if (bodyResult.statusCode === 413) {
+            await drainOversizedRequest(
+              req,
+              bodyResult.bytesRead ?? 0,
+              bodyResult.declaredLength,
+            );
+            sendJsonRpcError(res, 413, -32000, bodyResult.message, {
+              ...(corsHeaders ?? {}),
+              Connection: 'close',
+            });
+            return;
+          }
+          sendJsonRpcError(res, bodyResult.statusCode, -32700, bodyResult.message, corsHeaders);
+          return;
+        }
+        bodyBuffer = bodyResult.body;
+      }
+
+      const fallbackHost = `${formatHostForUrl(host)}:${boundPort}`;
+      const webRequest = buildWebRequest(
+        req,
+        `${parsedUrl.pathname}${parsedUrl.search}`,
+        fallbackHost,
+        bodyBuffer,
+      );
+
+      const mcpServer = options.createServer();
+      disableTasksForStatelessHttp(mcpServer);
+      const transport = new WebStandardStreamableHTTPServerTransport({
+        sessionIdGenerator: undefined,
+        maxRequestBodySize: MAX_HTTP_REQUEST_BODY_BYTES,
+      });
+
+      const closeExchange = async () => {
+        await transport.close().catch(() => {});
+        await mcpServer.close().catch(() => {});
+      };
+      activeCloseHooks.add(closeExchange);
+
+      try {
+        await mcpServer.connect(transport);
+        const webResponse = await transport.handleRequest(webRequest);
+        await writeWebResponseToNode(webResponse, res, corsHeaders);
+      } catch (error) {
+        logSafe(`HTTP MCP request failed: ${redactError(error, [authToken])}`);
+        if (!res.headersSent) {
+          sendJsonRpcError(res, 500, -32603, 'Internal server error', corsHeaders);
+        } else if (!res.destroyed && !res.writableEnded) {
+          res.end();
+        }
+      } finally {
+        activeCloseHooks.delete(closeExchange);
+        await closeExchange();
       }
     } finally {
-      activeCloseHooks.delete(closeExchange);
-      await closeExchange();
+      inFlightRequests -= 1;
     }
   };
 
@@ -633,8 +787,8 @@ export async function startHttpMcpServer(
     });
   });
 
-  httpServer.requestTimeout = 30_000;
-  httpServer.headersTimeout = 15_000;
+  httpServer.requestTimeout = normalizedRequestTimeoutMs;
+  httpServer.headersTimeout = Math.min(DEFAULT_HTTP_HEADERS_TIMEOUT_MS, normalizedRequestTimeoutMs);
 
   await new Promise<void>((resolve, reject) => {
     const onError = (err: Error) => {

@@ -44,6 +44,10 @@ export function collectAllSecrets(
         }
       }
     }
+    const httpAuthToken = registry.getHttpConfig()?.authToken;
+    if (httpAuthToken && httpAuthToken.length > 0) {
+      collected.add(httpAuthToken);
+    }
   }
   for (const secret of extraSecrets) {
     if (secret.length > 0) {

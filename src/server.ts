@@ -1,6 +1,7 @@
 import { McpServer } from '@modelcontextprotocol/server';
 import { registerHostHardeningAdvisorTool } from './advisor/engine.js';
 import type { TargetRegistry } from './config/target-registry.js';
+import type { ToolsetName } from './config/toolsets.js';
 import { KnowledgeRepository } from './knowledge/loader.js';
 import { registerPrompts } from './prompts/register-prompts.js';
 import { McpLogBridge } from './protocol/logging.js';
@@ -9,7 +10,12 @@ import { DynamicToolsetManager } from './protocol/toolset-manager.js';
 import { registerResources } from './resources/register-resources.js';
 import { registerCuratedMutationTools, registerCuratedTools } from './tools/curated/index.js';
 import { registerDiagnosticTools } from './tools/diagnostics.js';
-import { createHestiaExecutor, type TransportFactory } from './tools/executor.js';
+import {
+  createHestiaExecutor,
+  type ExecutorLogBridge,
+  type HestiaExecutor,
+  type TransportFactory,
+} from './tools/executor.js';
 import { registerForensicsTools } from './tools/forensics.js';
 import { registerGuideTool } from './tools/guide-tool.js';
 import { registerHostAccessInventoryTool } from './tools/host/access-inventory.js';
@@ -45,6 +51,9 @@ export interface CreateHestiaMcpServerOptions {
   readonly maxToolInputElements?: number;
   readonly knowledgeDir?: string;
   readonly enableTasks?: boolean;
+  readonly sharedExecutor?: HestiaExecutor;
+  readonly sharedToolsetState?: Set<ToolsetName>;
+  readonly closeExecutorOnServerClose?: boolean;
 }
 
 /**
@@ -55,10 +64,6 @@ export function createHestiaMcpServer(options: CreateHestiaMcpServerOptions): Mc
   registerOpsProbes();
   registerExtProbes();
 
-  const executor = createHestiaExecutor({
-    registry: options.registry,
-    transportFactory: options.transportFactory,
-  });
   const knowledge = new KnowledgeRepository(options.registry.getOverlay(), options.knowledgeDir);
   const enableTasks = options.enableTasks !== false;
   const maxToolInputElements = options.maxToolInputElements ?? 32_768;
@@ -93,7 +98,28 @@ export function createHestiaMcpServer(options: CreateHestiaMcpServerOptions): Mc
     },
   );
 
-  new McpLogBridge(server, { registry: options.registry });
+  const logBridge = new McpLogBridge(server, { registry: options.registry });
+  const executorLogBridge: ExecutorLogBridge = {
+    log: (level, logger, data) => {
+      void logBridge.log(level, data, logger);
+    },
+  };
+
+  const executor: HestiaExecutor =
+    options.sharedExecutor ??
+    createHestiaExecutor({
+      registry: options.registry,
+      transportFactory: options.transportFactory,
+      logBridge: executorLogBridge,
+    });
+
+  if (options.sharedExecutor) {
+    executor.setLogBridge?.(executorLogBridge);
+  }
+
+  const closeExecutorOnServerClose =
+    options.closeExecutorOnServerClose ?? options.sharedExecutor === undefined;
+
   const taskManager = enableTasks
     ? new McpTaskManager(server, {
         registry: options.registry,
@@ -105,6 +131,7 @@ export function createHestiaMcpServer(options: CreateHestiaMcpServerOptions): Mc
   const toolsetManager = new DynamicToolsetManager({
     dynamicMode,
     starterToolsets: options.registry.getEnabledToolsets(),
+    sharedToolsetState: options.sharedToolsetState,
   });
 
   if (dynamicMode) {
@@ -128,14 +155,17 @@ export function createHestiaMcpServer(options: CreateHestiaMcpServerOptions): Mc
     registerOverlayTools(toolsetManager.forToolset(taskAwareServer, 'overlay'), options.registry, executor);
 
     const mutationsServer = toolsetManager.forToolset(taskAwareServer, 'mutations');
-    registerCuratedMutationTools(mutationsServer, options.registry, executor);
-    registerUsefulMutationTools(mutationsServer, options.registry, executor);
-    registerWordpressMutationTools(mutationsServer, options.registry, executor);
-    registerHostHygieneMutationTools(mutationsServer, options.registry, executor);
-    if (options.registry.getEffectiveSurfaceCapabilities().allowSystem) {
-      registerHostMutationTools(mutationsServer, options.registry, executor);
+    const surfaceCaps = options.registry.getEffectiveSurfaceCapabilities();
+    if (surfaceCaps.allowWrite || surfaceCaps.allowDestructive || surfaceCaps.allowSystem) {
+      registerCuratedMutationTools(mutationsServer, options.registry, executor);
+      registerUsefulMutationTools(mutationsServer, options.registry, executor);
+      registerWordpressMutationTools(mutationsServer, options.registry, executor);
+      registerHostHygieneMutationTools(mutationsServer, options.registry, executor);
+      if (surfaceCaps.allowSystem) {
+        registerHostMutationTools(mutationsServer, options.registry, executor);
+      }
+      registerHostProUltraMutationTools(mutationsServer, options.registry, executor);
     }
-    registerHostProUltraMutationTools(mutationsServer, options.registry, executor);
 
     registerMetaTools(taskAwareServer, options.registry, executor, {
       toolsetManager,
@@ -222,7 +252,11 @@ export function createHestiaMcpServer(options: CreateHestiaMcpServerOptions): Mc
   const previousOnClose = server.server.onclose;
   server.server.onclose = () => {
     taskManager?.close();
-    void executor.close();
+    if (closeExecutorOnServerClose) {
+      void executor.close();
+    } else if (options.sharedExecutor) {
+      executor.setLogBridge?.(undefined);
+    }
     previousOnClose?.();
   };
 

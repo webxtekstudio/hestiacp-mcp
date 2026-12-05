@@ -3,7 +3,7 @@
   "name": "io.github.webxtekstudio/hestiacp-mcp",
   "title": "HestiaCP MCP",
   "description": "Fail-closed TypeScript MCP server for HestiaCP and Linux host administration.",
-  "version": "1.2.4",
+  "version": "1.3.0",
   "repository": {
     "url": "https://github.com/webxtekstudio/hestiacp-mcp",
     "source": "github"
@@ -12,7 +12,7 @@
     {
       "registryType": "npm",
       "identifier": "@webxtekstudio/hestiacp-mcp",
-      "version": "1.2.4",
+      "version": "1.3.0",
       "transport": {
         "type": "stdio"
       },
@@ -124,12 +124,90 @@
           "description": "Opt-in flag to allow system-tier tools with confirmation (defaults to 'false').",
           "isRequired": false,
           "isSecret": false
+        },
+        {
+          "name": "HESTIACP_REQUIRE_MODE",
+          "description": "Require explicit HESTIACP_MODE (or per-target policy.mode) on startup ('true' or 'false', defaults to 'false').",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "HESTIACP_QUIET",
+          "description": "Suppress non-error startup stderr log lines when set to 'true' (defaults to 'false').",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "HESTIACP_HTTP_ENABLED",
+          "description": "Enable optional Streamable HTTP transport instead of stdio ('true' or 'false', defaults to 'false').",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "HESTIACP_HTTP_HOST",
+          "description": "Bind host for Streamable HTTP transport (defaults to '127.0.0.1').",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "HESTIACP_HTTP_PORT",
+          "description": "TCP port for Streamable HTTP transport (defaults to '3100').",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "HESTIACP_HTTP_AUTH_TOKEN",
+          "description": "Bearer authentication token (>= 32 characters) required when Streamable HTTP transport is enabled.",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
+          "name": "HESTIACP_HTTP_ALLOWED_ORIGINS",
+          "description": "Comma-separated allowlist of extra Origin headers permitted for Streamable HTTP requests and CORS.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "HESTIACP_OVERLAY_DIR",
+          "description": "Optional path to a custom admin overlay directory containing commands.json, status-files.json, and knowledge/*.md.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "HESTIACP_ALLOWED_USERS",
+          "description": "Optional comma-separated allowlist of HestiaCP usernames permitted for scoped target operations.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "HESTIACP_DENIED_USERS",
+          "description": "Optional comma-separated denylist of HestiaCP usernames blocked across target operations.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "HESTIACP_ALLOWED_DOMAINS",
+          "description": "Optional comma-separated allowlist of domains permitted for scoped target operations.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "HESTIACP_PROTECT_ADMIN",
+          "description": "Block mutating operations targeting the HestiaCP 'admin' account ('true' or 'false', defaults to 'false').",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "HESTIACP_TOOLKIT_GIT_REF",
+          "description": "Optional validated Git tag, branch, or commit ref pinned during hestia_toolkit_manage installs/updates.",
+          "isRequired": false,
+          "isSecret": false
         }
       ]
     },
     {
       "registryType": "oci",
-      "identifier": "ghcr.io/webxtekstudio/hestiacp-mcp:1.2.4",
+      "identifier": "ghcr.io/webxtekstudio/hestiacp-mcp:1.3.0",
       "transport": {
         "type": "stdio"
       },
@@ -239,6 +317,84 @@
         {
           "name": "HESTIACP_ALLOW_SYSTEM",
           "description": "Opt-in flag to allow system-tier tools with confirmation (defaults to 'false').",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "HESTIACP_REQUIRE_MODE",
+          "description": "Require explicit HESTIACP_MODE (or per-target policy.mode) on startup ('true' or 'false', defaults to 'false').",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "HESTIACP_QUIET",
+          "description": "Suppress non-error startup stderr log lines when set to 'true' (defaults to 'false').",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "HESTIACP_HTTP_ENABLED",
+          "description": "Enable optional Streamable HTTP transport instead of stdio ('true' or 'false', defaults to 'false').",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "HESTIACP_HTTP_HOST",
+          "description": "Bind host for Streamable HTTP transport (defaults to '127.0.0.1').",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "HESTIACP_HTTP_PORT",
+          "description": "TCP port for Streamable HTTP transport (defaults to '3100').",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "HESTIACP_HTTP_AUTH_TOKEN",
+          "description": "Bearer authentication token (>= 32 characters) required when Streamable HTTP transport is enabled.",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
+          "name": "HESTIACP_HTTP_ALLOWED_ORIGINS",
+          "description": "Comma-separated allowlist of extra Origin headers permitted for Streamable HTTP requests and CORS.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "HESTIACP_OVERLAY_DIR",
+          "description": "Optional path inside the container to a mounted custom admin overlay directory.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "HESTIACP_ALLOWED_USERS",
+          "description": "Optional comma-separated allowlist of HestiaCP usernames permitted for scoped target operations.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "HESTIACP_DENIED_USERS",
+          "description": "Optional comma-separated denylist of HestiaCP usernames blocked across target operations.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "HESTIACP_ALLOWED_DOMAINS",
+          "description": "Optional comma-separated allowlist of domains permitted for scoped target operations.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "HESTIACP_PROTECT_ADMIN",
+          "description": "Block mutating operations targeting the HestiaCP 'admin' account ('true' or 'false', defaults to 'false').",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "HESTIACP_TOOLKIT_GIT_REF",
+          "description": "Optional validated Git tag, branch, or commit ref pinned during hestia_toolkit_manage installs/updates.",
           "isRequired": false,
           "isSecret": false
         }

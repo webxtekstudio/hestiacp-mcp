@@ -10,6 +10,7 @@ import {
   TOOLSET_PRESETS,
   type ToolsetName,
 } from '../config/toolsets.js';
+import { TOOL_OUTPUT_SCHEMAS } from './output-schemas.js';
 
 interface TrackedToolEntry {
   readonly name: string;
@@ -30,6 +31,7 @@ export interface ToolsetStatusEntry {
 export interface DynamicToolsetManagerOptions {
   readonly dynamicMode?: boolean;
   readonly starterToolsets?: Iterable<ToolsetName>;
+  readonly sharedToolsetState?: Set<ToolsetName>;
 }
 
 const MANAGE_TOOLSETS_ANNOTATIONS: ToolAnnotations = {
@@ -57,11 +59,15 @@ const ManageToolsetsInputSchema = z.object({
 export class DynamicToolsetManager {
   private readonly dynamicMode: boolean;
   private readonly starterToolsets: ReadonlySet<ToolsetName>;
+  private readonly sharedToolsetState?: Set<ToolsetName>;
   private readonly toolsByToolset = new Map<ToolsetName, TrackedToolEntry[]>();
 
   constructor(options: DynamicToolsetManagerOptions = {}) {
     this.dynamicMode = options.dynamicMode ?? false;
-    if (options.starterToolsets !== undefined) {
+    this.sharedToolsetState = options.sharedToolsetState;
+    if (options.sharedToolsetState !== undefined) {
+      this.starterToolsets = options.sharedToolsetState;
+    } else if (options.starterToolsets !== undefined) {
       this.starterToolsets = new Set<ToolsetName>(options.starterToolsets);
     } else if (this.dynamicMode) {
       this.starterToolsets = new Set<ToolsetName>(TOOLSET_PRESETS.dynamic);
@@ -187,6 +193,7 @@ export class DynamicToolsetManager {
         description:
           'List, enable, or disable pre-registered HestiaCP MCP toolsets at runtime without registering unapproved mutation tools.',
         inputSchema: ManageToolsetsInputSchema,
+        outputSchema: TOOL_OUTPUT_SCHEMAS.hestia_manage_toolsets,
         annotations: MANAGE_TOOLSETS_ANNOTATIONS,
       },
       async ({ action, toolsets }) => {
@@ -257,6 +264,7 @@ export class DynamicToolsetManager {
 
         const uniqueRequested = [...new Set(toolsets)];
         const changedTools: string[] = [];
+        const rejectedToolsets: ToolsetName[] = [];
         const notes: string[] = [];
 
         for (const toolsetName of uniqueRequested) {
@@ -264,6 +272,7 @@ export class DynamicToolsetManager {
 
           if (action === 'enable') {
             if (toolsetName === 'mutations' && (mutationsDisabledByPolicy || entries.length === 0)) {
+              rejectedToolsets.push('mutations');
               notes.push(
                 'mutations has 0 tools enabled because HESTIACP_ALLOW_WRITE, HESTIACP_ALLOW_DESTRUCTIVE, and HESTIACP_ALLOW_SYSTEM are disabled (fail-closed).',
               );
@@ -275,6 +284,7 @@ export class DynamicToolsetManager {
                 changedTools.push(entry.name);
               }
             }
+            this.sharedToolsetState?.add(toolsetName);
           } else {
             for (const entry of entries) {
               if (entry.handle.enabled) {
@@ -282,6 +292,7 @@ export class DynamicToolsetManager {
                 changedTools.push(entry.name);
               }
             }
+            this.sharedToolsetState?.delete(toolsetName);
           }
         }
 
@@ -298,18 +309,29 @@ export class DynamicToolsetManager {
           ...notes,
         ];
 
+        const ok = rejectedToolsets.length === 0;
+        const mutationsRejected = rejectedToolsets.includes('mutations');
+
         return {
           content: [{ type: 'text', text: lines.join('\n') }],
           structuredContent: {
-            ok: true,
+            ok,
             action,
             dynamicMode,
+            ...(rejectedToolsets.length > 0
+              ? {
+                  reasonCode: 'MUTATIONS_BLOCKED_BY_POLICY',
+                  reason: notes[0],
+                  rejectedToolsets,
+                }
+              : {}),
             requestedToolsets: uniqueRequested,
             changedTools,
             changedCount: changedTools.length,
             ...(notes.length > 0 ? { notes } : {}),
-            ...(uniqueRequested.includes('mutations') &&
-            (mutationsDisabledByPolicy || (this.toolsByToolset.get('mutations')?.length ?? 0) === 0)
+            ...(mutationsRejected ||
+            (uniqueRequested.includes('mutations') &&
+              (mutationsDisabledByPolicy || (this.toolsByToolset.get('mutations')?.length ?? 0) === 0))
               ? {
                   mutationsBlockedByPolicy: true,
                   mutationsEnabledCount: 0,
@@ -319,6 +341,7 @@ export class DynamicToolsetManager {
             totalEnabledTools,
             toolsets: summaries,
           },
+          ...(ok ? {} : { isError: true }),
         };
       },
     );

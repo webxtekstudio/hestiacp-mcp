@@ -1,4 +1,9 @@
-import type { CallToolResult, McpServer, ToolAnnotations } from '@modelcontextprotocol/server';
+import type {
+  CallToolResult,
+  McpServer,
+  ServerContext,
+  ToolAnnotations,
+} from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import type {
   EffectiveSurfaceCapabilities,
@@ -15,7 +20,7 @@ import { OPS_PROBE_IDS, registerOpsProbes } from '../../transport/ssh/ops-probes
 import { HOST_TOOLKIT_MANAGE_ACTIONS } from '../../transport/types.js';
 import type { HestiaExecutor } from '../executor.js';
 import { executeHostMutationWithGates } from '../host-ops.js';
-import { buildExecutorMcpContext, clientSupportsFormElicitation } from '../mcp-context.js';
+import { buildExecutorMcpContext, reportToolProgress } from '../mcp-context.js';
 import {
   invalidArgsResult,
   parseMarkerSections,
@@ -107,6 +112,7 @@ const confirmationTokenField = z
 
 async function executeCheckedToolkitScript(options: {
   readonly executor: HestiaExecutor;
+  readonly ctx?: ServerContext;
   readonly targetId?: string;
   readonly scriptName: ToolkitScriptName;
   readonly args: readonly string[];
@@ -117,6 +123,7 @@ async function executeCheckedToolkitScript(options: {
 }): Promise<CallToolResult> {
   const {
     executor,
+    ctx,
     targetId,
     scriptName,
     args,
@@ -172,6 +179,7 @@ async function executeCheckedToolkitScript(options: {
       };
     }
 
+    await reportToolProgress(ctx, 0, 1, `Running ${scriptName} on target ${target.id}`, secrets);
     const timeoutMs = longRunning ? target.policy.longRunningTimeoutMs : target.policy.timeoutMs;
     const result = await transport.executeToolkitCommand({
       targetId: target.id,
@@ -180,6 +188,13 @@ async function executeCheckedToolkitScript(options: {
       timeoutMs,
       maxOutputBytes: target.policy.maxOutputBytes,
     });
+    await reportToolProgress(
+      ctx,
+      1,
+      1,
+      `Completed ${scriptName} on target ${target.id} (exit=${result.exitCode})`,
+      secrets,
+    );
     const isAllowedSemanticExit =
       result.exitCode === 0 || (allowedExitCodes?.includes(result.exitCode) ?? false);
     const effectiveResult =
@@ -304,9 +319,10 @@ export function registerUsefulTools(
       }),
       annotations: TOOLKIT_READ_ANNOTATIONS,
     },
-    async ({ quiet, targetId }) =>
+    async ({ quiet, targetId }, ctx) =>
       executeCheckedToolkitScript({
         executor,
+        ctx,
         targetId,
         scriptName: 'v-verify-backups',
         args: quiet ? ['--quiet'] : [],
@@ -344,7 +360,7 @@ export function registerUsefulTools(
       }),
       annotations: TOOLKIT_READ_ANNOTATIONS,
     },
-    async ({ layer, user, domain, json, quiet, verbose, skipSsl, skipMalware, targetId }) => {
+    async ({ layer, user, domain, json, quiet, verbose, skipSsl, skipMalware, targetId }, ctx) => {
       const selectedLayer = layer ?? 'system';
       const args: string[] = [];
 
@@ -402,6 +418,7 @@ export function registerUsefulTools(
 
       return executeCheckedToolkitScript({
         executor,
+        ctx,
         targetId,
         scriptName: 'v-security-audit',
         args,
@@ -422,9 +439,10 @@ export function registerUsefulTools(
       }),
       annotations: TOOLKIT_READ_ANNOTATIONS,
     },
-    async ({ targetId }) =>
+    async ({ targetId }, ctx) =>
       executeCheckedToolkitScript({
         executor,
+        ctx,
         targetId,
         scriptName: 'v-system-report',
         args: [],
@@ -446,7 +464,7 @@ export function registerUsefulTools(
       }),
       annotations: TOOLKIT_READ_ANNOTATIONS,
     },
-    async ({ mode, user, email, targetId }) => {
+    async ({ mode, user, email, targetId }, ctx) => {
       const selectedMode = mode ?? 'audit';
       let args: string[];
 
@@ -486,6 +504,7 @@ export function registerUsefulTools(
 
       return executeCheckedToolkitScript({
         executor,
+        ctx,
         targetId,
         scriptName: 'v-mail-forward-policy',
         args,
@@ -507,9 +526,10 @@ export function registerUsefulTools(
       }),
       annotations: TOOLKIT_READ_ANNOTATIONS,
     },
-    async ({ targetId }) =>
+    async ({ targetId }, ctx) =>
       executeCheckedToolkitScript({
         executor,
+        ctx,
         targetId,
         scriptName: 'v-optimize-fail2ban',
         args: ['--status'],
@@ -528,9 +548,10 @@ export function registerUsefulTools(
       }),
       annotations: TOOLKIT_READ_ANNOTATIONS,
     },
-    async ({ targetId }) =>
+    async ({ targetId }, ctx) =>
       executeCheckedToolkitScript({
         executor,
+        ctx,
         targetId,
         scriptName: 'v-restic-manager',
         args: ['--status'],
@@ -548,9 +569,10 @@ export function registerUsefulTools(
       }),
       annotations: TOOLKIT_READ_ANNOTATIONS,
     },
-    async ({ targetId }) =>
+    async ({ targetId }, ctx) =>
       executeCheckedToolkitScript({
         executor,
+        ctx,
         targetId,
         scriptName: 'v-harden-server',
         args: ['--status'],
@@ -711,7 +733,7 @@ export function registerUsefulTools(
       }),
       annotations: TOOLKIT_READ_ANNOTATIONS,
     },
-    async ({ user, targetId }) => {
+    async ({ user, targetId }, ctx) => {
       let validatedUser: string | undefined;
       if (user !== undefined) {
         const userCheck = validateArgValue('user', user);
@@ -723,6 +745,7 @@ export function registerUsefulTools(
 
       return executeCheckedToolkitScript({
         executor,
+        ctx,
         targetId,
         scriptName: 'v-prune-backups',
         args: [...(validatedUser ? [validatedUser] : []), '--dry-run'],
@@ -861,7 +884,9 @@ export function registerUsefulMutationTools(
   server: McpServer,
   registry: TargetRegistry,
   executor: HestiaExecutor,
-  confirmationManager: ConfirmationManager = new ConfirmationManager(),
+  confirmationManager: ConfirmationManager = (
+    executor as { readonly confirmations?: ConfirmationManager }
+  ).confirmations ?? new ConfirmationManager(),
 ): void {
   const caps = registry.getEffectiveSurfaceCapabilities();
 
@@ -896,7 +921,7 @@ export function registerUsefulMutationTools(
         }),
         annotations: TOOLKIT_WRITE_ANNOTATIONS,
       },
-      async ({ user, domain, mode, cms, dryRun, targetId }) => {
+      async ({ user, domain, mode, cms, dryRun, targetId }, ctx) => {
         const userCheck = validateArgValue('user', user);
         if (!userCheck.ok) {
           return {
@@ -961,6 +986,7 @@ export function registerUsefulMutationTools(
           risk: 'write',
           longRunning: true,
           dryRun,
+          mcpContext: buildExecutorMcpContext(server, ctx),
         });
       },
     );
@@ -988,7 +1014,7 @@ export function registerUsefulMutationTools(
         }),
         annotations: TOOLKIT_WRITE_ANNOTATIONS,
       },
-      async ({ user, snapshot, noRegister, dryRun, targetId }) => {
+      async ({ user, snapshot, noRegister, dryRun, targetId }, ctx) => {
         const userCheck = validateArgValue('user', user);
         if (!userCheck.ok) {
           return invalidToolkitArgs(userCheck.error);
@@ -1015,6 +1041,7 @@ export function registerUsefulMutationTools(
           risk: 'write',
           longRunning: true,
           dryRun,
+          mcpContext: buildExecutorMcpContext(server, ctx),
         });
       },
     );
@@ -1501,21 +1528,6 @@ export function registerUsefulMutationTools(
           return invalidArgsResult('Conflicting dry_run and dryRun values were supplied.');
         }
         const effectiveDryRun = dry_run ?? dryRun ?? true;
-
-        if (!effectiveDryRun && confirm !== true && clientSupportsFormElicitation(server, ctx)) {
-          const reason =
-            'hestia_toolkit_manage requires explicit confirm=true when dry_run=false.';
-          return {
-            content: [{ type: 'text', text: reason }],
-            structuredContent: {
-              ok: false,
-              command: `toolkit:manage:${action}`,
-              reasonCode: 'CONFIRMATION_REQUIRED',
-              reason,
-            },
-            isError: true,
-          };
-        }
 
         const result = await executeHostMutationWithGates({
           server,

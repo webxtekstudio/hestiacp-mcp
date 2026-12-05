@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a Security Vulnerability
+    url: https://github.com/webxtekstudio/hestiacp-mcp/security/advisories/new
+    about: Please report security issues privately through GitHub Security Advisories instead of public issues.
+  - name: Documentation & Troubleshooting
+    url: https://github.com/webxtekstudio/hestiacp-mcp/tree/main/docs
+    about: Check the troubleshooting, migration, sudoers, and tools reference docs before opening an issue.

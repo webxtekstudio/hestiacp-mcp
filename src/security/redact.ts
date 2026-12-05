@@ -14,7 +14,7 @@ const BEARER_TOKEN_PATTERN = /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{6,}/gi;
 const OTPAUTH_PATTERN = /\botpauth:\/\/[^\s"']+/gi;
 
 const SECRET_KEY_NAMES =
-  'access_key|secret_key|secretKey|accessKey|secret_access_key|secretAccessKey|server_smtp_passwd|phpmyadmin_key|password|passwd|dbpass|api_key|apiKey|auth_key|cookie_secret|private_?key|secret|token|hash|md5|salt|rkey|twofa|qrcode|[a-z0-9_]*_(?:key|pass|passwd|password|secret|token|hash|salt)';
+  'x-api-key|api-key|auth-token|access-token|client-secret|x-auth-token|access_key|secret_key|secretKey|accessKey|secret_access_key|secretAccessKey|server_smtp_passwd|phpmyadmin_key|password|passwd|dbpass|api_key|apiKey|auth_key|cookie_secret|private[-_]?key|secret|token|hash|md5|salt|rkey|twofa|qrcode|[a-z0-9][a-z0-9_-]*[-_](?:key|pass|passwd|password|secret|token|hash|salt)';
 
 const KV_SECRET_PATTERN = new RegExp(
   `(\\b(?:${SECRET_KEY_NAMES})[ \\t]*[:=][ \\t]*)(?:"(?:\\\\.|[^"\\\\])*"|'(?:\\\\.|[^'\\\\])*'|[^&\\s"']+)`,
@@ -63,6 +63,20 @@ function collectSecretVariants(extraSecrets: readonly string[] | undefined): str
       if (jsonEscaped !== raw) {
         addVariant(jsonEscaped);
       }
+      if (raw.length >= 6) {
+        const b64 = Buffer.from(raw, 'utf8').toString('base64');
+        if (b64 !== raw) {
+          addVariant(b64);
+        }
+        const lowerEncoded = encoded.replace(/%[0-9A-F]{2}/g, (m) => m.toLowerCase());
+        if (lowerEncoded !== raw && lowerEncoded !== encoded) {
+          addVariant(lowerEncoded);
+        }
+        const lowerFormEncoded = formEncoded.replace(/%[0-9A-F]{2}/g, (m) => m.toLowerCase());
+        if (lowerFormEncoded !== raw && lowerFormEncoded !== formEncoded) {
+          addVariant(lowerFormEncoded);
+        }
+      }
     } catch {
       // Ignore malformed surrogate sequences.
     }
@@ -91,10 +105,23 @@ function redactShortSecrets(
 
     const posixEscaped = raw.replaceAll("'", "'\\''");
     const quotedTokenRegex = new RegExp(
-      `(^|\\s)'${escapeRegExp(posixEscaped)}'(?=$|\\s|[,;])`,
+      `(^|\\s|[(:"'=])'${escapeRegExp(posixEscaped)}'(?=$|\\s|[,;."'):])`,
       'g',
     );
     output = output.replace(quotedTokenRegex, `$1'${REDACTED_MARKER}'`);
+
+    const jsonEscaped = JSON.stringify(raw).slice(1, -1);
+    const doubleQuotedTokenRegex = new RegExp(
+      `(^|\\s|[(=])"${escapeRegExp(jsonEscaped)}"(?=$|\\s|[,;."'):])`,
+      'g',
+    );
+    output = output.replace(doubleQuotedTokenRegex, (match, prefix: string, offset: number) => {
+      // Do not corrupt structured JSON string values such as {"status": "ok"}.
+      if (prefix !== '=' && /"[^"]+"[ \t]*:[ \t]*$/.test(output.slice(0, offset + prefix.length))) {
+        return match;
+      }
+      return `${prefix}"${REDACTED_MARKER}"`;
+    });
 
     const encodedVariants = new Set<string>([raw]);
     try {
@@ -111,7 +138,7 @@ function redactShortSecrets(
       .join('|');
     if (argPattern.length > 0) {
       const apiArgRegex = new RegExp(
-        `(\\barg\\d+=)(?:${argPattern})(?=&|\\s|$)`,
+        `(\\barg\\d+=)(?:${argPattern})(?=&|\\s|$|[".):,;])`,
         'g',
       );
       output = output.replace(apiArgRegex, `$1${REDACTED_MARKER}`);
@@ -122,6 +149,12 @@ function redactShortSecrets(
       'gi',
     );
     output = output.replace(kvPosixRegex, `$1'${REDACTED_MARKER}'`);
+
+    const kvDoubleRegex = new RegExp(
+      `(\\b(?:${SECRET_KEY_NAMES})[ \\t]*[:=][ \\t]*)"${escapeRegExp(jsonEscaped)}"`,
+      'gi',
+    );
+    output = output.replace(kvDoubleRegex, `$1"${REDACTED_MARKER}"`);
   }
 
   return output;

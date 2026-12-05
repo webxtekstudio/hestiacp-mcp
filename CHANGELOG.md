@@ -2,6 +2,31 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.3.0] - 2026-12-05
+
+### Added
+- **Per-User / Per-Domain RBAC Scoping (`src/security/types.ts`, `src/security/policy.ts`, `src/config/env.ts`, `src/config/servers-file.ts`):**
+  - Added `allowedUsers`, `deniedUsers`, `allowedDomains`, and `protectAdminUser` to `TargetPolicy` (configured via `HESTIACP_ALLOWED_USERS`, `HESTIACP_DENIED_USERS`, `HESTIACP_ALLOWED_DOMAINS`, `HESTIACP_PROTECT_ADMIN`, or per-target `policy` in `servers.json`) with `'SCOPE_DENIED'` policy enforcement across catalog `USER`, `DOMAIN`, `DNS_USER`, `TARGET_DOMAIN`, `NEW_DOMAIN`, and `ALIAS` parameters (protecting `admin` on mutations when `protectAdminUser` is enabled).
+- **Tamper-Evident Audit Hash Chain & CLI (`src/security/audit-log.ts`, `src/index.ts`):**
+  - Added SHA-256 `prevHash`/`entryHash` chaining (`GENESIS_AUDIT_HASH`, `computeAuditEntryHash`, `verifyAuditLogChain`), `maxFileBytes` rotation (`10 MiB` default), and bounded disk-tail reads in `AuditLogger.getRecent(limit)`, plus the `hestiacp-mcp audit [--tail <N>] [--json]` CLI subcommand with `O_NOFOLLOW`, symlink, and 20 MiB file guards.
+- **Shared `--http` Runtime, CORS & Abuse Controls (`src/server.ts`, `src/index.ts`, `src/transport/http-server.ts`, `src/protocol/toolset-manager.ts`):**
+  - Shared one `HestiaExecutor` and `sharedToolsetState` across independent Streamable HTTP requests so 2-step `confirmationToken`, `hestia://audit/recent`, cached `PlatformProfile`, and dynamic toolset toggles persist across stateless HTTP POST requests.
+  - Added `OPTIONS /mcp` CORS preflight and response headers strictly for validated origins (`validateRequestOrigin`), bounded concurrency (`maxConcurrentRequests = 64`, returning `503`), extended `requestTimeoutMs` (`360_000`), and per-IP `401` auth-failure throttling (`>20` failures in 60s -> `429 Retry-After: 60`).
+- **HestiaCP Curated Tools, Elicitation/Progress & REST API Parity (`src/tools/curated/`, `src/tools/host/`, `src/tools/useful-tools/`, `src/transport/api-transport.ts`):**
+  - Added `4` curated read-only tools (`CURATED_TOOL_COUNT` `36` -> `40`, keeping `basic` default `dynamic` starter surface at `46` tools and `basic` `all` at `105`): `hestia_list_backup_hosts`, `hestia_list_backup_hosts_restic`, `hestia_list_dnssec_public_key`, and `hestia_list_access_keys` (metadata only; `v-list-access-key` stays permanently blocked).
+  - Added `10` curated mutations (`WRITE` `45` -> `49`, `DESTRUCTIVE` `20` -> `22`, `SYSTEM` `16` -> `20`; `131` curated tools total): `hestia_update_backup_exclusions`, `hestia_change_dns_domain_dnssec`, `hestia_add_mail_domain_webmail`, `hestia_add_user_2fa`, `hestia_delete_mail_domain_webmail`, `hestia_delete_user_2fa`, `hestia_restore_web_domain`, `hestia_restore_web_domain_restic`, `hestia_restore_database_restic`, and `hestia_sync_dns_cluster`.
+  - Added pre-flight `blastRadius` summaries to `dryRun` previews on `hestia_delete_user` and `hestia_delete_web_domain`.
+  - Wired shared `executor.confirmations`, consistent MCP form elicitation, and `notifications/progress` across host/toolkit/curated tools, and added `ApiConcurrencySemaphore`, bounded read-only retries, and `tailLog`/`readDiagnosticLog` parity for `domain-access`/`domain-error` on `ApiHestiaTransport`.
+- **Protocol Schemas, Prompt Completions & CLI DX (`src/protocol/output-schemas.ts`, `src/prompts/register-prompts.ts`, `src/cli/{init,doctor}.ts`):**
+  - Expanded `TOOL_OUTPUT_SCHEMAS` (`30` -> `35`) with `hestia_search_commands`, `hestia_describe_command`, `hestia_manage_toolsets`, `hestia_get_guide`, and `hestia_threat_hunt_snapshot`, and wrapped `HOST_SYSTEMD_UNITS`, `PromptFocusSchema`, and `PromptServerProfileSchema` with `completable(...)`.
+  - Updated `hestiacp-mcp init` to default `--mode basic` toolsets to `dynamic`, added `--client antigravity`, `--client windsurf`, and `--http` snippet generation, and expanded `doctor --security` / `--probe` checks for `HESTIACP_HTTP_*`, local `ssh` binary availability, and `sudo -n` readiness.
+- **CI Supply-Chain Hardening & OSS Governance (`.github/`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `docs/`):**
+  - Pinned all GitHub Actions across workflows to 40-char commit SHAs, added `npm audit --omit=dev --audit-level=high` in CI, added `.github/workflows/codeql.yml` and `.github/dependabot.yml`, enabled Docker `sbom` + `provenance: mode=max` and `SHA256SUMS.txt` release checksums, and added `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, GitHub issue/PR templates, `docs/troubleshooting.md`, `docs/migration.md`, and `vitest.config.ts` v8 coverage.
+
+### Security & Fixes
+- **Toolkit Git Pinning & Integrity Verification (`src/transport/ssh/host-commands.ts`):** Added validated `ref` / `HESTIACP_TOOLKIT_GIT_REF` detached-HEAD pinning and SHA-256 integrity checks (`TOOLKIT_CHECKSUM_MISMATCH`) to `hestia_toolkit_manage`.
+- **Redaction, SSH Keepalive & Confirmation Eviction (`src/security/redact.ts`, `src/security/confirmation.ts`, `src/transport/ssh/command-builders.ts`, `src/transport/ssh/semaphore.ts`, `src/tools/executor.ts`):** Added `v-list-sys-hestia-ssl` to `SSL_PRIVATE_KEY_COMMANDS`, expanded hyphenated/short/encoded secret redaction, added `ServerAliveInterval=30` / `ServerAliveCountMax=3` to SSH argv, raised `DEFAULT_MAX_PENDING_CONFIRMATIONS` to `512` (evicting expired and token entries before active elicitations), wired `McpLogBridge` into `HestiaExecutor` and `HTTP` auth tokens into `collectAllSecrets`, and updated `hestia_manage_toolsets` to fail closed (`ok: false`, `rejectedToolsets: ['mutations']`) when `mutations` is disallowed by policy.
+
 ## [1.2.4] - 2026-12-04
 
 ### Added & Changed

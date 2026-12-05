@@ -1,11 +1,12 @@
 import { BLOCKED_COMMANDS } from '../catalog/overrides.js';
 import { getCommand } from '../catalog/query.js';
-import type { RiskClass } from '../catalog/types.js';
+import type { CommandSpec, RiskClass } from '../catalog/types.js';
 import type { TargetConfig } from '../config/env.js';
 import { buildDryRunPreview, HESTIA_COMMAND_NAME_REGEX } from './posix-quote.js';
 import type {
   DryRunPreview,
   PolicyDecision,
+  ValidatedArg,
   ValidatedInvocation,
 } from './types.js';
 import { validateCommandArgs } from './validators.js';
@@ -71,6 +72,113 @@ const SENSITIVE_VALUE_COMMAND_KEY_INDEX: Readonly<Record<string, number>> = {
 
 const SENSITIVE_VALUE_KEY_REGEX =
   /^(?:RKEY|TWOFA|QRCODE|MD5|HASH|SALT|PASSWORD|PASSWD|SECRET.*|TOKEN.*|.*_(?:KEY|HASH|SALT|PASS|PASSWD|PASSWORD|SECRET|TOKEN))$/;
+
+const USER_SCOPE_ARG_NAMES = new Set(['USER', 'ACCOUNT', 'DNS_USER']);
+const DOMAIN_SCOPE_ARG_NAMES = new Set([
+  'DOMAIN',
+  'WEB_DOMAIN',
+  'DNS_DOMAIN',
+  'MAIL_DOMAIN',
+  'TARGET_DOMAIN',
+  'NEW_DOMAIN',
+  'ALIAS',
+]);
+
+function isDomainAllowedByScope(domain: string, allowedDomains: readonly string[]): boolean {
+  const normalized = domain.toLowerCase();
+  for (const rawPattern of allowedDomains) {
+    const pattern = rawPattern.trim().toLowerCase();
+    if (!pattern) continue;
+    if (pattern.startsWith('*.')) {
+      const suffix = pattern.slice(1);
+      if (normalized === pattern || normalized.endsWith(suffix)) {
+        return true;
+      }
+    } else if (normalized === pattern) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function evaluateTargetScope(
+  target: Pick<TargetConfig, 'id' | 'policy'>,
+  command: CommandSpec,
+  validatedArgs: readonly ValidatedArg[],
+): Extract<PolicyDecision, { readonly allowed: false }> | undefined {
+  const { policy } = target;
+  const hasUserScope =
+    Boolean(policy.protectAdminUser) ||
+    policy.deniedUsers !== undefined ||
+    policy.allowedUsers !== undefined;
+  const hasDomainScope = policy.allowedDomains !== undefined;
+
+  if (!hasUserScope && !hasDomainScope) {
+    return undefined;
+  }
+
+  const deniedUserSet =
+    policy.deniedUsers !== undefined
+      ? new Set(policy.deniedUsers.map((u) => u.trim().toLowerCase()))
+      : undefined;
+  const allowedUserSet =
+    policy.allowedUsers !== undefined
+      ? new Set(policy.allowedUsers.map((u) => u.trim().toLowerCase()))
+      : undefined;
+
+  for (const arg of validatedArgs) {
+    if (arg.rawValue === '') {
+      continue;
+    }
+    const upperName = arg.spec.name.toUpperCase();
+    const isUserArg =
+      arg.spec.type === 'user' ||
+      (USER_SCOPE_ARG_NAMES.has(upperName) && arg.spec.type !== 'identifier');
+
+    if (isUserArg && hasUserScope) {
+      const lowerUser = arg.rawValue.toLowerCase();
+      if (policy.protectAdminUser && command.risk !== 'read' && lowerUser === 'admin') {
+        return {
+          allowed: false,
+          reasonCode: 'SCOPE_DENIED',
+          reason: `Mutation command "${command.name}" denied on target "${target.id}": protected account "admin" cannot be modified when protectAdminUser is enabled.`,
+          command,
+        };
+      }
+      if (deniedUserSet && deniedUserSet.has(lowerUser)) {
+        return {
+          allowed: false,
+          reasonCode: 'SCOPE_DENIED',
+          reason: `Command "${command.name}" denied on target "${target.id}": user "${arg.rawValue}" is in deniedUsers.`,
+          command,
+        };
+      }
+      if (allowedUserSet && !allowedUserSet.has(lowerUser)) {
+        return {
+          allowed: false,
+          reasonCode: 'SCOPE_DENIED',
+          reason: `Command "${command.name}" denied on target "${target.id}": user "${arg.rawValue}" is outside allowedUsers scope.`,
+          command,
+        };
+      }
+    }
+
+    const isDomainArg =
+      arg.spec.type === 'domain' && DOMAIN_SCOPE_ARG_NAMES.has(upperName);
+    if (isDomainArg && policy.allowedDomains !== undefined) {
+      if (!isDomainAllowedByScope(arg.rawValue, policy.allowedDomains)) {
+        return {
+          allowed: false,
+          reasonCode: 'SCOPE_DENIED',
+          reason: `Command "${command.name}" denied on target "${target.id}": domain "${arg.rawValue}" is outside allowedDomains scope.`,
+          command,
+        };
+      }
+    }
+  }
+
+  return undefined;
+}
 
 /**
  * Evaluates command authorization against the catalog and target policy (fail-closed).
@@ -213,6 +321,14 @@ export function evaluateAndValidateInvocation(
         },
       };
     }
+  }
+
+  const scopeDenied = evaluateTargetScope(input.target, decision.command, argResult.validatedArgs);
+  if (scopeDenied) {
+    return {
+      allowed: false,
+      decision: scopeDenied,
+    };
   }
 
   const invocation: ValidatedInvocation = {

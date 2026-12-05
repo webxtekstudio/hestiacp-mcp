@@ -232,7 +232,8 @@ describe('protocol-v1: dynamic toolsets, logging, tasks, and output schemas', ()
         arguments: { action: 'enable', toolsets: ['mutations'] },
       });
       const mutSc = enableMutationsRes.structuredContent as Record<string, unknown>;
-      expect(mutSc['ok']).toBe(true);
+      expect(mutSc['ok']).toBe(false);
+      expect(mutSc['rejectedToolsets']).toEqual(['mutations']);
       expect(mutSc['mutationsBlockedByPolicy']).toBe(true);
       expect(mutSc['mutationsEnabledCount']).toBe(0);
       expect(listChangedCount).toBe(0);
@@ -1188,6 +1189,11 @@ describe('protocol-v1: dynamic toolsets, logging, tasks, and output schemas', ()
     it('advertises valid outputSchema on McpServer and passes projectCallToolResult on ok=true and ok=false without stripping', async () => {
       const expectedTools = [
         'hestia_get_capabilities',
+        'hestia_search_commands',
+        'hestia_describe_command',
+        'hestia_manage_toolsets',
+        'hestia_get_guide',
+        'hestia_threat_hunt_snapshot',
         'hestia_guided_hardening_plan',
         'hestia_host_scorecard',
         'hestia_host_hardening_advisor',
@@ -1219,7 +1225,7 @@ describe('protocol-v1: dynamic toolsets, logging, tasks, and output schemas', ()
         'hestia_upgrade_impact_plan',
       ] as const;
 
-      expect(expectedTools).toHaveLength(30);
+      expect(expectedTools).toHaveLength(35);
       expect(Object.keys(TOOL_OUTPUT_SCHEMAS).sort()).toEqual([...expectedTools].sort());
 
       const server = new McpServer({ name: 'hestiacp-mcp-schemas', version: '1.0.0' });

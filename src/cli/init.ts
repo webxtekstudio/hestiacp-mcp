@@ -11,7 +11,14 @@ import {
 } from '../config/modes.js';
 import { parseToolsets, TOOLSET_NAMES, type ToolsetName } from '../config/toolsets.js';
 
-export type InitClient = 'claude' | 'cursor' | 'vscode' | 'codex' | 'generic';
+export type InitClient =
+  | 'claude'
+  | 'cursor'
+  | 'vscode'
+  | 'codex'
+  | 'antigravity'
+  | 'windsurf'
+  | 'generic';
 export type InitTransport = 'ssh' | 'api';
 
 export interface RunInitCliOptions {
@@ -32,6 +39,7 @@ export interface InitReport {
   readonly mode: AccessMode;
   readonly client: InitClient;
   readonly transport: InitTransport;
+  readonly http: boolean;
   readonly targetId: string;
   readonly toolsets: readonly ToolsetName[];
   readonly toolsetsValue: string;
@@ -41,7 +49,15 @@ export interface InitReport {
   readonly codexToml?: string;
 }
 
-const VALID_CLIENTS = new Set<InitClient>(['claude', 'cursor', 'vscode', 'codex', 'generic']);
+const VALID_CLIENTS = new Set<InitClient>([
+  'claude',
+  'cursor',
+  'vscode',
+  'codex',
+  'antigravity',
+  'windsurf',
+  'generic',
+]);
 const VALID_TRANSPORTS = new Set<InitTransport>(['ssh', 'api']);
 const TARGET_ID_REGEX = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 
@@ -49,6 +65,7 @@ interface ParsedInitArgs {
   readonly mode?: AccessMode;
   readonly client: InitClient;
   readonly transport: InitTransport;
+  readonly http: boolean;
   readonly toolsetsRaw?: string;
   readonly toolsetsExplicit: boolean;
   readonly targetId: string;
@@ -61,7 +78,7 @@ function resolveInitToolsets(
   mode: AccessMode,
   explicitToolsetsRaw?: string,
 ): { readonly toolsetsRaw: string; readonly enabledToolsets: readonly ToolsetName[] } {
-  const effectiveToolsetsRaw = explicitToolsetsRaw ?? (mode === 'basic' ? 'ops' : 'all');
+  const effectiveToolsetsRaw = explicitToolsetsRaw ?? (mode === 'basic' ? 'dynamic' : 'all');
   const parsedSet = parseToolsets(effectiveToolsetsRaw);
   const enabledToolsets = TOOLSET_NAMES.filter((name) => parsedSet.has(name));
   return {
@@ -96,6 +113,7 @@ function parseInitArgs(argv: readonly string[]): ParsedInitArgs {
   let mode: AccessMode | undefined;
   let client: InitClient = 'generic';
   let transport: InitTransport = 'ssh';
+  let http = false;
   let toolsetsRaw: string | undefined;
   let targetId = 'default';
   let nonInteractive = false;
@@ -110,6 +128,10 @@ function parseInitArgs(argv: readonly string[]): ParsedInitArgs {
     }
     if (arg === '--json') {
       json = true;
+      continue;
+    }
+    if (arg === '--http') {
+      http = true;
       continue;
     }
     if (arg === '--non-interactive') {
@@ -127,7 +149,7 @@ function parseInitArgs(argv: readonly string[]): ParsedInitArgs {
       const normalized = value.trim().toLowerCase() as InitClient;
       if (!VALID_CLIENTS.has(normalized)) {
         throw new Error(
-          `Invalid --client "${value}". Expected one of: claude, cursor, vscode, codex, generic.`,
+          `Invalid --client "${value}". Expected one of: claude, cursor, vscode, codex, antigravity, windsurf, generic.`,
         );
       }
       client = normalized;
@@ -174,6 +196,7 @@ function parseInitArgs(argv: readonly string[]): ParsedInitArgs {
     mode,
     client,
     transport,
+    http,
     toolsetsRaw,
     toolsetsExplicit,
     targetId,
@@ -188,11 +211,21 @@ function buildEnvPlaceholders(
   transport: InitTransport,
   toolsetsRaw: string,
   targetId: string,
+  http: boolean,
 ): Record<string, string> {
   const base: Record<string, string> = {};
   if (targetId !== 'default') {
     base.HESTIACP_TARGET_ID = targetId;
   }
+
+  const httpEnv: Record<string, string> = http
+    ? {
+        HESTIACP_HTTP_ENABLED: 'true',
+        HESTIACP_HTTP_HOST: '127.0.0.1',
+        HESTIACP_HTTP_PORT: '3100',
+        HESTIACP_HTTP_AUTH_TOKEN: '${HESTIACP_HTTP_AUTH_TOKEN}',
+      }
+    : {};
 
   if (transport === 'ssh') {
     return {
@@ -207,6 +240,7 @@ function buildEnvPlaceholders(
       HESTIACP_SSH_PRIVATE_KEY_PATH: '/etc/hestiacp-mcp/keys/id_ed25519',
       HESTIACP_SSH_KNOWN_HOSTS_PATH: '/etc/hestiacp-mcp/known_hosts',
       HESTIACP_TOOLSETS: toolsetsRaw,
+      ...httpEnv,
     };
   }
 
@@ -218,6 +252,7 @@ function buildEnvPlaceholders(
     HESTIACP_ACCESS_KEY: '${HESTIACP_ACCESS_KEY}',
     HESTIACP_SECRET_KEY: '${HESTIACP_SECRET_KEY}',
     HESTIACP_TOOLSETS: toolsetsRaw,
+    ...httpEnv,
   };
 }
 
@@ -275,8 +310,31 @@ function buildMcpClientConfig(
   client: InitClient,
   targetId: string,
   envPlaceholders: Record<string, string>,
+  http: boolean,
 ): Record<string, unknown> {
   const serverKey = targetId === 'default' ? 'hestiacp' : `hestiacp-${targetId}`;
+
+  if (http) {
+    const httpEntry = {
+      type: 'http',
+      url: 'http://127.0.0.1:3100/mcp',
+      headers: {
+        Authorization: 'Bearer ${HESTIACP_HTTP_AUTH_TOKEN}',
+      },
+    };
+    if (client === 'vscode') {
+      return {
+        servers: {
+          [serverKey]: httpEntry,
+        },
+      };
+    }
+    return {
+      mcpServers: {
+        [serverKey]: httpEntry,
+      },
+    };
+  }
 
   if (client === 'vscode') {
     return {
@@ -306,8 +364,23 @@ function formatTomlString(value: string): string {
   return JSON.stringify(value);
 }
 
-function buildCodexToml(targetId: string, envPlaceholders: Record<string, string>): string {
+function buildCodexToml(
+  targetId: string,
+  envPlaceholders: Record<string, string>,
+  http: boolean,
+): string {
   const serverKey = targetId === 'default' ? 'hestiacp' : `hestiacp-${targetId}`;
+
+  if (http) {
+    return [
+      `[mcp_servers.${serverKey}]`,
+      'url = "http://127.0.0.1:3100/mcp"',
+      '',
+      `[mcp_servers.${serverKey}.http_headers]`,
+      'Authorization = "Bearer ${HESTIACP_HTTP_AUTH_TOKEN}"',
+    ].join('\n');
+  }
+
   const envLines = Object.entries(envPlaceholders).map(
     ([key, val]) => `${key} = ${formatTomlString(val)}`,
   );
@@ -432,26 +505,27 @@ async function promptForAccessMode(options: {
 function formatInitHelp(): string {
   return [
     'Usage:',
-    '  hestiacp-mcp init [--mode <basic|medium|pro|ultra>] [--client claude|cursor|vscode|codex|generic] [--transport ssh|api] [--toolsets minimal|ops|all|dynamic|<list>] [--target <id>] [--non-interactive] [--json]',
+    '  hestiacp-mcp init [--mode <basic|medium|pro|ultra>] [--client claude|cursor|vscode|codex|antigravity|windsurf|generic] [--transport ssh|api] [--http] [--toolsets minimal|ops|all|dynamic|<list>] [--target <id>] [--non-interactive] [--json]',
     '',
     'Mode selection:',
     '  --mode <mode>      Access mode: basic | medium | pro | ultra (pro recommended for sysadmins)',
     '                     Mandatory in non-TTY, --json, or --non-interactive runs; when omitted in an',
     '                     interactive TTY, init launches a numbered mode picker (1-4).',
     '  --non-interactive  Disable the interactive TTY mode picker and fail closed if --mode is omitted',
+    '  --http             Generate Streamable HTTP client config (url + Bearer token header)',
     '',
     'Defaults:',
     '  --client     generic',
     '  --transport  ssh',
-    '  --toolsets   ops (for basic) | all (for medium, pro, ultra)',
+    '  --toolsets   dynamic (for basic) | all (for medium, pro, ultra)',
     '  --target     default',
     '',
     formatAccessModesTable(),
     '',
     'Toolsets:',
-    '  ops          89 read-only HestiaCP + Linux host intelligence tools (default for --mode basic)',
-    '  minimal      41 core + knowledge tools for lean LLM context budgets',
-    '  dynamic      42 starter tools (core + knowledge + hestia_manage_toolsets) with live toolset toggling',
+    '  ops          93 read-only HestiaCP + Linux host intelligence tools',
+    '  minimal      45 core + knowledge tools for lean LLM context budgets',
+    '  dynamic      46 starter tools (core + knowledge + hestia_manage_toolsets) with live toolset toggling (default for --mode basic)',
     '  all          All 11 toolsets including mutations (default for medium/pro/ultra)',
     '',
     'Notes:',
@@ -467,23 +541,32 @@ function formatInitHelp(): string {
 function formatHumanOutput(report: InitReport): string {
   const modeSpec = ACCESS_MODE_SPECS[report.mode];
   const lines: string[] = [
-    `hestiacp-mcp init v${report.serverVersion} (mode=${report.mode}, client=${report.client}, transport=${report.transport}, target=${report.targetId}, toolsets=${report.toolsetsValue})`,
+    `hestiacp-mcp init v${report.serverVersion} (mode=${report.mode}, client=${report.client}, transport=${report.transport}, http=${String(report.http)}, target=${report.targetId}, toolsets=${report.toolsetsValue})`,
     `# Access Mode: ${modeSpec.label} - ${modeSpec.riskSummary}`,
     '',
   ];
 
+  const modeSuffix = report.http ? ' (Streamable HTTP)' : '';
   if (report.client === 'codex' && report.codexToml) {
-    lines.push('# Codex CLI (~/.codex/config.toml):');
+    lines.push(`# Codex CLI (~/.codex/config.toml)${modeSuffix}:`);
     lines.push(report.codexToml);
   } else {
     const labelMap: Record<Exclude<InitClient, 'codex'>, string> = {
       claude: 'Claude Desktop / Claude Code MCP config',
       cursor: 'Cursor MCP config (.cursor/mcp.json)',
       vscode: 'VS Code MCP config (.vscode/mcp.json)',
-      generic: 'Generic stdio MCP client config',
+      antigravity: 'Antigravity MCP config (~/.gemini/antigravity/mcp_config.json)',
+      windsurf: 'Windsurf MCP config (~/.codeium/windsurf/mcp_config.json)',
+      generic: report.http ? 'Generic Streamable HTTP MCP client config' : 'Generic stdio MCP client config',
     };
-    lines.push(`# ${labelMap[report.client as Exclude<InitClient, 'codex'>]}:`);
+    lines.push(`# ${labelMap[report.client as Exclude<InitClient, 'codex'>]}${modeSuffix}:`);
     lines.push(JSON.stringify(report.mcpConfig, null, 2));
+  }
+
+  if (report.http) {
+    lines.push('');
+    lines.push('# Server environment for `hestiacp-mcp --http` (set HESTIACP_HTTP_AUTH_TOKEN >= 32 chars):');
+    lines.push(JSON.stringify(report.envPlaceholders, null, 2));
   }
 
   lines.push('');
@@ -516,8 +599,12 @@ function formatHumanOutput(report: InitReport): string {
     lines.push('# - Never commit plaintext API credentials; supply HESTIACP_ACCESS_KEY and HESTIACP_SECRET_KEY via env or accessKeyEnv/secretKeyEnv.');
   }
   lines.push('# - Optionally add `"advisor": { "acceptedChecks": ["HX-FS-005"] }` per target in servers.json for intentional check waivers.');
-  lines.push('# - For lean LLM context budgets, pass `--toolsets minimal` (41 tools) or `--toolsets dynamic` (42 starter tools) instead of `ops` (89) or `all`.');
-  lines.push('# - Optional Streamable HTTP transport: start with `--http` (or HESTIACP_HTTP_ENABLED=true) and a >=32 char HESTIACP_HTTP_AUTH_TOKEN.');
+  lines.push('# - For lean LLM context budgets, pass `--toolsets minimal` (45 tools) or `--toolsets dynamic` (46 starter tools) instead of `ops` (93) or `all`.');
+  if (report.http) {
+    lines.push('# - Streamable HTTP: start the server with `hestiacp-mcp --http` and set a >=32 char HESTIACP_HTTP_AUTH_TOKEN.');
+  } else {
+    lines.push('# - Optional Streamable HTTP transport: start with `--http` (or HESTIACP_HTTP_ENABLED=true) and a >=32 char HESTIACP_HTTP_AUTH_TOKEN.');
+  }
   lines.push('# - Run `hestiacp-mcp doctor --security` after configuring your environment.');
 
   return `${lines.join('\n')}\n`;
@@ -538,8 +625,14 @@ function emitInitReport(
     parsed.transport,
     toolsetsRaw,
     parsed.targetId,
+    parsed.http,
   );
-  const mcpConfig = buildMcpClientConfig(parsed.client, parsed.targetId, envPlaceholders);
+  const mcpConfig = buildMcpClientConfig(
+    parsed.client,
+    parsed.targetId,
+    envPlaceholders,
+    parsed.http,
+  );
   const serversFileSnippet = buildServersFileSnippet(
     mode,
     parsed.transport,
@@ -547,7 +640,7 @@ function emitInitReport(
   );
   const codexToml =
     parsed.client === 'codex'
-      ? buildCodexToml(parsed.targetId, envPlaceholders)
+      ? buildCodexToml(parsed.targetId, envPlaceholders, parsed.http)
       : undefined;
 
   const report: InitReport = {
@@ -556,6 +649,7 @@ function emitInitReport(
     mode,
     client: parsed.client,
     transport: parsed.transport,
+    http: parsed.http,
     targetId: parsed.targetId,
     toolsets: enabledToolsets,
     toolsetsValue: toolsetsRaw,

@@ -478,6 +478,176 @@ describe('Stateless Streamable HTTP MCP Transport', () => {
     expect(noTasksServer.server.getCapabilities().tasks).toBeUndefined();
     await noTasksServer.close();
   });
+
+  it('handles OPTIONS /mcp CORS preflight and attaches CORS headers only for allowed origins', async () => {
+    const srv = await startHttpMcpServer({
+      host: '127.0.0.1',
+      port: 0,
+      authToken: TEST_AUTH_TOKEN,
+      allowedOrigins: ['https://trusted.example.test:8443'],
+      createServer: createTestMcpServer,
+    });
+    servers.push(srv);
+
+    // 1. Disallowed origin gets 403 and no Access-Control-Allow-Origin
+    const badPreflight = await fetch(`${srv.url}/mcp`, {
+      method: 'OPTIONS',
+      headers: {
+        Origin: 'https://untrusted.example',
+      },
+    });
+    expect(badPreflight.status).toBe(403);
+    expect(badPreflight.headers.get('access-control-allow-origin')).toBeNull();
+
+    // 2. Allowed origin preflight succeeds with 204 and full CORS headers (without needing Bearer auth)
+    const okPreflight = await fetch(`${srv.url}/mcp`, {
+      method: 'OPTIONS',
+      headers: {
+        Origin: 'https://trusted.example.test:8443',
+        'Access-Control-Request-Method': 'POST',
+      },
+    });
+    expect(okPreflight.status).toBe(204);
+    expect(okPreflight.headers.get('access-control-allow-origin')).toBe(
+      'https://trusted.example.test:8443',
+    );
+    expect(okPreflight.headers.get('access-control-allow-methods')).toBe(
+      'GET, POST, DELETE, OPTIONS',
+    );
+    expect(okPreflight.headers.get('access-control-allow-headers')).toBe(
+      'Authorization, Content-Type, Accept, Mcp-Session-Id, Last-Event-ID',
+    );
+    expect(okPreflight.headers.get('access-control-expose-headers')).toBe('Mcp-Session-Id');
+    expect(okPreflight.headers.get('vary')).toBe('Origin');
+
+    // 3. /mcp POST with allowed origin attaches CORS headers on both 401 and 200 responses
+    const unauthCors = await fetch(`${srv.url}/mcp`, {
+      method: 'POST',
+      headers: {
+        Origin: 'https://trusted.example.test:8443',
+        'Content-Type': 'application/json',
+      },
+      body: '{}',
+    });
+    expect(unauthCors.status).toBe(401);
+    expect(unauthCors.headers.get('access-control-allow-origin')).toBe(
+      'https://trusted.example.test:8443',
+    );
+    expect(unauthCors.headers.get('vary')).toBe('Origin');
+
+    const okPost = await fetch(`${srv.url}/mcp`, {
+      method: 'POST',
+      headers: {
+        Origin: 'https://trusted.example.test:8443',
+        Authorization: `Bearer ${TEST_AUTH_TOKEN}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: {
+          protocolVersion: '2025-11-25',
+          capabilities: {},
+          clientInfo: { name: 'cors-test', version: '1.0.0' },
+        },
+      }),
+    });
+    expect(okPost.status).toBe(200);
+    expect(okPost.headers.get('access-control-allow-origin')).toBe(
+      'https://trusted.example.test:8443',
+    );
+    expect(okPost.headers.get('access-control-expose-headers')).toBe('Mcp-Session-Id');
+    expect(okPost.headers.get('vary')).toBe('Origin');
+  });
+
+  it('enforces maxConcurrentRequests (503), custom requestTimeoutMs, and per-IP auth failure throttling (429)', async () => {
+    let releaseFirst!: () => void;
+    let firstStarted!: () => void;
+    const firstStartedPromise = new Promise<void>((resolve) => {
+      firstStarted = resolve;
+    });
+
+    const slowServerFactory = () => {
+      const server = new McpServer({ name: 'slow-test', version: '1.0.0' });
+      server.registerTool(
+        'slow_op',
+        { description: 'Blocks until released', inputSchema: z.object({}) },
+        async () => {
+          firstStarted();
+          await new Promise<void>((resolve) => {
+            releaseFirst = resolve;
+          });
+          return { content: [{ type: 'text', text: 'done' }] };
+        },
+      );
+      return server;
+    };
+
+    const srv = await startHttpMcpServer({
+      host: '127.0.0.1',
+      port: 0,
+      authToken: TEST_AUTH_TOKEN,
+      requestTimeoutMs: 360_000,
+      maxConcurrentRequests: 1,
+      createServer: slowServerFactory,
+    });
+    servers.push(srv);
+
+    const callBody = JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'slow_op', arguments: {} },
+    });
+    const reqHeaders = {
+      'Content-Type': 'application/json',
+      Accept: 'application/json, text/event-stream',
+      Authorization: `Bearer ${TEST_AUTH_TOKEN}`,
+    };
+
+    const firstReq = fetch(`${srv.url}/mcp`, {
+      method: 'POST',
+      headers: reqHeaders,
+      body: callBody,
+    });
+    await firstStartedPromise;
+
+    const secondRes = await fetch(`${srv.url}/mcp`, {
+      method: 'POST',
+      headers: reqHeaders,
+      body: callBody,
+    });
+    expect(secondRes.status).toBe(503);
+
+    releaseFirst();
+    const firstRes = await firstReq;
+    expect(firstRes.status).toBe(200);
+
+    // Per-IP auth-failure throttling: 20 failed 401s, then 21st returns 429 Retry-After: 60
+    const badHeaders = {
+      'Content-Type': 'application/json',
+      Accept: 'application/json, text/event-stream',
+      Authorization: `Bearer ${'z'.repeat(TEST_AUTH_TOKEN.length)}`,
+    };
+    for (let i = 0; i < 20; i += 1) {
+      const failRes = await fetch(`${srv.url}/mcp`, {
+        method: 'POST',
+        headers: badHeaders,
+        body: '{}',
+      });
+      expect(failRes.status).toBe(401);
+    }
+
+    const throttledRes = await fetch(`${srv.url}/mcp`, {
+      method: 'POST',
+      headers: badHeaders,
+      body: '{}',
+    });
+    expect(throttledRes.status).toBe(429);
+    expect(throttledRes.headers.get('retry-after')).toBe('60');
+  });
 });
 
 describe('SEP-1865 MCP Apps UI Resources', () => {

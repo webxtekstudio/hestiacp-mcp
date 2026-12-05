@@ -1,6 +1,6 @@
 import { accessSync, constants, lstatSync, statSync } from 'node:fs';
 import path from 'node:path';
-import { getCatalogStats } from '../catalog/query.js';
+import { getCatalogStats, getCommand } from '../catalog/query.js';
 import { EMPTY_OVERLAY_CONFIG } from '../config/overlay.js';
 import {
   deriveAccessModeFromPolicy,
@@ -23,6 +23,11 @@ import { collectTargetSecrets, redactError, redactText } from '../security/redac
 import type { TargetPolicy } from '../security/types.js';
 import { safeJsonParse } from '../transport/api-transport.js';
 import { createTransport } from '../transport/factory.js';
+import {
+  DEFAULT_HTTP_HOST,
+  DEFAULT_HTTP_PORT,
+  MIN_HTTP_AUTH_TOKEN_LENGTH,
+} from '../transport/http-server.js';
 import type { TransportKind } from '../transport/types.js';
 import type { TransportFactory } from '../tools/executor.js';
 import { generateLiteralSudoers } from './sudoers.js';
@@ -46,6 +51,8 @@ export interface DoctorTargetProbeResult {
   readonly reachable: boolean;
   readonly detectedVersion: string | null;
   readonly versionMatch: boolean;
+  readonly sudoReady?: boolean;
+  readonly sudoDetail?: string;
   readonly platform?: PlatformProfile;
   readonly compatibility?: PlatformCompatibility;
   readonly notes?: readonly string[];
@@ -113,6 +120,13 @@ function formatRiskPosture(policy: TargetPolicy): string {
   return enabled.length === 0 ? 'read-only' : `read+${enabled.join('+')}`;
 }
 
+const LOOPBACK_HTTP_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
+
+function envBoolTrue(val: string | undefined): boolean {
+  const lower = val?.trim().toLowerCase();
+  return lower === 'true' || lower === '1' || lower === 'yes';
+}
+
 function collectEnvSecrets(env: NodeJS.ProcessEnv): string[] {
   const secrets: string[] = [];
   if (env.HESTIACP_ACCESS_KEY && env.HESTIACP_ACCESS_KEY.trim().length > 0) {
@@ -121,7 +135,104 @@ function collectEnvSecrets(env: NodeJS.ProcessEnv): string[] {
   if (env.HESTIACP_SECRET_KEY && env.HESTIACP_SECRET_KEY.trim().length > 0) {
     secrets.push(env.HESTIACP_SECRET_KEY.trim());
   }
+  if (env.HESTIACP_HTTP_AUTH_TOKEN && env.HESTIACP_HTTP_AUTH_TOKEN.trim().length > 0) {
+    secrets.push(env.HESTIACP_HTTP_AUTH_TOKEN.trim());
+  }
   return secrets;
+}
+
+function findSshBinaryOnPath(
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform,
+): string | undefined {
+  const hasExplicitPath = env.PATH !== undefined || env.Path !== undefined;
+  const rawPath = hasExplicitPath
+    ? env.PATH ?? env.Path ?? ''
+    : process.env.PATH ?? process.env.Path ?? '';
+  if (!rawPath || rawPath.trim().length === 0) {
+    return undefined;
+  }
+
+  const dirs = rawPath
+    .split(path.delimiter)
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+  const candidates = platform === 'win32' ? ['ssh.exe', 'ssh'] : ['ssh'];
+
+  for (const dir of dirs) {
+    for (const file of candidates) {
+      const fullPath = path.join(dir, file);
+      try {
+        const stat = statSync(fullPath);
+        if (!stat.isFile()) {
+          continue;
+        }
+        if (platform !== 'win32') {
+          accessSync(fullPath, constants.X_OK);
+        }
+        return fullPath;
+      } catch {
+        // Continue checking remaining PATH entries.
+      }
+    }
+  }
+  return undefined;
+}
+
+function checkHttpConfig(
+  env: NodeJS.ProcessEnv,
+  registry: TargetRegistry | undefined,
+  secrets: readonly string[],
+): DoctorCheckResult {
+  const httpConfig = registry?.getHttpConfig();
+  const enabled = httpConfig?.enabled ?? envBoolTrue(env.HESTIACP_HTTP_ENABLED);
+  if (!enabled) {
+    return {
+      name: 'http',
+      ok: true,
+      detail: 'Streamable HTTP transport disabled (stdio mode).',
+    };
+  }
+
+  const host = httpConfig?.host ?? env.HESTIACP_HTTP_HOST?.trim() ?? DEFAULT_HTTP_HOST;
+  if (host.length === 0 || /[\s\r\n\0]/.test(host)) {
+    return {
+      name: 'http',
+      ok: false,
+      detail: 'Invalid HESTIACP_HTTP_HOST (must be non-empty without whitespace or control chars).',
+    };
+  }
+
+  const rawPort = env.HESTIACP_HTTP_PORT?.trim();
+  const port =
+    httpConfig?.port ??
+    (rawPort && rawPort.length > 0 ? Number.parseInt(rawPort, 10) : DEFAULT_HTTP_PORT);
+  if (!Number.isInteger(port) || port < 1 || port > 65_535) {
+    return {
+      name: 'http',
+      ok: false,
+      detail: `Invalid HESTIACP_HTTP_PORT "${String(rawPort ?? port)}" (expected integer 1..65535).`,
+    };
+  }
+
+  const authToken = httpConfig?.authToken ?? env.HESTIACP_HTTP_AUTH_TOKEN?.trim() ?? '';
+  if (authToken.length < MIN_HTTP_AUTH_TOKEN_LENGTH) {
+    return {
+      name: 'http',
+      ok: false,
+      detail: `HESTIACP_HTTP_ENABLED is active, but HESTIACP_HTTP_AUTH_TOKEN is missing or shorter than ${MIN_HTTP_AUTH_TOKEN_LENGTH} characters.`,
+    };
+  }
+
+  const originCount = httpConfig?.allowedOrigins.length ?? 0;
+  return {
+    name: 'http',
+    ok: true,
+    detail: redactText(
+      `Streamable HTTP transport configured (host=${host}, port=${port}, tokenLength=${authToken.length}, allowedOrigins=${originCount}).`,
+      secrets,
+    ),
+  };
 }
 
 function checkAuditLogSafety(
@@ -706,6 +817,35 @@ function runSecurityPostureAudit(options: {
     });
   }
 
+  const httpConfig = options.registry?.getHttpConfig();
+  const httpEnabled = httpConfig?.enabled ?? envBoolTrue(options.env.HESTIACP_HTTP_ENABLED);
+  if (httpEnabled) {
+    const httpHost = httpConfig?.host ?? options.env.HESTIACP_HTTP_HOST?.trim() ?? DEFAULT_HTTP_HOST;
+    const httpToken = httpConfig?.authToken ?? options.env.HESTIACP_HTTP_AUTH_TOKEN?.trim() ?? '';
+    if (httpToken.length < MIN_HTTP_AUTH_TOKEN_LENGTH) {
+      results.push({
+        name: 'security:httpAuthToken',
+        status: 'fail',
+        ok: false,
+        detail: `HESTIACP_HTTP_ENABLED is active with a missing or weak HESTIACP_HTTP_AUTH_TOKEN (< ${MIN_HTTP_AUTH_TOKEN_LENGTH} chars).`,
+      });
+    } else if (!LOOPBACK_HTTP_HOSTS.has(httpHost.toLowerCase())) {
+      results.push({
+        name: 'security:httpBindHost',
+        status: 'warn',
+        ok: true,
+        detail: `Streamable HTTP is bound to non-loopback host "${httpHost}"; place behind a TLS-terminating reverse proxy.`,
+      });
+    } else {
+      results.push({
+        name: 'security:httpTransport',
+        status: 'ok',
+        ok: true,
+        detail: `Streamable HTTP bound to loopback "${httpHost}" with >=${MIN_HTTP_AUTH_TOKEN_LENGTH}-char Bearer token.`,
+      });
+    }
+  }
+
   return results;
 }
 
@@ -752,6 +892,11 @@ function formatHumanReport(report: DoctorReport): string {
         const p = target.probe.platform;
         lines.push(
           `      platform: ${p.os.prettyName || `${p.os.id} ${p.os.versionId}`} | compatibility=${target.probe.compatibility ?? (p.os.supported ? 'supported' : 'untested')} | sudo=${p.sudo.flavour}${p.sudo.version ? ` ${p.sudo.version}` : ''} | coreutils=${p.coreutils}`,
+        );
+      }
+      if (target.probe.sudoReady !== undefined) {
+        lines.push(
+          `      sudo -n: ${target.probe.sudoReady ? 'ready' : `not ready (${target.probe.sudoDetail ?? 'failed'})`}`,
         );
       }
       if (target.probe.notes && target.probe.notes.length > 0) {
@@ -1078,12 +1223,33 @@ export async function runDoctorCli(options: RunDoctorCliOptions): Promise<number
   const auditLogConfigured = Boolean(auditLogPath && auditLogPath.trim().length > 0);
   checks.push(checkAuditLogSafety(auditLogPath, envSecrets, platform));
 
-  // 7. Target profiles and optional read-only probes
+  // 7. Streamable HTTP config & auth token check
+  checks.push(checkHttpConfig(options.env, registry, envSecrets));
+
+  // 8. Local OpenSSH binary check when SSH targets are configured
+  const hasSshTargets = registry
+    ? registry.listTargetIds().some((id) => registry.get(id).transport === 'ssh')
+    : options.env.HESTIACP_TRANSPORT?.trim().toLowerCase() === 'ssh' ||
+      Boolean(options.env.HESTIACP_SSH_HOST?.trim());
+  if (hasSshTargets) {
+    const sshBinaryPath = findSshBinaryOnPath(options.env, platform);
+    checks.push({
+      name: 'sshBinary',
+      ok: Boolean(sshBinaryPath),
+      detail: sshBinaryPath
+        ? `OpenSSH client binary found on PATH (${sshBinaryPath}).`
+        : 'SSH target(s) configured, but local "ssh" binary was not found on PATH.',
+    });
+  }
+
+  // 9. Target profiles and optional read-only probes
   const targetReports: DoctorTargetReport[] = [];
   if (registry) {
     const summaries = registry.listRedactedSummaries();
+    const httpSecret = registry.getHttpConfig()?.authToken;
     const allSecrets = [
       ...envSecrets,
+      ...(httpSecret ? [httpSecret] : []),
       ...summaries.flatMap((summary) => collectTargetSecrets(registry.get(summary.id))),
     ];
 
@@ -1098,6 +1264,8 @@ export async function runDoctorCli(options: RunDoctorCliOptions): Promise<number
         let detectedVersion: string | null = null;
         let platformProfile: PlatformProfile | undefined;
         let probeError: string | undefined;
+        let sudoReady: boolean | undefined;
+        let sudoDetail: string | undefined;
         try {
           if (transport.getPlatformProfile) {
             platformProfile = await transport.getPlatformProfile(target.policy.timeoutMs);
@@ -1109,6 +1277,36 @@ export async function runDoctorCli(options: RunDoctorCliOptions): Promise<number
             typeof rawVersion === 'string' && rawVersion.trim().length > 0
               ? rawVersion.trim()
               : null;
+
+          if (target.transport === 'ssh' && target.sshExecMode === 'sudo') {
+            const vListSysInfoSpec = getCommand('v-list-sys-info');
+            if (vListSysInfoSpec) {
+              try {
+                const sudoRes = await transport.execute({
+                  targetId: target.id,
+                  command: vListSysInfoSpec,
+                  args: ['json'],
+                  redactedArgs: ['json'],
+                  timeoutMs: target.policy.timeoutMs,
+                  maxOutputBytes: 65_536,
+                });
+                if (sudoRes.ok) {
+                  sudoReady = true;
+                  sudoDetail = 'Passwordless sudo (-n) verified via v-list-sys-info.';
+                } else {
+                  sudoReady = false;
+                  const errText = redactText(
+                    sudoRes.stderr.trim() || sudoRes.stdout.trim() || `exit ${sudoRes.exitCode}`,
+                    combinedSecrets,
+                  );
+                  sudoDetail = errText;
+                }
+              } catch (sudoErr) {
+                sudoReady = false;
+                sudoDetail = redactError(sudoErr, combinedSecrets);
+              }
+            }
+          }
         } catch (error) {
           probeError = redactError(error, combinedSecrets);
         } finally {
@@ -1121,10 +1319,17 @@ export async function runDoctorCli(options: RunDoctorCliOptions): Promise<number
           !probeError && (platformProfile !== undefined || detectedVersion !== null);
         const compat = platformProfile ? getPlatformCompatibility(platformProfile) : undefined;
         const notes = compat ? [...compat.warnings, ...compat.notes] : [];
+        if (sudoReady === false && sudoDetail) {
+          notes.push(
+            `sudo -n readiness check failed (${sudoDetail}). Run \`hestiacp-mcp doctor --print-sudoers --probe\` to configure literal sudoers rules.`,
+          );
+        }
         probe = {
           reachable,
           detectedVersion,
           versionMatch: detectedVersion !== null && detectedVersion === target.expectedVersion,
+          ...(sudoReady !== undefined ? { sudoReady } : {}),
+          ...(sudoDetail !== undefined ? { sudoDetail } : {}),
           ...(platformProfile ? { platform: platformProfile } : {}),
           ...(compat ? { compatibility: compat.compatibility } : {}),
           ...(notes.length > 0 ? { notes } : {}),

@@ -164,12 +164,12 @@ describe('HestiaCP MCP server and tools', () => {
     return { client, mock, registry };
   }
 
-  it('lists all 101 default read-only tools with readOnlyHint annotations, outputSchemas, and MCP App _meta', async () => {
+  it('lists all 105 default read-only tools with readOnlyHint annotations, outputSchemas, and MCP App _meta', async () => {
     const { client } = await setupConnectedClient();
     const result = await client.listTools();
     const names = result.tools.map((tool) => tool.name);
 
-    expect(names).toHaveLength(101);
+    expect(names).toHaveLength(105);
     expect(names).toEqual(
       expect.arrayContaining([
         'hestia_wp_cli_inspect',
@@ -268,6 +268,9 @@ describe('HestiaCP MCP server and tools', () => {
     }
 
     for (const schemaToolName of Object.keys(TOOL_OUTPUT_SCHEMAS)) {
+      if (schemaToolName === 'hestia_manage_toolsets') {
+        continue;
+      }
       const toolDef = result.tools.find((t) => t.name === schemaToolName);
       expect(toolDef, `Missing tool ${schemaToolName}`).toBeDefined();
       expect(toolDef?.outputSchema?.type, `Missing outputSchema on ${schemaToolName}`).toBe('object');
@@ -581,7 +584,7 @@ describe('HestiaCP MCP server and tools', () => {
     expect(names).not.toContain('hestia_host_ids_ban_control');
     expect(names).not.toContain('hestia_host_exim_queue_control');
     expect(names).not.toContain('hestia_host_maintenance_cleanup');
-    expect(listed.tools).toHaveLength(151);
+    expect(listed.tools).toHaveLength(159);
 
     const preview = await client.callTool({
       name: 'hestia_add_mail_account',
@@ -661,7 +664,7 @@ describe('HestiaCP MCP server and tools', () => {
 
     const listed = await client.listTools();
     const fullNames = listed.tools.map((tool) => tool.name);
-    expect(listed.tools).toHaveLength(214);
+    expect(listed.tools).toHaveLength(228);
     expect(fullNames).toEqual(
       expect.arrayContaining([
         'hestia_port_exposure_audit',
@@ -847,7 +850,7 @@ describe('HestiaCP MCP server and tools', () => {
     expect(fallbackSetup.mock.requests).toHaveLength(1);
   });
 
-  it('filters tool registration to 41 tools under HESTIACP_TOOLSETS=minimal even when allowWrite=true', async () => {
+  it('filters tool registration to 45 tools under HESTIACP_TOOLSETS=minimal even when allowWrite=true', async () => {
     const base = createApiTarget();
     const writeTarget = createApiTarget({
       policy: {
@@ -878,7 +881,7 @@ describe('HestiaCP MCP server and tools', () => {
 
     const listed = await client.listTools();
     const names = listed.tools.map((tool) => tool.name);
-    expect(names).toHaveLength(41);
+    expect(names).toHaveLength(45);
     expect(names).toContain('hestia_list_users');
     expect(names).toContain('hestia_get_guide');
     expect(names).toContain('hestia_search_commands');
@@ -910,7 +913,7 @@ describe('HestiaCP MCP server and tools', () => {
         };
       }
     ).surface;
-    expect(minimalSurface.totalTools).toBe(41);
+    expect(minimalSurface.totalTools).toBe(45);
     expect(minimalSurface.readOnlySurfaceOnly).toBe(true);
     expect(minimalSurface.diagnosticTools).toBe(0);
     expect(minimalSurface.serverOpsTools).toBe(0);
@@ -919,7 +922,7 @@ describe('HestiaCP MCP server and tools', () => {
     expect(minimalSurface.hostTools).toBe(0);
   });
 
-  it('matches hestia_get_capabilities surface.totalTools across minimal (41), dynamic (42), ops (89), default/basic (101), medium/allowWrite (151), pro (190), and ultra/full-optin (214)', async () => {
+  it('matches hestia_get_capabilities surface.totalTools across minimal (45), dynamic (46), ops (93), default/basic (105), medium/allowWrite (159), pro (202), and ultra/full-optin (228)', async () => {
     const defaultSetup = await setupConnectedClient();
     const defaultListed = await defaultSetup.client.listTools();
     const defaultCaps = await defaultSetup.client.callTool({
@@ -959,8 +962,8 @@ describe('HestiaCP MCP server and tools', () => {
     expect(defaultSurface.accessModeExplicit).toBe(false);
     expect(defaultSurface.prompts).toBe(13);
     expect(defaultSurface.totalTools).toBe(defaultListed.tools.length);
-    expect(defaultSurface.totalTools).toBe(101);
-    expect(defaultSurface.curatedReadTools).toBe(36);
+    expect(defaultSurface.totalTools).toBe(105);
+    expect(defaultSurface.curatedReadTools).toBe(40);
     expect(defaultSurface.diagnosticTools).toBe(6);
     expect(defaultSurface.forensicsTools).toBe(11);
     expect(defaultSurface.serverOpsTools).toBe(17);
@@ -974,7 +977,7 @@ describe('HestiaCP MCP server and tools', () => {
     expect(defaultCapsData.protocolFeatures).toEqual({
       dynamicToolsets: false,
       mcpApps: 3,
-      outputSchemas: 30,
+      outputSchemas: 35,
       logging: true,
       tasks: true,
       streamableHttp: false,
@@ -1017,8 +1020,8 @@ describe('HestiaCP MCP server and tools', () => {
         };
       }
     ).surface;
-    expect(opsListed.tools).toHaveLength(89);
-    expect(opsSurface.totalTools).toBe(89);
+    expect(opsListed.tools).toHaveLength(93);
+    expect(opsSurface.totalTools).toBe(93);
     expect(opsSurface.diagnosticTools).toBe(6);
     expect(opsSurface.forensicsTools).toBe(11);
     expect(opsSurface.serverOpsTools).toBe(17);
@@ -1056,7 +1059,7 @@ describe('HestiaCP MCP server and tools', () => {
     ).surface;
     expect(writeSurface.accessMode).toBe('medium');
     expect(writeSurface.totalTools).toBe(writeListed.tools.length);
-    expect(writeSurface.totalTools).toBe(151);
+    expect(writeSurface.totalTools).toBe(159);
     expect(writeSurface.hostReadTools).toBe(11);
     expect(writeSurface.hostMutationTools).toBe(1);
     expect(writeSurface.hostTools).toBe(12);
@@ -1091,7 +1094,7 @@ describe('HestiaCP MCP server and tools', () => {
     ).surface;
     expect(proSurface.accessMode).toBe('pro');
     expect(proSurface.totalTools).toBe(proListed.tools.length);
-    expect(proSurface.totalTools).toBe(190);
+    expect(proSurface.totalTools).toBe(202);
     expect(proSurface.hostReadTools).toBe(11);
     expect(proSurface.hostMutationTools).toBe(9);
     expect(proSurface.hostTools).toBe(20);
@@ -1127,15 +1130,15 @@ describe('HestiaCP MCP server and tools', () => {
     ).surface;
     expect(fullSurface.accessMode).toBe('ultra');
     expect(fullSurface.totalTools).toBe(fullListed.tools.length);
-    expect(fullSurface.totalTools).toBe(214);
+    expect(fullSurface.totalTools).toBe(228);
     expect(fullSurface.hostReadTools).toBe(11);
     expect(fullSurface.hostMutationTools).toBe(11);
     expect(fullSurface.hostTools).toBe(22);
     expect(fullSurface.upgradeTools).toBe(3);
     expect(fullSurface.readOnlySurfaceOnly).toBe(false);
 
-    // Dynamic starter mode (core + knowledge + hestia_manage_toolsets = 42) and live toggle
-    // Also verify TargetRegistry.fromEnv({}) defaults read-only basic to dynamic (42 starter tools)
+    // Dynamic starter mode (core + knowledge + hestia_manage_toolsets = 46) and live toggle
+    // Also verify TargetRegistry.fromEnv({}) defaults read-only basic to dynamic (46 starter tools)
     const defaultBasicEnvRegistry = TargetRegistry.fromEnv({});
     expect(defaultBasicEnvRegistry.isDynamicToolsetsEnabled()).toBe(true);
     expect([...defaultBasicEnvRegistry.getEnabledToolsets()]).toEqual(['core', 'knowledge']);
@@ -1162,8 +1165,10 @@ describe('HestiaCP MCP server and tools', () => {
     });
 
     const dynListedInitial = await dynamicClient.listTools();
-    expect(dynListedInitial.tools).toHaveLength(42);
-    expect(dynListedInitial.tools.some((t) => t.name === 'hestia_manage_toolsets')).toBe(true);
+    expect(dynListedInitial.tools).toHaveLength(46);
+    const manageToolsetsDef = dynListedInitial.tools.find((t) => t.name === 'hestia_manage_toolsets');
+    expect(manageToolsetsDef).toBeDefined();
+    expect(manageToolsetsDef?.outputSchema?.type).toBe('object');
     expect(dynListedInitial.tools.some((t) => t.name === 'hestia_backup_archive_inspect')).toBe(false);
 
     const dynCapsInitial = await dynamicClient.callTool({
@@ -1174,19 +1179,19 @@ describe('HestiaCP MCP server and tools', () => {
       surface: { totalTools: number; diagnosticTools: number; readOnlySurfaceOnly: boolean };
       protocolFeatures: { dynamicToolsets: boolean };
     };
-    expect(dynCapsInitialData.surface.totalTools).toBe(42);
+    expect(dynCapsInitialData.surface.totalTools).toBe(46);
     expect(dynCapsInitialData.surface.diagnosticTools).toBe(0);
     expect(dynCapsInitialData.surface.readOnlySurfaceOnly).toBe(true);
     expect(dynCapsInitialData.protocolFeatures.dynamicToolsets).toBe(true);
 
-    // Enable diagnostics live -> 42 + 6 = 48 tools
+    // Enable diagnostics live -> 46 + 6 = 52 tools
     const enableDiag = await dynamicClient.callTool({
       name: 'hestia_manage_toolsets',
       arguments: { action: 'enable', toolsets: ['diagnostics'] },
     });
     expect(enableDiag.isError).not.toBe(true);
     const dynListedAfter = await dynamicClient.listTools();
-    expect(dynListedAfter.tools).toHaveLength(48);
+    expect(dynListedAfter.tools).toHaveLength(52);
     expect(dynListedAfter.tools.some((t) => t.name === 'hestia_backup_archive_inspect')).toBe(true);
 
     const dynCapsAfter = await dynamicClient.callTool({
@@ -1196,7 +1201,7 @@ describe('HestiaCP MCP server and tools', () => {
     const dynCapsAfterData = dynCapsAfter.structuredContent as {
       surface: { totalTools: number; diagnosticTools: number; enabledToolsets: string[] };
     };
-    expect(dynCapsAfterData.surface.totalTools).toBe(48);
+    expect(dynCapsAfterData.surface.totalTools).toBe(52);
     expect(dynCapsAfterData.surface.diagnosticTools).toBe(6);
     expect(dynCapsAfterData.surface.enabledToolsets).toContain('diagnostics');
 
@@ -1208,7 +1213,7 @@ describe('HestiaCP MCP server and tools', () => {
     expect(
       (enableMut.structuredContent as { mutationsBlockedByPolicy?: boolean }).mutationsBlockedByPolicy,
     ).toBe(true);
-    expect((await dynamicClient.listTools()).tools).toHaveLength(48);
+    expect((await dynamicClient.listTools()).tools).toHaveLength(52);
 
     // Logging and tasks handlers wired on createHestiaMcpServer
     await expect(dynamicClient.setLoggingLevel('info')).resolves.toBeDefined();

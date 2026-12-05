@@ -1,7 +1,7 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 
 export const DEFAULT_CONFIRMATION_TTL_MS = 300_000;
-export const DEFAULT_MAX_PENDING_CONFIRMATIONS = 256;
+export const DEFAULT_MAX_PENDING_CONFIRMATIONS = 512;
 
 export interface OperationBinding {
   readonly targetId: string;
@@ -98,11 +98,20 @@ export class ConfirmationManager {
       }
     }
     while (this.pending.size >= this.maxEntries) {
-      const oldestKey = this.pending.keys().next().value;
-      if (oldestKey === undefined) {
+      let evictionKey: string | undefined;
+      for (const [key, entry] of this.pending.entries()) {
+        if (entry.kind === 'token') {
+          evictionKey = key;
+          break;
+        }
+      }
+      if (evictionKey === undefined) {
+        evictionKey = this.pending.keys().next().value;
+      }
+      if (evictionKey === undefined) {
         break;
       }
-      this.pending.delete(oldestKey);
+      this.pending.delete(evictionKey);
     }
   }
 

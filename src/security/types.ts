@@ -65,12 +65,17 @@ export interface TargetPolicy {
   readonly maxOutputBytes: number;
   readonly sshMaxConcurrent?: number;
   readonly sshReadRetries?: number;
+  readonly allowedUsers?: readonly string[];
+  readonly deniedUsers?: readonly string[];
+  readonly allowedDomains?: readonly string[];
+  readonly protectAdminUser?: boolean;
 }
 
 export type PolicyDenialReason =
   | 'UNKNOWN_COMMAND'
   | 'BLOCKED_COMMAND'
   | 'RISK_NOT_ALLOWED'
+  | 'SCOPE_DENIED'
   | 'UNVERIFIED_VERSION'
   | 'INVALID_ARGUMENTS'
   | 'TARGET_NOT_CONFIGURED'

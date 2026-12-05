@@ -1,12 +1,28 @@
 #!/usr/bin/env node
 
-import { readFileSync } from 'node:fs';
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+} from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { StdioServerTransport } from '@modelcontextprotocol/server/stdio';
 import { runDoctorCli } from './cli/doctor.js';
 import { runInitCliAsync } from './cli/init.js';
+import { formatStartupConfigError } from './config/env.js';
 import { TargetRegistry } from './config/target-registry.js';
-import { redactError } from './security/redact.js';
+import {
+  validateAuditLogPath,
+  verifyAuditLogChain,
+  type AuditEvent,
+} from './security/audit-log.js';
+import { redactError, redactText } from './security/redact.js';
 import { createHestiaMcpServer } from './server.js';
+import { createHestiaExecutor } from './tools/executor.js';
 import {
   DEFAULT_HTTP_HOST,
   DEFAULT_HTTP_PORT,
@@ -14,18 +30,208 @@ import {
   startHttpMcpServer,
 } from './transport/http-server.js';
 
+const DEFAULT_AUDIT_TAIL = 50;
+const MAX_AUDIT_TAIL = 10_000;
+const MAX_AUDIT_READ_BYTES = 20 * 1024 * 1024;
+
 function readPackageVersion(): string {
   try {
     const pkgPath = new URL('../package.json', import.meta.url);
     const parsed = JSON.parse(readFileSync(pkgPath, 'utf8')) as { version?: unknown };
-    return typeof parsed.version === 'string' && parsed.version.length > 0 ? parsed.version : '1.2.4';
+    return typeof parsed.version === 'string' && parsed.version.length > 0 ? parsed.version : '1.3.0';
   } catch {
-    return '1.2.4';
+    return '1.3.0';
   }
 }
 
 function logStderr(message: string): void {
   process.stderr.write(`[hestiacp-mcp] ${message}\n`);
+}
+
+export interface AuditChainVerification {
+  readonly valid: boolean;
+  readonly checkedCount: number;
+  readonly brokenIndex?: number;
+  readonly reason?: string;
+}
+
+export interface RunAuditCliOptions {
+  readonly argv: readonly string[];
+  readonly env: NodeJS.ProcessEnv;
+  readonly stdout?: (s: string) => void;
+  readonly stderr?: (s: string) => void;
+}
+
+function formatAuditHelp(): string {
+  return [
+    'Usage:',
+    '  hestiacp-mcp audit [--tail <N>] [--json]',
+    '',
+    'Options:',
+    `  --tail <N>   Number of recent audit entries to display (1..${MAX_AUDIT_TAIL}, default: ${DEFAULT_AUDIT_TAIL})`,
+    '  --json       Emit machine-readable JSON output including hash chain verification',
+    '  --help | -h  Print this help text and exit',
+    '',
+    'Environment:',
+    '  HESTIACP_AUDIT_LOG  Path to the JSONL audit log file to inspect and verify',
+    '',
+  ].join('\n');
+}
+
+export function runAuditCli(options: RunAuditCliOptions): number {
+  const writeStdout = options.stdout ?? ((s: string) => process.stdout.write(s));
+  const writeStderr = options.stderr ?? ((s: string) => process.stderr.write(s));
+  let tailCount = DEFAULT_AUDIT_TAIL;
+  let jsonOutput = false;
+  let help = false;
+
+  const fail = (message: string): number => {
+    if (jsonOutput) {
+      writeStdout(`${JSON.stringify({ ok: false, error: message }, null, 2)}\n`);
+    } else {
+      writeStderr(`[hestiacp-mcp] ${message}\n`);
+    }
+    return 1;
+  };
+
+  for (let i = 0; i < options.argv.length; i += 1) {
+    const arg = options.argv[i]!;
+    if (arg === '--help' || arg === '-h') {
+      help = true;
+      continue;
+    }
+    if (arg === '--json') {
+      jsonOutput = true;
+      continue;
+    }
+    if (arg === '--tail' || arg.startsWith('--tail=')) {
+      let rawTail: string;
+      if (arg.startsWith('--tail=')) {
+        rawTail = arg.slice('--tail='.length);
+      } else {
+        const next = options.argv[i + 1];
+        if (!next || next.startsWith('--')) {
+          return fail('Flag --tail requires a positive integer value.');
+        }
+        rawTail = next;
+        i += 1;
+      }
+      if (!/^\d+$/.test(rawTail.trim())) {
+        return fail(`Invalid --tail value "${rawTail}" (expected integer 1..${MAX_AUDIT_TAIL}).`);
+      }
+      const parsedTail = Number.parseInt(rawTail.trim(), 10);
+      if (!Number.isInteger(parsedTail) || parsedTail < 1 || parsedTail > MAX_AUDIT_TAIL) {
+        return fail(`Invalid --tail value "${rawTail}" (expected integer 1..${MAX_AUDIT_TAIL}).`);
+      }
+      tailCount = parsedTail;
+      continue;
+    }
+    return fail(`Unknown option "${arg}" for hestiacp-mcp audit.`);
+  }
+
+  if (help) {
+    writeStdout(formatAuditHelp());
+    return 0;
+  }
+
+  const rawAuditPath = options.env.HESTIACP_AUDIT_LOG;
+  if (!rawAuditPath || rawAuditPath.trim().length === 0) {
+    return fail(
+      'HESTIACP_AUDIT_LOG is not configured. Set HESTIACP_AUDIT_LOG=<path> to inspect persisted audit events.',
+    );
+  }
+
+  let resolvedPath: string;
+  try {
+    resolvedPath = validateAuditLogPath(rawAuditPath);
+  } catch (error) {
+    return fail(redactError(error));
+  }
+
+  let rawContent: string;
+  let fd: number | undefined;
+  try {
+    const lstat = lstatSync(resolvedPath);
+    if (lstat.isSymbolicLink() || !lstat.isFile()) {
+      return fail('Audit log target must be a regular non-symlink file.');
+    }
+    fd = openSync(resolvedPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) {
+      return fail('Audit log file descriptor is not a regular file.');
+    }
+    if (stat.size > MAX_AUDIT_READ_BYTES) {
+      return fail(
+        `Audit log file exceeds maximum safe read size (${stat.size} > ${MAX_AUDIT_READ_BYTES} bytes).`,
+      );
+    }
+    rawContent = readFileSync(fd, 'utf8');
+  } catch (error) {
+    return fail(redactError(error));
+  } finally {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {
+        // Ignore close errors.
+      }
+    }
+  }
+
+  const lines = rawContent
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+  const events: AuditEvent[] = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    try {
+      const parsed = JSON.parse(lines[i]!) as unknown;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return fail(`Invalid audit log JSON object on line ${i + 1}.`);
+      }
+      events.push(parsed as AuditEvent);
+    } catch {
+      return fail(`Malformed JSON on audit log line ${i + 1}.`);
+    }
+  }
+
+  const chainIntegrity = verifyAuditLogChain(events);
+  const tailedEvents = events.slice(-tailCount);
+
+  if (jsonOutput) {
+    writeStdout(
+      `${JSON.stringify(
+        {
+          ok: chainIntegrity.valid,
+          filePath: resolvedPath,
+          totalEvents: events.length,
+          returnedEvents: tailedEvents.length,
+          chainIntegrity,
+          events: tailedEvents,
+        },
+        null,
+        2,
+      )}\n`,
+    );
+  } else {
+    const outLines: string[] = [
+      `hestiacp-mcp audit: ${resolvedPath}`,
+      `Events: ${tailedEvents.length} shown of ${events.length} total | Hash chain: ${
+        chainIntegrity.valid
+          ? `VALID (${chainIntegrity.checkedCount} checked)`
+          : `INVALID (${chainIntegrity.reason ?? 'integrity check failed'})`
+      }`,
+      '',
+    ];
+    for (const ev of tailedEvents) {
+      outLines.push(
+        `${ev.timestamp} [${ev.decision}] target=${ev.targetId} tool=${ev.tool} cmd=${ev.command} risk=${ev.risk} ok=${String(ev.ok)} (${ev.durationMs}ms)${ev.reasonCode ? ` reason=${ev.reasonCode}` : ''}`,
+      );
+    }
+    writeStdout(`${outLines.join('\n')}\n`);
+  }
+
+  return chainIntegrity.valid ? 0 : 1;
 }
 
 function formatHelpText(serverVersion: string): string {
@@ -37,17 +243,23 @@ function formatHelpText(serverVersion: string): string {
     '  hestiacp-mcp --http              Start the stateless Streamable HTTP MCP server',
     '  hestiacp-mcp init [options]      Print stdout-only MCP client and servers.json snippets',
     '  hestiacp-mcp doctor [options]    Run pre-flight config, catalog, knowledge, and target checks',
+    '  hestiacp-mcp audit [options]     Inspect HESTIACP_AUDIT_LOG and verify hash chain integrity',
     '  hestiacp-mcp --version | -v      Print package version and exit',
     '  hestiacp-mcp --help | -h         Print this help text and exit',
     '',
     'Init options:',
     '  --mode <mode>                    basic | medium | pro | ultra (pro recommended; interactive TTY prompts if omitted)',
     '  --non-interactive                Disable interactive TTY mode picker and fail closed if --mode is omitted',
-    '  --client <name>                  claude | cursor | vscode | codex | generic (default: generic)',
+    '  --client <name>                  claude | cursor | vscode | codex | antigravity | windsurf | generic (default: generic)',
     '  --transport <kind>               ssh | api (default: ssh)',
-    '  --toolsets <value>               minimal | ops | all | dynamic | comma-separated list (default: ops/all)',
+    '  --http                           Emit Streamable HTTP client config (url + Bearer header)',
+    '  --toolsets <value>               minimal | ops | all | dynamic | comma-separated list (default: dynamic in basic, all in medium+)',
     '  --target <id>                    Target identifier (default: default)',
     '  --json                           Emit machine-readable JSON output (requires --mode)',
+    '',
+    'Audit options:',
+    '  --tail <N>                       Show last N entries (1..10000, default: 50)',
+    '  --json                           Emit machine-readable JSON with hash chain status',
     '',
     'Doctor options:',
     '  --json                           Emit machine-readable JSON diagnostics',
@@ -115,6 +327,15 @@ async function main(): Promise<void> {
     return;
   }
 
+  if (subcommand === 'audit') {
+    const exitCode = runAuditCli({
+      argv: process.argv.slice(3),
+      env: process.env,
+    });
+    process.exitCode = exitCode;
+    return;
+  }
+
   const registry = TargetRegistry.fromEnv(process.env);
   const quietStartup =
     process.argv.slice(2).includes('--quiet') ||
@@ -141,12 +362,22 @@ async function main(): Promise<void> {
       process.exit(1);
     }
 
+    const sharedExecutor = createHestiaExecutor({ registry });
+    const sharedToolsetState = new Set(registry.getEnabledToolsets());
+
     const httpServer = await startHttpMcpServer({
       host: httpConfig?.host ?? DEFAULT_HTTP_HOST,
       port: httpConfig?.port ?? DEFAULT_HTTP_PORT,
       authToken,
       allowedOrigins: httpConfig?.allowedOrigins,
-      createServer: () => createHestiaMcpServer({ registry, serverVersion }),
+      createServer: () =>
+        createHestiaMcpServer({
+          registry,
+          serverVersion,
+          sharedExecutor,
+          sharedToolsetState,
+          closeExecutorOnServerClose: false,
+        }),
       logger: logStderr,
     });
 
@@ -158,7 +389,11 @@ async function main(): Promise<void> {
       shuttingDown = true;
       logStderr(`Received ${signal}; shutting down HTTP server.`);
       try {
-        await httpServer.close();
+        try {
+          await httpServer.close();
+        } finally {
+          await sharedExecutor.close();
+        }
       } catch (error) {
         logStderr(`HTTP shutdown error: ${redactError(error, [authToken])}`);
         process.exitCode = 1;
@@ -205,7 +440,27 @@ async function main(): Promise<void> {
   logStderr(`Server v${serverVersion} listening on stdio.`);
 }
 
-main().catch((error) => {
-  logStderr(`Fatal startup error: ${redactError(error)}`);
-  process.exit(1);
-});
+function isCliEntrypoint(): boolean {
+  if (process.env['VITEST']) {
+    return false;
+  }
+  const entryArg = process.argv[1];
+  if (!entryArg) {
+    return false;
+  }
+  try {
+    return realpathSync(entryArg) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+if (isCliEntrypoint()) {
+  main().catch((error) => {
+    const extraSecrets = process.env.HESTIACP_HTTP_AUTH_TOKEN?.trim()
+      ? [process.env.HESTIACP_HTTP_AUTH_TOKEN.trim()]
+      : [];
+    logStderr(`Fatal startup error: ${redactText(formatStartupConfigError(error), extraSecrets)}`);
+    process.exit(1);
+  });
+}

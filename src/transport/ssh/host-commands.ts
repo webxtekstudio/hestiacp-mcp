@@ -42,6 +42,32 @@ import {
 } from './command-builders.js';
 
 export const QUARANTINE_BASENAME_REGEX = /^[a-zA-Z0-9][a-zA-Z0-9._~-]{0,127}$/;
+export const TOOLKIT_GIT_REF_REGEX = /^(?:[a-f0-9]{40}|[A-Za-z0-9._/-]{1,80})$/;
+
+/**
+ * Validates an optional git ref (40-char commit SHA, tag, or branch) for toolkit pinning.
+ */
+export function validateToolkitGitRef(rawRef: string): string {
+  if (typeof rawRef !== 'string') {
+    throw new Error('Invalid toolkit git ref.');
+  }
+  const trimmed = rawRef.trim();
+  if (
+    trimmed.length === 0 ||
+    trimmed.startsWith('-') ||
+    trimmed.includes('..') ||
+    trimmed.startsWith('/') ||
+    trimmed.endsWith('/') ||
+    trimmed.includes('//') ||
+    CONTROL_CHAR_REGEX.test(trimmed) ||
+    !TOOLKIT_GIT_REF_REGEX.test(trimmed)
+  ) {
+    throw new Error(
+      `Invalid toolkit git ref "${String(rawRef)}": expected a 40-char SHA or [A-Za-z0-9._/-]{1,80} without leading "-" or "..".`,
+    );
+  }
+  return trimmed;
+}
 
 const HYGIENE_CLEANUP_ACTION_SET = new Set<string>(HOST_HYGIENE_CLEANUP_ACTIONS);
 const ULTRA_BULK_CLEANUP_ACTION_SET = new Set<string>(HOST_ULTRA_BULK_CLEANUP_ACTIONS);
@@ -1551,8 +1577,47 @@ export function buildHostMutationCommand(
       const qDir = posixQuote(HESTIACP_TOOLKIT_INSTALL_DIR);
       const installArgs = request.setupCrons ? ' --setup-crons' : '';
       const sudoPrefix = execMode === 'sudo' ? 'sudo -n ' : '';
+      const rawEnvRef = process.env.HESTIACP_TOOLKIT_GIT_REF?.trim();
+      const rawRef =
+        request.ref !== undefined
+          ? request.ref
+          : rawEnvRef && rawEnvRef.length > 0
+            ? rawEnvRef
+            : undefined;
+      const pinnedRef = rawRef !== undefined ? validateToolkitGitRef(rawRef) : undefined;
 
       if (request.action === 'install') {
+        if (pinnedRef !== undefined) {
+          const qRef = posixQuote(pinnedRef);
+          const preview = `${sudoPrefix}git clone --no-checkout ${HESTIACP_TOOLKIT_REPO_URL} ${HESTIACP_TOOLKIT_INSTALL_DIR} && git -C ${HESTIACP_TOOLKIT_INSTALL_DIR} fetch origin ${pinnedRef} && git -C ${HESTIACP_TOOLKIT_INSTALL_DIR} checkout --detach ${pinnedRef} (pinned ref=${pinnedRef}) && bash ${HESTIACP_TOOLKIT_INSTALL_DIR}/install.sh${installArgs}`;
+          const command = [
+            'set -euo pipefail',
+            'set -f',
+            'git_bin=$(command -v git 2>/dev/null || true)',
+            'if [ -z "$git_bin" ]; then echo \'GIT_REQUIRED\' >&2; exit 127; fi',
+            `if [ -L ${qDir} ]; then echo 'TOOLKIT_SYMLINK_REFUSED' >&2; exit 1; fi`,
+            `if [ -d ${qDir}/.git ]; then echo 'TOOLKIT_ALREADY_INSTALLED' >&2; exit 1; fi`,
+            `${sudoPrefix}"$git_bin" clone --no-checkout ${qRepo} ${qDir}`,
+            `origin_url=$("$git_bin" -C ${qDir} remote get-url origin 2>/dev/null || true)`,
+            `if [ "$origin_url" != ${qRepo} ]; then echo 'TOOLKIT_ORIGIN_MISMATCH' >&2; exit 1; fi`,
+            `(${sudoPrefix}"$git_bin" -C ${qDir} fetch --depth 1 origin ${qRef} || ${sudoPrefix}"$git_bin" -C ${qDir} fetch origin ${qRef})`,
+            `(${sudoPrefix}"$git_bin" -C ${qDir} checkout --detach ${qRef} 2>/dev/null || ${sudoPrefix}"$git_bin" -C ${qDir} checkout --detach FETCH_HEAD)`,
+            `if [ -f ${qDir}/install.sh ] && [ ! -L ${qDir}/install.sh ]; then ${sudoPrefix}bash ${qDir}/install.sh${installArgs}; fi`,
+            `head_sha=$("$git_bin" -C ${qDir} rev-parse HEAD 2>/dev/null || echo unknown)`,
+            'echo "TOOLKIT_ACTION=install"',
+            'echo "TOOLKIT_HEAD=$head_sha"',
+            'echo "TOOLKIT_PINNED=true"',
+            `echo ${posixQuote(`TOOLKIT_PINNED_REF=${pinnedRef}`)}`,
+            'set +f',
+          ].join('\n');
+          return {
+            commandLabel: 'toolkit:manage:install',
+            command,
+            preview,
+            boundedBytes,
+          };
+        }
+
         const preview = `${sudoPrefix}git clone --depth 1 ${HESTIACP_TOOLKIT_REPO_URL} ${HESTIACP_TOOLKIT_INSTALL_DIR} && bash ${HESTIACP_TOOLKIT_INSTALL_DIR}/install.sh${installArgs}`;
         const command = [
           'set -euo pipefail',
@@ -1568,6 +1633,7 @@ export function buildHostMutationCommand(
           `head_sha=$("$git_bin" -C ${qDir} rev-parse HEAD 2>/dev/null || echo unknown)`,
           'echo "TOOLKIT_ACTION=install"',
           'echo "TOOLKIT_HEAD=$head_sha"',
+          'echo "TOOLKIT_PINNED=false"',
           'set +f',
         ].join('\n');
         return {
@@ -1579,6 +1645,36 @@ export function buildHostMutationCommand(
       }
 
       if (request.action === 'update') {
+        if (pinnedRef !== undefined) {
+          const qRef = posixQuote(pinnedRef);
+          const preview = `${sudoPrefix}git -C ${HESTIACP_TOOLKIT_INSTALL_DIR} fetch origin ${pinnedRef} && git -C ${HESTIACP_TOOLKIT_INSTALL_DIR} checkout --detach ${pinnedRef} (pinned ref=${pinnedRef}, ${HESTIACP_TOOLKIT_REPO_URL}) && bash ${HESTIACP_TOOLKIT_INSTALL_DIR}/install.sh${installArgs}`;
+          const command = [
+            'set -euo pipefail',
+            'set -f',
+            'git_bin=$(command -v git 2>/dev/null || true)',
+            'if [ -z "$git_bin" ]; then echo \'GIT_REQUIRED\' >&2; exit 127; fi',
+            `if [ -L ${qDir} ]; then echo 'TOOLKIT_SYMLINK_REFUSED' >&2; exit 1; fi`,
+            `if [ ! -d ${qDir}/.git ]; then echo 'TOOLKIT_NOT_INSTALLED' >&2; exit 1; fi`,
+            `origin_url=$("$git_bin" -C ${qDir} remote get-url origin 2>/dev/null || true)`,
+            `if [ "$origin_url" != ${qRepo} ]; then echo 'TOOLKIT_ORIGIN_MISMATCH' >&2; exit 1; fi`,
+            `(${sudoPrefix}"$git_bin" -C ${qDir} fetch --depth 1 origin ${qRef} || ${sudoPrefix}"$git_bin" -C ${qDir} fetch origin ${qRef})`,
+            `(${sudoPrefix}"$git_bin" -C ${qDir} checkout --detach ${qRef} 2>/dev/null || ${sudoPrefix}"$git_bin" -C ${qDir} checkout --detach FETCH_HEAD)`,
+            `if [ -f ${qDir}/install.sh ] && [ ! -L ${qDir}/install.sh ]; then ${sudoPrefix}bash ${qDir}/install.sh${installArgs}; fi`,
+            `head_sha=$("$git_bin" -C ${qDir} rev-parse HEAD 2>/dev/null || echo unknown)`,
+            'echo "TOOLKIT_ACTION=update"',
+            'echo "TOOLKIT_HEAD=$head_sha"',
+            'echo "TOOLKIT_PINNED=true"',
+            `echo ${posixQuote(`TOOLKIT_PINNED_REF=${pinnedRef}`)}`,
+            'set +f',
+          ].join('\n');
+          return {
+            commandLabel: 'toolkit:manage:update',
+            command,
+            preview,
+            boundedBytes,
+          };
+        }
+
         const preview = `${sudoPrefix}git -C ${HESTIACP_TOOLKIT_INSTALL_DIR} pull --ff-only (${HESTIACP_TOOLKIT_REPO_URL}) && bash ${HESTIACP_TOOLKIT_INSTALL_DIR}/install.sh${installArgs}`;
         const command = [
           'set -euo pipefail',
@@ -1595,6 +1691,7 @@ export function buildHostMutationCommand(
           `head_sha=$("$git_bin" -C ${qDir} rev-parse HEAD 2>/dev/null || echo unknown)`,
           'echo "TOOLKIT_ACTION=update"',
           'echo "TOOLKIT_HEAD=$head_sha"',
+          'echo "TOOLKIT_PINNED=false"',
           'set +f',
         ].join('\n');
         return {
@@ -1605,25 +1702,30 @@ export function buildHostMutationCommand(
         };
       }
 
-      const preview = `git -C ${HESTIACP_TOOLKIT_INSTALL_DIR} verify origin (${HESTIACP_TOOLKIT_REPO_URL}), fsck, status, and /usr/local/hestia/bin/v-* checksums`;
+      const preview = `git -C ${HESTIACP_TOOLKIT_INSTALL_DIR} rev-parse HEAD, status --porcelain, fsck, origin check (${HESTIACP_TOOLKIT_REPO_URL}), and sha256sum comparison/inventory`;
       const command = [
         'set -euo pipefail',
         'set -f',
         'git_bin=$(command -v git 2>/dev/null || true)',
         'if [ -z "$git_bin" ]; then echo \'GIT_REQUIRED\' >&2; exit 127; fi',
+        'sha_bin=$(command -v sha256sum 2>/dev/null || true)',
+        'if [ -z "$sha_bin" ]; then echo \'SHA256SUM_REQUIRED\' >&2; exit 127; fi',
         `if [ -L ${qDir} ]; then echo 'TOOLKIT_SYMLINK_REFUSED' >&2; exit 1; fi`,
         `if [ ! -d ${qDir}/.git ]; then echo 'TOOLKIT_NOT_INSTALLED' >&2; exit 1; fi`,
         `origin_url=$("$git_bin" -C ${qDir} remote get-url origin 2>/dev/null || true)`,
         `if [ "$origin_url" != ${qRepo} ]; then echo 'TOOLKIT_ORIGIN_MISMATCH' >&2; exit 1; fi`,
         'echo "TOOLKIT_ACTION=verify_integrity"',
         'echo "TOOLKIT_ORIGIN=$origin_url"',
-        `echo "TOOLKIT_HEAD=$("$git_bin" -C ${qDir} rev-parse HEAD)"`,
+        `head_sha=$(git -C ${qDir} rev-parse HEAD 2>/dev/null || "$git_bin" -C ${qDir} rev-parse HEAD)`,
+        'echo "TOOLKIT_HEAD=$head_sha"',
         'echo "---GIT_STATUS---"',
-        `"$git_bin" -C ${qDir} status --porcelain`,
+        `(git -C ${qDir} status --porcelain 2>/dev/null || "$git_bin" -C ${qDir} status --porcelain)`,
         'echo "---GIT_FSCK---"',
         `"$git_bin" -C ${qDir} fsck --no-progress`,
-        'echo "---INSTALLED_SCRIPTS---"',
-        'ls -1 /usr/local/hestia/bin/v-* 2>/dev/null || true',
+        'echo "---INSTALLED_SHA256---"',
+        'mismatch=0',
+        `for f in /usr/local/hestia/bin/v-*; do [ -e "$f" ] || continue; b=$(basename -- "$f"); inst_sum=$("$sha_bin" -- "$f" | awk '{print $1}'); repo_f=""; for cand in ${qDir}/bin/"$b" ${qDir}/scripts/"$b" ${qDir}/"$b"; do if [ -f "$cand" ] && [ ! -L "$cand" ]; then repo_f="$cand"; break; fi; done; if [ -n "$repo_f" ]; then repo_sum=$("$sha_bin" -- "$repo_f" | awk '{print $1}'); if [ "$inst_sum" = "$repo_sum" ]; then printf 'MATCH %s %s\\n' "$inst_sum" "$f"; else printf 'MISMATCH installed=%s repo=%s %s\\n' "$inst_sum" "$repo_sum" "$f"; mismatch=1; fi; else printf 'HOST_SCRIPT %s %s\\n' "$inst_sum" "$f"; fi; done`,
+        'if [ "$mismatch" -ne 0 ]; then echo \'TOOLKIT_CHECKSUM_MISMATCH\' >&2; exit 1; fi',
         'set +f',
       ].join('\n');
 

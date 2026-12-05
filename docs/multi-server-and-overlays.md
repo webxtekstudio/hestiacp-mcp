@@ -10,24 +10,30 @@
 | `HESTIACP_TRANSPORT` | Auto-inferred | `api` or `ssh` |
 | `HESTIACP_SERVERS_FILE` | Unset | Multi-server JSON profile path (`0600`/`0400` on POSIX) |
 | `HESTIACP_OVERLAY_DIR` | Unset | Custom admin overlay directory (`commands.json`, `status-files.json`, `knowledge/*.md`) |
-| `HESTIACP_TOOLSETS` | `all` | Preset (`all`, `minimal`, `ops`, `dynamic`) or comma-separated toolset names |
+| `HESTIACP_TOOLSETS` | `dynamic` (`basic`) / `all` (`medium`+) | Preset (`all`, `minimal`, `ops`, `dynamic`) or comma-separated toolset names |
 | `HESTIACP_DYNAMIC_TOOLSETS` | `false` | Enable runtime toolset toggling via `hestia_manage_toolsets` |
-| `HESTIACP_AUDIT_LOG` | Unset | Optional symlink-safe JSONL audit ledger path (`0600` on POSIX) |
+| `HESTIACP_AUDIT_LOG` | Unset | Optional symlink-safe JSONL audit ledger path (`0600` on POSIX, 10 MiB rotation to `.1`, SHA-256 hash chain) |
 | `HESTIACP_EXPECTED_VERSION` | `1.10.10` | Expected HestiaCP version for drift checks |
 | `HESTIACP_ADVISOR_ACCEPTED_CHECKS` | Unset | Comma-separated accepted hardening check IDs (`HX-<AREA>-<NNN>`, max `100`) |
-| `HESTIACP_HTTP_ENABLED` | `false` | Enable optional stateless Streamable HTTP transport (`--http`) |
+| `HESTIACP_HTTP_ENABLED` | `false` | Enable optional Streamable HTTP transport (`--http`) |
 | `HESTIACP_HTTP_HOST` | `127.0.0.1` | Bind address for Streamable HTTP transport |
 | `HESTIACP_HTTP_PORT` | `3100` | Listening TCP port (`1..65535`) for Streamable HTTP transport |
 | `HESTIACP_HTTP_AUTH_TOKEN` | Unset | Required Bearer token (`>= 32` non-whitespace chars) when HTTP is enabled |
-| `HESTIACP_HTTP_ALLOWED_ORIGINS` | Unset | Comma-separated extra `http://` or `https://` Origin allowlist entries |
+| `HESTIACP_HTTP_ALLOWED_ORIGINS` | Unset | Comma-separated extra `http://`, `https://`, `chrome-extension://*`, or `moz-extension://*` Origin allowlist entries |
 | `HESTIACP_MODE` | `basic` | Access mode preset (`basic`, `medium`, `pro`, `ultra`); conflicts with `HESTIACP_ALLOW_*` reject startup |
 | `HESTIACP_REQUIRE_MODE` | `false` | Require explicit `HESTIACP_MODE` or per-target `policy.mode` on startup (`true` or `false`) |
+| `HESTIACP_QUIET` | `false` | Suppress the unset-`HESTIACP_MODE` startup warning on `stderr` (equivalent to `--quiet`) |
 | `HESTIACP_ALLOW_WRITE` | `false` | Policy opt-in for `write` risk tools |
 | `HESTIACP_ALLOW_DESTRUCTIVE` | `false` | Policy opt-in for `destructive` risk tools |
 | `HESTIACP_ALLOW_SYSTEM` | `false` | Policy opt-in for `system` risk tools |
+| `HESTIACP_ALLOWED_USERS` | Unset | Comma-separated HestiaCP username allowlist enforced with `SCOPE_DENIED` |
+| `HESTIACP_DENIED_USERS` | Unset | Comma-separated HestiaCP username denylist enforced with `SCOPE_DENIED` |
+| `HESTIACP_ALLOWED_DOMAINS` | Unset | Comma-separated domain allowlist enforced with `SCOPE_DENIED` |
+| `HESTIACP_PROTECT_ADMIN` | `false` | Protect the `admin` HestiaCP account against mutating operations (`SCOPE_DENIED`) |
 | `HESTIACP_ALLOW_NON_INTERACTIVE_CONFIRM` | `false` | Enable 2-step HMAC `confirmationToken` fallback when client lacks elicitation |
 | `HESTIACP_ALLOW_UNVERIFIED_VERSION` | `false` | Allow mutations if detected panel version differs |
 | `HESTIACP_ALLOW_INSECURE_HTTP` | `false` | Allow `http://` only for loopback hosts (`127.0.0.1`, `localhost`, `::1`) |
+| `HESTIACP_TOOLKIT_GIT_REF` | Unset | Optional pinned Git commit SHA, tag, or branch ref for `hestia_toolkit_manage` |
 | `HESTIACP_TIMEOUT_MS` | `30000` | Standard command timeout in ms (max `3600000`) |
 | `HESTIACP_LONG_RUNNING_TIMEOUT_MS` | `300000` | Timeout for long-running catalog commands in ms (max `3600000`) |
 | `HESTIACP_MAX_OUTPUT_BYTES` | `1048576` | Max buffered output bytes before truncation (max `16777216`) |
@@ -85,6 +91,16 @@ Manage multiple HestiaCP servers with isolated per-target policies, environment-
 
 - On POSIX, `HESTIACP_SERVERS_FILE` must be a regular non-symlink file with permissions `0600` or `0400`.
 - Up to `64` targets are supported; inspect health and version drift across all targets at once with `hestia_fleet_health_matrix`.
+- Per-target `policy` blocks also support RBAC scoping fields (`allowedUsers`, `deniedUsers`, `allowedDomains`, `protectAdminUser`) matching `HESTIACP_ALLOWED_USERS`, `HESTIACP_DENIED_USERS`, `HESTIACP_ALLOWED_DOMAINS`, and `HESTIACP_PROTECT_ADMIN`.
+
+### Inspecting and Verifying Audit Logs (`hestiacp-mcp audit`)
+
+When `HESTIACP_AUDIT_LOG` is enabled, every tool execution and policy denial is appended with a SHA-256 `prevHash`/`entryHash` chain and rotated automatically at 10 MiB (`${logPath}.1`). Inspect recent entries and verify hash-chain integrity from the CLI:
+
+```bash
+hestiacp-mcp audit --tail 50
+hestiacp-mcp audit --tail 100 --json
+```
 
 ### Accepted Advisor Checks (`advisor.acceptedChecks`)
 

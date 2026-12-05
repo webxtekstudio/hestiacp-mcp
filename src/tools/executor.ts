@@ -89,11 +89,16 @@ export interface ExecuteHestiaCommandInput {
   readonly mcpContext?: ExecutorMcpContext;
 }
 
+export interface ExecutorLogBridge {
+  log(level: 'info' | 'warning' | 'error', logger: string, data: unknown): void;
+}
+
 export interface CreateHestiaExecutorOptions {
   readonly registry: TargetRegistry;
   readonly transportFactory?: TransportFactory;
   readonly confirmationManager?: ConfirmationManager;
   readonly auditLogger?: AuditLogger;
+  readonly logBridge?: ExecutorLogBridge;
 }
 
 export interface RecordAuditEventInput {
@@ -159,6 +164,8 @@ export interface ExecuteToolkitMutationInput {
 }
 
 export interface HestiaExecutor {
+  readonly confirmations: ConfirmationManager;
+  setLogBridge?(bridge?: ExecutorLogBridge): void;
   execute(input: ExecuteHestiaCommandInput): Promise<CallToolResult | InputRequiredResult>;
   resolveTargetTransport(
     targetId?: string,
@@ -201,6 +208,7 @@ const FORCE_JSON_SENSITIVE_COMMANDS = new Set<string>([
 const SSL_PRIVATE_KEY_COMMANDS = new Set<string>([
   'v-list-web-domain-ssl',
   'v-list-mail-domain-ssl',
+  'v-list-sys-hestia-ssl',
 ]);
 
 function resolveEffectiveArgs(
@@ -368,12 +376,37 @@ export function createHestiaExecutor(options: CreateHestiaExecutorOptions): Hest
     confirmationManager = new ConfirmationManager(),
     auditLogger = new AuditLogger({ filePath: registry.getAuditLogPath() }),
   } = options;
+  let activeLogBridge = options.logBridge;
   const transports = new Map<string, HestiaTransport>();
   const detectedVersions = new Map<string, Promise<string | null>>();
 
-  function recordAuditEventSafe(input: RecordAuditEventInput): void {
+  function emitLogEventSafe(
+    level: 'info' | 'warning' | 'error',
+    logger: string,
+    data: unknown,
+    secrets: readonly string[] = [],
+  ): void {
+    if (!activeLogBridge) {
+      return;
+    }
     try {
-      const redactedArgs = input.redactedArgs ?? [];
+      const sanitizedLogger = redactText(logger, secrets);
+      const sanitizedData = redactJsonValue(data, secrets);
+      activeLogBridge.log(level, sanitizedLogger, sanitizedData);
+    } catch {
+      // Never crash tool execution due to log bridge failures.
+    }
+  }
+
+  function recordAuditEventSafe(
+    input: RecordAuditEventInput,
+    extra?: { readonly secrets?: readonly string[]; readonly reason?: string },
+  ): void {
+    const redactedArgs = (input.redactedArgs ?? []).map((arg) =>
+      redactText(arg, extra?.secrets ?? []),
+    );
+    const durationMs = Math.max(0, Math.round(input.durationMs));
+    try {
       auditLogger.record({
         timestamp: input.timestamp ?? new Date().toISOString(),
         targetId: input.targetId,
@@ -386,11 +419,44 @@ export function createHestiaExecutor(options: CreateHestiaExecutorOptions): Hest
         redactedArgs,
         ...(input.exitCode !== undefined ? { exitCode: input.exitCode } : {}),
         ok: input.ok,
-        durationMs: Math.max(0, Math.round(input.durationMs)),
+        durationMs,
         ...(input.truncated !== undefined ? { truncated: input.truncated } : {}),
       });
     } catch {
       // Never crash tool execution due to audit logging failures.
+    }
+
+    if (
+      activeLogBridge &&
+      (input.decision === 'error' ||
+        input.decision === 'deny' ||
+        input.decision === 'declined' ||
+        (input.decision === 'allow' && !input.ok))
+    ) {
+      const target = registry.find(input.targetId);
+      const secrets = extra?.secrets ?? (target ? collectTargetSecrets(target) : []);
+      const level: 'warning' | 'error' = input.decision === 'error' ? 'error' : 'warning';
+      const logger =
+        input.decision === 'deny' || input.decision === 'declined'
+          ? 'hestiacp-mcp.policy'
+          : 'hestiacp-mcp.executor';
+      emitLogEventSafe(
+        level,
+        logger,
+        {
+          targetId: input.targetId,
+          tool: input.tool,
+          command: input.command,
+          risk: input.risk,
+          decision: input.decision,
+          ...(input.reasonCode !== undefined ? { reasonCode: input.reasonCode } : {}),
+          ...(input.exitCode !== undefined ? { exitCode: input.exitCode } : {}),
+          ...(extra?.reason !== undefined ? { reason: extra.reason } : {}),
+          ok: input.ok,
+          durationMs,
+        },
+        secrets,
+      );
     }
   }
 
@@ -732,9 +798,15 @@ export function createHestiaExecutor(options: CreateHestiaExecutorOptions): Hest
   }
 
   return {
+    confirmations: confirmationManager,
+
+    setLogBridge(bridge?: ExecutorLogBridge): void {
+      activeLogBridge = bridge;
+    },
+
     resolveTargetTransport: resolveTargetTransportInternal,
 
-    recordAuditEvent: recordAuditEventSafe,
+    recordAuditEvent: (event: RecordAuditEventInput) => recordAuditEventSafe(event),
 
     getRecentAuditEvents(limit?: number): readonly AuditEvent[] {
       return auditLogger.getRecent(limit);
@@ -834,22 +906,25 @@ export function createHestiaExecutor(options: CreateHestiaExecutorOptions): Hest
           ...(versionDriftWarning ? [`[VERSION DRIFT WARNING] ${versionDriftWarning}`] : []),
           redactedReason,
         ];
-        recordAuditEventSafe({
-          targetId: target.id,
-          tool: toolLabel,
-          command: evaluation.decision.command?.name ?? commandTrimmed,
-          risk: evaluation.decision.command?.risk ?? catalogCommand?.risk ?? input.expectedRisk ?? 'unknown',
-          decision: 'deny',
-          reasonCode: evaluation.decision.reasonCode,
-          argsHash: effectiveArgsHash,
-          redactedArgs: buildSafeDeniedRedactedArgs(
-            effectiveArgs,
-            evaluation.decision.command ?? catalogCommand,
-            targetSecrets,
-          ),
-          ok: false,
-          durationMs: Date.now() - startedAt,
-        });
+        recordAuditEventSafe(
+          {
+            targetId: target.id,
+            tool: toolLabel,
+            command: evaluation.decision.command?.name ?? commandTrimmed,
+            risk: evaluation.decision.command?.risk ?? catalogCommand?.risk ?? input.expectedRisk ?? 'unknown',
+            decision: 'deny',
+            reasonCode: evaluation.decision.reasonCode,
+            argsHash: effectiveArgsHash,
+            redactedArgs: buildSafeDeniedRedactedArgs(
+              effectiveArgs,
+              evaluation.decision.command ?? catalogCommand,
+              targetSecrets,
+            ),
+            ok: false,
+            durationMs: Date.now() - startedAt,
+          },
+          { secrets: targetSecrets, reason: redactedReason },
+        );
         return {
           content: [{ type: 'text', text: textLines.join('\n\n') }],
           structuredContent: {
@@ -1085,18 +1160,21 @@ export function createHestiaExecutor(options: CreateHestiaExecutorOptions): Hest
           ...(versionDriftWarning ? [`[VERSION DRIFT WARNING] ${versionDriftWarning}`] : []),
           `Transport execution failed for ${invocation.command.name}: ${redactedMessage}`,
         ];
-        recordAuditEventSafe({
-          targetId: target.id,
-          tool: toolLabel,
-          command: invocation.command.name,
-          risk: invocation.command.risk,
-          decision: 'error',
-          reasonCode: 'TRANSPORT_ERROR',
-          argsHash: effectiveArgsHash,
-          redactedArgs: safeRedactedArgs,
-          ok: false,
-          durationMs: Date.now() - startedAt,
-        });
+        recordAuditEventSafe(
+          {
+            targetId: target.id,
+            tool: toolLabel,
+            command: invocation.command.name,
+            risk: invocation.command.risk,
+            decision: 'error',
+            reasonCode: 'TRANSPORT_ERROR',
+            argsHash: effectiveArgsHash,
+            redactedArgs: safeRedactedArgs,
+            ok: false,
+            durationMs: Date.now() - startedAt,
+          },
+          { secrets: allSecrets, reason: redactedMessage },
+        );
         return {
           content: [{ type: 'text', text: textLines.join('\n\n') }],
           structuredContent: {

@@ -19,6 +19,14 @@ const DNS_TOOLS: readonly CuratedToolDefinition[] = [
       'List DNS resource records (A, AAAA, MX, TXT, CNAME, SRV) inside a specific DNS zone owned by a HestiaCP user via v-list-dns-records. Use when inspecting records for a known zone; prefer hestia_list_dns_domains to list all zones owned by the user. Returns { ok, targetId, command, data (map keyed by record ID) }.',
     commandName: 'v-list-dns-records',
   },
+  {
+    kind: 'userDomain',
+    name: 'hestia_list_dnssec_public_key',
+    title: 'List DNSSEC Public Key',
+    description:
+      'Read the public DNSSEC DS/DNSKEY key material for a DNS zone owned by a HestiaCP user via v-list-dnssec-public-key. Use when retrieving DS records for registrar configuration. Returns { ok, targetId, command, data }.',
+    commandName: 'v-list-dnssec-public-key',
+  },
 ];
 
 /**

@@ -8,6 +8,8 @@ import type { TargetPolicy } from '../security/types.js';
 import {
   ADVISOR_CHECK_ID_REGEX,
   MAX_ADVISOR_ACCEPTED_CHECKS,
+  normalizeDomainScopeList,
+  normalizeUserScopeList,
   type AdvisorTargetConfig,
   type SshTargetConfig,
   type TargetConfig,
@@ -31,6 +33,10 @@ const ProfilePolicyOverridesSchema = z
     timeoutMs: z.number().int().min(1).max(3_600_000).optional(),
     longRunningTimeoutMs: z.number().int().min(1).max(3_600_000).optional(),
     maxOutputBytes: z.number().int().min(1024).max(16_777_216).optional(),
+    allowedUsers: z.array(z.string().trim().min(1)).max(256).optional(),
+    deniedUsers: z.array(z.string().trim().min(1)).max(256).optional(),
+    allowedDomains: z.array(z.string().trim().min(1)).max(512).optional(),
+    protectAdminUser: z.boolean().optional(),
   })
   .strict();
 
@@ -124,6 +130,23 @@ function buildProfilePolicy(
     allowSystem = modeFlags.allowSystem;
   }
 
+  const allowedUsers =
+    overrides?.allowedUsers !== undefined
+      ? normalizeUserScopeList(overrides.allowedUsers, `target "${targetId}" policy.allowedUsers`)
+      : basePolicy.allowedUsers;
+  const deniedUsers =
+    overrides?.deniedUsers !== undefined
+      ? normalizeUserScopeList(overrides.deniedUsers, `target "${targetId}" policy.deniedUsers`)
+      : basePolicy.deniedUsers;
+  const allowedDomains =
+    overrides?.allowedDomains !== undefined
+      ? normalizeDomainScopeList(
+          overrides.allowedDomains,
+          `target "${targetId}" policy.allowedDomains`,
+        )
+      : basePolicy.allowedDomains;
+  const protectAdminUser = overrides?.protectAdminUser ?? basePolicy.protectAdminUser;
+
   return {
     ...(overrides?.mode !== undefined ? { mode: overrides.mode } : {}),
     allowWrite,
@@ -135,6 +158,10 @@ function buildProfilePolicy(
     timeoutMs: overrides?.timeoutMs ?? basePolicy.timeoutMs,
     longRunningTimeoutMs: overrides?.longRunningTimeoutMs ?? basePolicy.longRunningTimeoutMs,
     maxOutputBytes: overrides?.maxOutputBytes ?? basePolicy.maxOutputBytes,
+    ...(allowedUsers !== undefined ? { allowedUsers } : {}),
+    ...(deniedUsers !== undefined ? { deniedUsers } : {}),
+    ...(allowedDomains !== undefined ? { allowedDomains } : {}),
+    ...(protectAdminUser !== undefined ? { protectAdminUser } : {}),
   };
 }
 

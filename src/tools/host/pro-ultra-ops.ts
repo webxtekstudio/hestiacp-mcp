@@ -335,61 +335,6 @@ function enforceCompositeConfirmationGate(options: {
     });
   };
 
-  if (options.confirm !== true) {
-    if (!mcpContext.clientSupportsElicitation && !options.target.policy.allowNonInteractiveConfirm) {
-      const reason = `Tool "${options.toolName}" requires explicit confirm=true and MCP human elicitation (or HESTIACP_ALLOW_NON_INTERACTIVE_CONFIRM=true).`;
-      recordFail('elicitation_required', 'ELICITATION_REQUIRED');
-      return {
-        ok: false,
-        result: {
-          content: [{ type: 'text', text: reason }],
-          structuredContent: {
-            ok: false,
-            targetId: options.target.id,
-            command: options.commandLabel,
-            reasonCode: 'ELICITATION_REQUIRED',
-            reason,
-            detectedVersion: options.detectedVersion,
-            ...(options.versionDriftWarning ? { versionDriftWarning: options.versionDriftWarning } : {}),
-          },
-          isError: true,
-        },
-      };
-    }
-
-    const issued = !mcpContext.clientSupportsElicitation
-      ? options.confirmationManager.issueToken(binding)
-      : undefined;
-    const reason = `Tool "${options.toolName}" requires explicit confirm=true when dry_run=false.${issued ? ' Re-submit with confirm=true and the issued confirmationToken.' : ''}`;
-    recordFail('confirm_required', 'CONFIRMATION_REQUIRED');
-    return {
-      ok: false,
-      result: {
-        content: [
-          {
-            type: 'text',
-            text: issued
-              ? `${reason}\n\nPreview: ${redactedPreview}\nconfirmationToken: ${issued.token}`
-              : reason,
-          },
-        ],
-        structuredContent: {
-          ok: false,
-          targetId: options.target.id,
-          command: options.commandLabel,
-          risk: 'system',
-          reasonCode: 'CONFIRMATION_REQUIRED',
-          reason,
-          preview: redactedPreview,
-          ...(issued ? { confirmationToken: issued.token, expiresAt: issued.expiresAt } : {}),
-          detectedVersion: options.detectedVersion,
-          ...(options.versionDriftWarning ? { versionDriftWarning: options.versionDriftWarning } : {}),
-        },
-        isError: true,
-      },
-    };
-  }
-
   if (mcpContext.clientSupportsElicitation) {
     const respView = inputResponse(mcpContext.inputResponses, 'confirm');
     if (respView.kind === 'missing') {
@@ -474,6 +419,8 @@ function enforceCompositeConfirmationGate(options: {
           command: options.commandLabel,
           reasonCode: 'ELICITATION_REQUIRED',
           reason,
+          detectedVersion: options.detectedVersion,
+          ...(options.versionDriftWarning ? { versionDriftWarning: options.versionDriftWarning } : {}),
         },
         isError: true,
       },
@@ -482,9 +429,9 @@ function enforceCompositeConfirmationGate(options: {
 
   const tokenProvided =
     typeof options.confirmationToken === 'string' && options.confirmationToken.trim().length > 0;
-  if (!tokenProvided) {
+  if (options.confirm !== true || !tokenProvided) {
     const issued = options.confirmationManager.issueToken(binding);
-    const reason = `Confirmation token required before executing "${options.toolName}". Re-submit with confirm=true and confirmationToken.`;
+    const reason = `Tool "${options.toolName}" requires explicit confirm=true when dry_run=false. Re-submit with confirm=true and the issued confirmationToken.`;
     recordFail('confirm_required', 'CONFIRMATION_REQUIRED');
     return {
       ok: false,
@@ -505,6 +452,8 @@ function enforceCompositeConfirmationGate(options: {
           preview: redactedPreview,
           confirmationToken: issued.token,
           expiresAt: issued.expiresAt,
+          detectedVersion: options.detectedVersion,
+          ...(options.versionDriftWarning ? { versionDriftWarning: options.versionDriftWarning } : {}),
         },
         isError: true,
       },
@@ -918,7 +867,9 @@ export function registerHostProUltraMutationTools(
   server: McpServer,
   registry: TargetRegistry,
   executor: HestiaExecutor,
-  confirmationManager: ConfirmationManager = new ConfirmationManager(),
+  confirmationManager: ConfirmationManager = (
+    executor as { readonly confirmations?: ConfirmationManager }
+  ).confirmations ?? new ConfirmationManager(),
 ): void {
   const caps = registry.getEffectiveSurfaceCapabilities();
 
@@ -1892,29 +1843,6 @@ export function registerHostProUltraMutationTools(
         return invalidArgsResult('profile and settings must not be provided when action="rollback".');
       }
 
-      if (!dryFlag.dryRun && confirm !== true) {
-        // Still allow token issuance via executeHostMutationWithGates when non-interactive,
-        // unless elicitation is active where confirm=true must be enforced explicitly.
-        const mcpCtx = buildExecutorMcpContext(server, ctx);
-        if (mcpCtx.clientSupportsElicitation) {
-          return {
-            content: [
-              {
-                type: 'text',
-                text: 'hestia_host_sysctl_apply requires explicit confirm=true when dry_run=false.',
-              },
-            ],
-            structuredContent: {
-              ok: false,
-              command: `host:sysctl:${selectedAction}`,
-              reasonCode: 'CONFIRMATION_REQUIRED',
-              reason: 'hestia_host_sysctl_apply requires explicit confirm=true when dry_run=false.',
-            },
-            isError: true,
-          };
-        }
-      }
-
       const canonicalArgs =
         selectedAction === 'rollback'
           ? ['rollback']
@@ -2015,28 +1943,6 @@ export function registerHostProUltraMutationTools(
       if (!dryFlag.ok) return dryFlag.error;
 
       const selectedMode = mode ?? 'security_only';
-
-      if (!dryFlag.dryRun && confirm !== true) {
-        const mcpCtx = buildExecutorMcpContext(server, ctx);
-        if (mcpCtx.clientSupportsElicitation) {
-          return {
-            content: [
-              {
-                type: 'text',
-                text: 'hestia_ultra_apt_security_upgrade requires explicit confirm=true when dry_run=false.',
-              },
-            ],
-            structuredContent: {
-              ok: false,
-              command: `host:apt:${selectedMode}`,
-              reasonCode: 'CONFIRMATION_REQUIRED',
-              reason:
-                'hestia_ultra_apt_security_upgrade requires explicit confirm=true when dry_run=false.',
-            },
-            isError: true,
-          };
-        }
-      }
 
       return executeHostMutationWithGates({
         server,
@@ -2165,28 +2071,6 @@ export function registerHostProUltraMutationTools(
       ];
       const effectiveVacuumTime = vacuumTime ?? '7d';
       const effectiveKeep = hstBackupsKeep ?? 3;
-
-      if (!dryFlag.dryRun && confirm !== true) {
-        const mcpCtx = buildExecutorMcpContext(server, ctx);
-        if (mcpCtx.clientSupportsElicitation) {
-          return {
-            content: [
-              {
-                type: 'text',
-                text: 'hestia_ultra_bulk_cleanup requires explicit confirm=true when dry_run=false.',
-              },
-            ],
-            structuredContent: {
-              ok: false,
-              command: `host:ultra_bulk_cleanup:${resolvedActions.join(',')}`,
-              reasonCode: 'CONFIRMATION_REQUIRED',
-              reason:
-                'hestia_ultra_bulk_cleanup requires explicit confirm=true when dry_run=false.',
-            },
-            isError: true,
-          };
-        }
-      }
 
       const canonicalArgs = [
         ...resolvedActions,

@@ -1355,6 +1355,10 @@ export function buildSshArgv(
     `StrictHostKeyChecking=${target.strictHostKeyChecking}`,
     '-o',
     `ConnectTimeout=${connectTimeoutSec}`,
+    '-o',
+    'ServerAliveInterval=30',
+    '-o',
+    'ServerAliveCountMax=3',
   ];
 
   if (target.privateKeyPath) {

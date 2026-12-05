@@ -1,0 +1,42 @@
+name: Feature Request
+description: Suggest a new curated tool, protocol improvement, or documentation enhancement
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: Describe the HestiaCP or host administration workflow you want to solve.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: category
+    attributes:
+      label: Category
+      options:
+        - "Curated HestiaCP tool"
+        - "Linux Host / SRE diagnostics tool"
+        - "Security / RBAC / Sudoers"
+        - "MCP Protocol / Streamable HTTP / Client UX"
+        - "Documentation / Knowledge base"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: risk_tier
+    attributes:
+      label: Expected risk tier
+      options:
+        - "read (basic)"
+        - "write (medium)"
+        - "system (pro)"
+        - "destructive (ultra)"
+        - "Not sure"
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Mention any specific HestiaCP `v-*` CLI commands, parameters, or safety constraints.

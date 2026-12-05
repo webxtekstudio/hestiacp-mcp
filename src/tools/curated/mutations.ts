@@ -1,10 +1,16 @@
-import type { McpServer, ToolAnnotations } from '@modelcontextprotocol/server';
+import type {
+  CallToolResult,
+  InputRequiredResult,
+  McpServer,
+  ToolAnnotations,
+} from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import type {
   EffectiveSurfaceCapabilities,
   TargetRegistry,
 } from '../../config/target-registry.js';
 import {
+  ARG_VALIDATORS,
   backupArchiveSchema,
   dumpCompressionSchema,
   dumpFileSchema,
@@ -15,7 +21,7 @@ import {
   restoreUdirSchema,
   templateOrPackageSchema,
 } from '../../security/validators.js';
-import type { HestiaExecutor } from '../executor.js';
+import type { ExecutorMcpContext, HestiaExecutor } from '../executor.js';
 import { buildExecutorMcpContext } from '../mcp-context.js';
 import { invalidArgsResult } from '../shared.js';
 
@@ -76,9 +82,198 @@ export function packPositionalArgs(values: readonly (string | undefined)[]): str
   return packed.map((item) => (item === undefined ? '' : item));
 }
 
-export const WRITE_CURATED_TOOL_COUNT = 45;
-export const DESTRUCTIVE_CURATED_TOOL_COUNT = 20;
-export const SYSTEM_CURATED_TOOL_COUNT = 16;
+export const WRITE_CURATED_TOOL_COUNT = 49;
+export const DESTRUCTIVE_CURATED_TOOL_COUNT = 22;
+export const SYSTEM_CURATED_TOOL_COUNT = 20;
+
+const BLAST_RADIUS_SAMPLE_LIMIT = 20;
+
+function extractRecordDataFromResult(
+  result: CallToolResult | InputRequiredResult,
+): Record<string, unknown> | undefined {
+  if (!('structuredContent' in result) || result.isError) {
+    return undefined;
+  }
+  const sc = result.structuredContent;
+  if (!sc || typeof sc !== 'object' || Array.isArray(sc)) {
+    return undefined;
+  }
+  const data = (sc as Record<string, unknown>)['data'];
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    return undefined;
+  }
+  return data as Record<string, unknown>;
+}
+
+function summarizeRecordKeys(record: Record<string, unknown>): {
+  readonly count: number;
+  readonly sample: readonly string[];
+} {
+  const keys = Object.keys(record);
+  return {
+    count: keys.length,
+    sample: keys.slice(0, BLAST_RADIUS_SAMPLE_LIMIT),
+  };
+}
+
+async function safePreflightReadRecord(
+  executor: HestiaExecutor,
+  commandName: string,
+  rawArgs: readonly string[],
+  targetId: string | undefined,
+  mcpContext: ExecutorMcpContext,
+): Promise<Record<string, unknown> | undefined> {
+  try {
+    const res = await executor.execute({
+      targetId,
+      commandName,
+      rawArgs,
+      autoJson: true,
+      mcpContext,
+    });
+    return extractRecordDataFromResult(res);
+  } catch {
+    return undefined;
+  }
+}
+
+async function buildDeleteUserBlastRadius(
+  executor: HestiaExecutor,
+  user: string,
+  backupsFlag: 'yes' | 'no' | undefined,
+  targetId: string | undefined,
+  mcpContext: ExecutorMcpContext,
+): Promise<{
+  readonly textSummary: string;
+  readonly structured: Record<string, unknown>;
+}> {
+  const [webRes, dbRes, mailRes, dnsRes, backupRes] = await Promise.all([
+    safePreflightReadRecord(executor, 'v-list-web-domains', [user], targetId, mcpContext),
+    safePreflightReadRecord(executor, 'v-list-databases', [user], targetId, mcpContext),
+    safePreflightReadRecord(executor, 'v-list-mail-domains', [user], targetId, mcpContext),
+    safePreflightReadRecord(executor, 'v-list-dns-domains', [user], targetId, mcpContext),
+    safePreflightReadRecord(executor, 'v-list-user-backups', [user], targetId, mcpContext),
+  ]);
+
+  const webSummary = webRes ? summarizeRecordKeys(webRes) : undefined;
+  const dbSummary = dbRes ? summarizeRecordKeys(dbRes) : undefined;
+  const mailSummary = mailRes ? summarizeRecordKeys(mailRes) : undefined;
+  const dnsSummary = dnsRes ? summarizeRecordKeys(dnsRes) : undefined;
+  const backupSummary = backupRes ? summarizeRecordKeys(backupRes) : undefined;
+
+  const anyAvailable = Boolean(webSummary || dbSummary || mailSummary || dnsSummary || backupSummary);
+  const backupReminder =
+    backupsFlag === 'yes'
+      ? `backups="yes" will also delete ${backupSummary ? `${backupSummary.count} existing backup archive(s)` : 'all user backup archives'}. Ensure an off-host copy exists before confirming.`
+      : `Ensure a recent verified backup exists before confirming (${backupSummary ? `${backupSummary.count} backup archive(s) currently listed` : 'backup count unavailable'}).`;
+
+  const lines = [
+    `Pre-flight blast-radius summary for user "${user}":`,
+    ...(anyAvailable
+      ? [
+          `- Web domains: ${webSummary ? `${webSummary.count} (${webSummary.sample.join(', ') || 'none'})` : 'unavailable'}`,
+          `- Databases: ${dbSummary ? `${dbSummary.count} (${dbSummary.sample.join(', ') || 'none'})` : 'unavailable'}`,
+          `- Mail domains: ${mailSummary ? `${mailSummary.count} (${mailSummary.sample.join(', ') || 'none'})` : 'unavailable'}`,
+          `- DNS zones: ${dnsSummary ? `${dnsSummary.count} (${dnsSummary.sample.join(', ') || 'none'})` : 'unavailable'}`,
+          `- User backups: ${backupSummary ? `${backupSummary.count}` : 'unavailable'}`,
+        ]
+      : ['- Resource enumeration unavailable (best-effort pre-flight reads did not return data).']),
+    `Backup reminder: ${backupReminder}`,
+  ];
+
+  return {
+    textSummary: lines.join('\n'),
+    structured: {
+      available: anyAvailable,
+      ...(webSummary ? { webDomains: webSummary } : {}),
+      ...(dbSummary ? { databases: dbSummary } : {}),
+      ...(mailSummary ? { mailDomains: mailSummary } : {}),
+      ...(dnsSummary ? { dnsDomains: dnsSummary } : {}),
+      ...(backupSummary ? { backups: backupSummary } : {}),
+      backupReminder,
+    },
+  };
+}
+
+async function buildDeleteWebDomainBlastRadius(
+  executor: HestiaExecutor,
+  user: string,
+  domain: string,
+  targetId: string | undefined,
+  mcpContext: ExecutorMcpContext,
+): Promise<{
+  readonly textSummary: string;
+  readonly structured: Record<string, unknown>;
+}> {
+  const [domainRes, backupRes] = await Promise.all([
+    safePreflightReadRecord(executor, 'v-list-web-domain', [user, domain], targetId, mcpContext),
+    safePreflightReadRecord(executor, 'v-list-user-backups', [user], targetId, mcpContext),
+  ]);
+
+  const rawRecord = domainRes && domain in domainRes ? domainRes[domain] : domainRes;
+  const domainMeta =
+    rawRecord && typeof rawRecord === 'object' && !Array.isArray(rawRecord)
+      ? (rawRecord as Record<string, unknown>)
+      : undefined;
+  const aliasRaw = typeof domainMeta?.['ALIAS'] === 'string' ? domainMeta['ALIAS'].trim() : '';
+  const aliases = aliasRaw.length > 0 ? aliasRaw.split(',').map((a) => a.trim()).filter(Boolean) : [];
+  const sslEnabled =
+    typeof domainMeta?.['SSL'] === 'string' ? domainMeta['SSL'].trim() === 'yes' : undefined;
+  const diskMb =
+    typeof domainMeta?.['U_DISK'] === 'string' ? domainMeta['U_DISK'].trim() : undefined;
+  const backupSummary = backupRes ? summarizeRecordKeys(backupRes) : undefined;
+  const anyAvailable = Boolean(domainMeta || backupSummary);
+  const backupReminder = `Deleting web domain "${domain}" permanently removes its web root, Nginx/Apache config, and SSL certs. ${backupSummary ? `${backupSummary.count} user backup archive(s) found.` : 'Verify a current backup exists before confirming.'}`;
+
+  const lines = [
+    `Pre-flight blast-radius summary for web domain "${domain}" (user "${user}"):`,
+    ...(domainMeta
+      ? [
+          `- Aliases: ${aliases.length > 0 ? aliases.join(', ') : 'none'}`,
+          ...(sslEnabled !== undefined ? [`- SSL enabled: ${String(sslEnabled)}`] : []),
+          ...(diskMb ? [`- Disk usage (MB): ${diskMb}`] : []),
+        ]
+      : ['- Web domain details unavailable (best-effort pre-flight read did not return data).']),
+    `- User backups: ${backupSummary ? `${backupSummary.count}` : 'unavailable'}`,
+    `Backup reminder: ${backupReminder}`,
+  ];
+
+  return {
+    textSummary: lines.join('\n'),
+    structured: {
+      available: anyAvailable,
+      ...(domainMeta
+        ? {
+            aliases,
+            ...(sslEnabled !== undefined ? { sslEnabled } : {}),
+            ...(diskMb ? { diskMb } : {}),
+          }
+        : {}),
+      ...(backupSummary ? { backups: backupSummary } : {}),
+      backupReminder,
+    },
+  };
+}
+
+function appendBlastRadiusToDryRun(
+  dryResult: CallToolResult | InputRequiredResult,
+  blastRadius: {
+    readonly textSummary: string;
+    readonly structured: Record<string, unknown>;
+  },
+): CallToolResult | InputRequiredResult {
+  if (!('content' in dryResult) || !Array.isArray(dryResult.content) || dryResult.isError) {
+    return dryResult;
+  }
+  return {
+    ...dryResult,
+    content: [...dryResult.content, { type: 'text', text: blastRadius.textSummary }],
+    structuredContent: {
+      ...((dryResult.structuredContent as Record<string, unknown> | undefined) ?? {}),
+      blastRadius: blastRadius.structured,
+    },
+  };
+}
 
 export function countCuratedMutationTools(caps: EffectiveSurfaceCapabilities): number {
   return (
@@ -330,7 +525,7 @@ export function registerCuratedMutationTools(
         }),
         annotations: WRITE_ANNOTATIONS,
       },
-      async ({ user, notify, dryRun, targetId }) =>
+      async ({ user, notify, dryRun, targetId }, ctx) =>
         executor.execute({
           targetId,
           commandName: 'v-backup-user',
@@ -338,6 +533,7 @@ export function registerCuratedMutationTools(
           expectedRisk: 'write',
           dryRun,
           autoJson: false,
+          mcpContext: buildExecutorMcpContext(server, ctx),
         }),
     );
 
@@ -436,7 +632,7 @@ export function registerCuratedMutationTools(
         }),
         annotations: WRITE_ANNOTATIONS,
       },
-      async ({ user, notify, dryRun, targetId }) =>
+      async ({ user, notify, dryRun, targetId }, ctx) =>
         executor.execute({
           targetId,
           commandName: 'v-backup-user-restic',
@@ -444,6 +640,7 @@ export function registerCuratedMutationTools(
           expectedRisk: 'write',
           dryRun,
           autoJson: false,
+          mcpContext: buildExecutorMcpContext(server, ctx),
         }),
     );
 
@@ -461,7 +658,7 @@ export function registerCuratedMutationTools(
         }),
         annotations: WRITE_ANNOTATIONS,
       },
-      async ({ user, restart, dryRun, targetId }) =>
+      async ({ user, restart, dryRun, targetId }, ctx) =>
         executor.execute({
           targetId,
           commandName: 'v-rebuild-user',
@@ -469,6 +666,7 @@ export function registerCuratedMutationTools(
           expectedRisk: 'write',
           dryRun,
           autoJson: false,
+          mcpContext: buildExecutorMcpContext(server, ctx),
         }),
     );
 
@@ -917,7 +1115,7 @@ export function registerCuratedMutationTools(
         }),
         annotations: WRITE_ANNOTATIONS,
       },
-      async ({ user, database, file, compression, dryRun, targetId }) =>
+      async ({ user, database, file, compression, dryRun, targetId }, ctx) =>
         executor.execute({
           targetId,
           commandName: 'v-dump-database',
@@ -925,6 +1123,7 @@ export function registerCuratedMutationTools(
           expectedRisk: 'write',
           dryRun,
           autoJson: false,
+          mcpContext: buildExecutorMcpContext(server, ctx),
         }),
     );
 
@@ -1334,10 +1533,117 @@ export function registerCuratedMutationTools(
         }),
         annotations: WRITE_ANNOTATIONS,
       },
-      async ({ user, mode, dryRun, targetId }) =>
+      async ({ user, mode, dryRun, targetId }, ctx) =>
         executor.execute({
           targetId,
           commandName: mode === 'restic' ? 'v-schedule-user-backup-restic' : 'v-schedule-user-backup',
+          rawArgs: [user],
+          expectedRisk: 'write',
+          dryRun,
+          autoJson: false,
+          mcpContext: buildExecutorMcpContext(server, ctx),
+        }),
+    );
+
+    server.registerTool(
+      'hestia_update_backup_exclusions',
+      {
+        title: 'Update User Backup Exclusions',
+        description:
+          'Update backup exclusion rules for a HestiaCP user from an exclusion config file (v-update-user-backup-exclusions). Uses long-running timeout. Requires HESTIACP_ALLOW_WRITE=true.',
+        inputSchema: z.object({
+          user: userField,
+          file: ARG_VALIDATORS.path.describe('Server path to the backup exclusions file.'),
+          dryRun: dryRunField,
+          targetId: targetIdField,
+        }),
+        annotations: WRITE_ANNOTATIONS,
+      },
+      async ({ user, file, dryRun, targetId }, ctx) =>
+        executor.execute({
+          targetId,
+          commandName: 'v-update-user-backup-exclusions',
+          rawArgs: [user, file],
+          expectedRisk: 'write',
+          dryRun,
+          autoJson: false,
+          mcpContext: buildExecutorMcpContext(server, ctx),
+        }),
+    );
+
+    server.registerTool(
+      'hestia_change_dns_domain_dnssec',
+      {
+        title: 'Enable or Disable DNSSEC on DNS Domain',
+        description:
+          'Enable ("yes") or disable ("no") DNSSEC signing on a hosted DNS zone (v-change-dns-domain-dnssec). Requires HESTIACP_ALLOW_WRITE=true.',
+        inputSchema: z.object({
+          user: userField,
+          domain: domainField,
+          status: z.enum(['yes', 'no']).describe('DNSSEC state ("yes" or "no").'),
+          dryRun: dryRunField,
+          targetId: targetIdField,
+        }),
+        annotations: WRITE_ANNOTATIONS,
+      },
+      async ({ user, domain, status, dryRun, targetId }) =>
+        executor.execute({
+          targetId,
+          commandName: 'v-change-dns-domain-dnssec',
+          rawArgs: [user, domain, status],
+          expectedRisk: 'write',
+          dryRun,
+          autoJson: false,
+        }),
+    );
+
+    server.registerTool(
+      'hestia_add_mail_domain_webmail',
+      {
+        title: 'Enable Webmail on Mail Domain',
+        description:
+          'Enable webmail support (e.g., roundcube, snappymail) for a HestiaCP mail domain (v-add-mail-domain-webmail). Requires HESTIACP_ALLOW_WRITE=true.',
+        inputSchema: z.object({
+          user: userField,
+          domain: domainField,
+          webmail: templateOrPackageSchema
+            .optional()
+            .describe('Optional webmail client name (e.g., roundcube, snappymail).'),
+          restart: restartField,
+          quiet: z.enum(['yes', 'no']).optional().describe('Suppress verbose output ("yes" or "no").'),
+          dryRun: dryRunField,
+          targetId: targetIdField,
+        }),
+        annotations: WRITE_ANNOTATIONS,
+      },
+      async ({ user, domain, webmail, restart, quiet, dryRun, targetId }) =>
+        executor.execute({
+          targetId,
+          commandName: 'v-add-mail-domain-webmail',
+          rawArgs: packPositionalArgs([user, domain, webmail, restart, quiet]),
+          expectedRisk: 'write',
+          dryRun,
+          autoJson: false,
+        }),
+    );
+
+    server.registerTool(
+      'hestia_add_user_2fa',
+      {
+        title: 'Enable User Two-Factor Authentication',
+        description:
+          'Enable two-factor authentication (2FA) for a HestiaCP user account (v-add-user-2fa). Requires HESTIACP_ALLOW_WRITE=true.',
+        inputSchema: z.object({
+          user: userField,
+          dryRun: dryRunField,
+          targetId: targetIdField,
+        }),
+        annotations: WRITE_ANNOTATIONS,
+      },
+      async ({ user, dryRun, targetId }) =>
+        executor.execute({
+          targetId,
+          commandName: 'v-add-user-2fa',
           rawArgs: [user],
           expectedRisk: 'write',
           dryRun,
@@ -1364,8 +1670,9 @@ export function registerCuratedMutationTools(
         }),
         annotations: DESTRUCTIVE_OR_SYSTEM_ANNOTATIONS,
       },
-      async ({ user, domain, restart, dryRun, confirm, confirmationToken, targetId }, ctx) =>
-        executor.execute({
+      async ({ user, domain, restart, dryRun, confirm, confirmationToken, targetId }, ctx) => {
+        const mcpContext = buildExecutorMcpContext(server, ctx);
+        const result = await executor.execute({
           targetId,
           commandName: 'v-delete-web-domain',
           rawArgs: packPositionalArgs([user, domain, restart]),
@@ -1374,8 +1681,20 @@ export function registerCuratedMutationTools(
           confirm,
           confirmationToken,
           autoJson: false,
-          mcpContext: buildExecutorMcpContext(server, ctx),
-        }),
+          mcpContext,
+        });
+        if (!dryRun || ('isError' in result && result.isError)) {
+          return result;
+        }
+        const blastRadius = await buildDeleteWebDomainBlastRadius(
+          executor,
+          user,
+          domain,
+          targetId,
+          mcpContext,
+        );
+        return appendBlastRadiusToDryRun(result, blastRadius);
+      },
     );
 
     server.registerTool(
@@ -1584,8 +1903,9 @@ export function registerCuratedMutationTools(
         }),
         annotations: DESTRUCTIVE_OR_SYSTEM_ANNOTATIONS,
       },
-      async ({ user, restart, backups, dryRun, confirm, confirmationToken, targetId }, ctx) =>
-        executor.execute({
+      async ({ user, restart, backups, dryRun, confirm, confirmationToken, targetId }, ctx) => {
+        const mcpContext = buildExecutorMcpContext(server, ctx);
+        const result = await executor.execute({
           targetId,
           commandName: 'v-delete-user',
           rawArgs: packPositionalArgs([user, restart, backups]),
@@ -1594,8 +1914,20 @@ export function registerCuratedMutationTools(
           confirm,
           confirmationToken,
           autoJson: false,
-          mcpContext: buildExecutorMcpContext(server, ctx),
-        }),
+          mcpContext,
+        });
+        if (!dryRun || ('isError' in result && result.isError)) {
+          return result;
+        }
+        const blastRadius = await buildDeleteUserBlastRadius(
+          executor,
+          user,
+          backups,
+          targetId,
+          mcpContext,
+        );
+        return appendBlastRadiusToDryRun(result, blastRadius);
+      },
     );
 
     server.registerTool(
@@ -1994,6 +2326,67 @@ export function registerCuratedMutationTools(
           mcpContext: buildExecutorMcpContext(server, ctx),
         });
       },
+    );
+
+    server.registerTool(
+      'hestia_delete_mail_domain_webmail',
+      {
+        title: 'Disable Webmail on Mail Domain',
+        description:
+          'Remove webmail support from a HestiaCP mail domain (v-delete-mail-domain-webmail). Requires HESTIACP_ALLOW_DESTRUCTIVE=true and human confirmation.',
+        inputSchema: z.object({
+          user: userField,
+          domain: domainField,
+          restart: restartField,
+          quiet: z.enum(['yes', 'no']).optional().describe('Suppress verbose output ("yes" or "no").'),
+          dryRun: dryRunField,
+          confirm: confirmField,
+          confirmationToken: confirmationTokenField,
+          targetId: targetIdField,
+        }),
+        annotations: DESTRUCTIVE_OR_SYSTEM_ANNOTATIONS,
+      },
+      async ({ user, domain, restart, quiet, dryRun, confirm, confirmationToken, targetId }, ctx) =>
+        executor.execute({
+          targetId,
+          commandName: 'v-delete-mail-domain-webmail',
+          rawArgs: packPositionalArgs([user, domain, restart, quiet]),
+          expectedRisk: 'destructive',
+          dryRun,
+          confirm,
+          confirmationToken,
+          autoJson: false,
+          mcpContext: buildExecutorMcpContext(server, ctx),
+        }),
+    );
+
+    server.registerTool(
+      'hestia_delete_user_2fa',
+      {
+        title: 'Disable User Two-Factor Authentication',
+        description:
+          'Disable and remove two-factor authentication (2FA) from a HestiaCP user account (v-delete-user-2fa). Requires HESTIACP_ALLOW_DESTRUCTIVE=true and human confirmation.',
+        inputSchema: z.object({
+          user: userField,
+          dryRun: dryRunField,
+          confirm: confirmField,
+          confirmationToken: confirmationTokenField,
+          targetId: targetIdField,
+        }),
+        annotations: DESTRUCTIVE_OR_SYSTEM_ANNOTATIONS,
+      },
+      async ({ user, dryRun, confirm, confirmationToken, targetId }, ctx) =>
+        executor.execute({
+          targetId,
+          commandName: 'v-delete-user-2fa',
+          rawArgs: [user],
+          expectedRisk: 'destructive',
+          dryRun,
+          confirm,
+          confirmationToken,
+          autoJson: false,
+          mcpContext: buildExecutorMcpContext(server, ctx),
+        }),
     );
   }
 
@@ -2566,6 +2959,136 @@ export function registerCuratedMutationTools(
           targetId,
           commandName: 'v-update-sys-hestia-all',
           rawArgs: [],
+          expectedRisk: 'system',
+          dryRun,
+          confirm,
+          confirmationToken,
+          autoJson: false,
+          mcpContext: buildExecutorMcpContext(server, ctx),
+        }),
+    );
+
+    server.registerTool(
+      'hestia_restore_web_domain',
+      {
+        title: 'Restore Single Web Domain from Tar Backup',
+        description:
+          'Restore a single web domain from a classic tar backup archive (v-restore-web-domain). Uses long-running timeout. Requires HESTIACP_ALLOW_SYSTEM=true and human confirmation.',
+        inputSchema: z.object({
+          user: userField,
+          backup: backupArchiveSchema.describe('Backup archive filename inside /backup.'),
+          domain: domainField,
+          notify: z
+            .enum(['yes', 'no'])
+            .optional()
+            .describe('Send notification email on completion ("yes" or "no").'),
+          dryRun: dryRunField,
+          confirm: confirmField,
+          confirmationToken: confirmationTokenField,
+          targetId: targetIdField,
+        }),
+        annotations: DESTRUCTIVE_OR_SYSTEM_ANNOTATIONS,
+      },
+      async ({ user, backup, domain, notify, dryRun, confirm, confirmationToken, targetId }, ctx) =>
+        executor.execute({
+          targetId,
+          commandName: 'v-restore-web-domain',
+          rawArgs: packPositionalArgs([user, backup, domain, notify]),
+          expectedRisk: 'system',
+          dryRun,
+          confirm,
+          confirmationToken,
+          autoJson: false,
+          mcpContext: buildExecutorMcpContext(server, ctx),
+        }),
+    );
+
+    server.registerTool(
+      'hestia_restore_web_domain_restic',
+      {
+        title: 'Restore Single Web Domain from Restic Snapshot',
+        description:
+          'Restore a single web domain from a Restic incremental backup snapshot (v-restore-web-domain-restic). Uses long-running timeout. Requires HESTIACP_ALLOW_SYSTEM=true and human confirmation.',
+        inputSchema: z.object({
+          user: userField,
+          snapshot: ARG_VALIDATORS.snapshotId.describe('Restic snapshot ID or "latest".'),
+          domain: domainField,
+          dryRun: dryRunField,
+          confirm: confirmField,
+          confirmationToken: confirmationTokenField,
+          targetId: targetIdField,
+        }),
+        annotations: DESTRUCTIVE_OR_SYSTEM_ANNOTATIONS,
+      },
+      async ({ user, snapshot, domain, dryRun, confirm, confirmationToken, targetId }, ctx) =>
+        executor.execute({
+          targetId,
+          commandName: 'v-restore-web-domain-restic',
+          rawArgs: [user, snapshot, domain],
+          expectedRisk: 'system',
+          dryRun,
+          confirm,
+          confirmationToken,
+          autoJson: false,
+          mcpContext: buildExecutorMcpContext(server, ctx),
+        }),
+    );
+
+    server.registerTool(
+      'hestia_restore_database_restic',
+      {
+        title: 'Restore Database from Restic Snapshot',
+        description:
+          'Restore a single database from a Restic incremental backup snapshot (v-restore-database-restic). Uses long-running timeout. Requires HESTIACP_ALLOW_SYSTEM=true and human confirmation.',
+        inputSchema: z.object({
+          user: userField,
+          snapshot: ARG_VALIDATORS.snapshotId.describe('Restic snapshot ID or "latest".'),
+          database: ARG_VALIDATORS.dbName.describe('Database name to restore.'),
+          dryRun: dryRunField,
+          confirm: confirmField,
+          confirmationToken: confirmationTokenField,
+          targetId: targetIdField,
+        }),
+        annotations: DESTRUCTIVE_OR_SYSTEM_ANNOTATIONS,
+      },
+      async ({ user, snapshot, database, dryRun, confirm, confirmationToken, targetId }, ctx) =>
+        executor.execute({
+          targetId,
+          commandName: 'v-restore-database-restic',
+          rawArgs: [user, snapshot, database],
+          expectedRisk: 'system',
+          dryRun,
+          confirm,
+          confirmationToken,
+          autoJson: false,
+          mcpContext: buildExecutorMcpContext(server, ctx),
+        }),
+    );
+
+    server.registerTool(
+      'hestia_sync_dns_cluster',
+      {
+        title: 'Synchronize DNS Cluster',
+        description:
+          'Synchronize hosted DNS zones with a remote HestiaCP DNS cluster host (v-sync-dns-cluster). Requires HESTIACP_ALLOW_SYSTEM=true and human confirmation.',
+        inputSchema: z.object({
+          host: z
+            .string()
+            .min(1)
+            .max(255)
+            .describe('Remote DNS cluster host name (or "all").'),
+          dryRun: dryRunField,
+          confirm: confirmField,
+          confirmationToken: confirmationTokenField,
+          targetId: targetIdField,
+        }),
+        annotations: DESTRUCTIVE_OR_SYSTEM_ANNOTATIONS,
+      },
+      async ({ host, dryRun, confirm, confirmationToken, targetId }, ctx) =>
+        executor.execute({
+          targetId,
+          commandName: 'v-sync-dns-cluster',
+          rawArgs: [host],
           expectedRisk: 'system',
           dryRun,
           confirm,

@@ -1006,9 +1006,9 @@ describe('audit-log, toolsets, executor wiring, and CLI doctor', () => {
         },
       });
       expect(codeHelp).toBe(0);
-      expect(helpOut).toContain('89 read-only');
-      expect(helpOut).toContain('41 core + knowledge');
-      expect(helpOut).toContain('42 starter tools');
+      expect(helpOut).toContain('93 read-only');
+      expect(helpOut).toContain('45 core + knowledge');
+      expect(helpOut).toContain('46 starter tools');
       expect(helpOut).toContain('All 11 toolsets including mutations');
       expect(helpOut).toContain('--mode <mode>');
       expect(helpOut).toContain('--http');

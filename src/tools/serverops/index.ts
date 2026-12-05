@@ -201,6 +201,7 @@ export function registerServerOpsTools(
     formatSummary: (id, parsed) =>
       `Threat Hunt Snapshot (${id}): listeningSockets=${parsed.listeningSocketsCount}, findings=${parsed.findingsCount}, publicInternalPorts=${parsed.publicInternalPortBindings.length}, fileless=${parsed.filelessExecutables.length}, kthreadMasquerades=${parsed.kernelThreadMasquerades.length}, ldSoPreload=${String(parsed.ldSoPreloadPresent)}, tmpExecs=${parsed.tmpExecutables.length}, uploadsPhp=${parsed.uploadsPhpFiles.length}, persistence48h=${parsed.recentPersistenceChanges.length}`,
     includeTruncated: true,
+    outputSchema: TOOL_OUTPUT_SCHEMAS.hestia_threat_hunt_snapshot,
   });
 
   registerStaticCheckTool(server, executor, {
