@@ -6,6 +6,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   rmdirSync,
   symlinkSync,
@@ -261,7 +262,7 @@ describe('v1.3.1 hardening suite', () => {
   const tempDirs: string[] = [];
 
   function makeTempDir(prefix = 'hestiacp-v131-'): string {
-    const dir = mkdtempSync(path.join(tmpdir(), prefix));
+    const dir = realpathSync.native(mkdtempSync(path.join(tmpdir(), prefix)));
     tempDirs.push(dir);
     return dir;
   }

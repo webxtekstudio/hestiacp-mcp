@@ -5,6 +5,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -238,7 +239,7 @@ describe('v1.3.2 integration suite: Toolkit <-> MCP, edge-case hardening, and De
   const cleanups: Array<() => Promise<void> | void> = [];
 
   function makeTempDir(prefix: string): string {
-    const dir = mkdtempSync(path.join(tmpdir(), prefix));
+    const dir = realpathSync.native(mkdtempSync(path.join(tmpdir(), prefix)));
     tempDirs.push(dir);
     return dir;
   }
@@ -435,7 +436,9 @@ describe('v1.3.2 integration suite: Toolkit <-> MCP, edge-case hardening, and De
         const headSha = headShaRes.stdout.trim();
 
         const stageParent = path.join(root, 'stage-parent');
+        const lockDir = path.join(root, 'lock-dir');
         mkdirSync(stageParent, { recursive: true });
+        mkdirSync(lockDir, { recursive: true });
 
         // Shim git so clone/fetch operate against local toolkitDir while preserving origin URL check
         const realGitProbe = spawnSync(bashExe, ['-c', 'command -v git'], { encoding: 'utf8' });
@@ -472,6 +475,7 @@ describe('v1.3.2 integration suite: Toolkit <-> MCP, edge-case hardening, and De
           'direct',
         );
         const patchedUpdateScript = [
+          `export LOCK_DIR_OVERRIDE=${JSON.stringify(toBashPath(lockDir))}`,
           `export PATH=${JSON.stringify(toBashPath(fakeBin))}:"$PATH"`,
           updateBuilt.command
             .replaceAll(HESTIACP_TOOLKIT_INSTALL_DIR, toBashPath(toolkitDir))
