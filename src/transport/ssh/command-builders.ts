@@ -259,6 +259,31 @@ const STATIC_HEALTH_CHECKS: Readonly<Record<StaticHealthCheckId, StaticHealthChe
     needsSudo: false,
     label: 'Toolkit version-gate hold file check',
   },
+  toolkit_checkout_state: {
+    command: (_execMode, _profile, binDir) => {
+      const normalizedBinDir =
+        (binDir ?? DEFAULT_HESTIA_BIN_DIR).replace(/\/+$/, '') || DEFAULT_HESTIA_BIN_DIR;
+      const quotedBinDir = posixQuote(normalizedBinDir);
+      return [
+        'repo_path=""',
+        'git_head=""',
+        'has_manifest="no"',
+        'cur_uid=$(id -u 2>/dev/null || true)',
+        'for d in /usr/local/hestiacp-toolkit /root/hestiacp-toolkit; do [ -d "$d" ] && [ ! -L "$d" ] || continue; if ( [ -d "$d/.git" ] && [ ! -L "$d/.git" ] ) || ( [ -f "$d/toolkit-manifest.json" ] && [ ! -L "$d/toolkit-manifest.json" ] ) || [ -z "$repo_path" ]; then repo_path="$d"; git_head=""; if [ -d "$d/.git" ] && [ ! -L "$d/.git" ]; then owner_uid=$(stat -c \'%u\' -- "$d" 2>/dev/null || true); dir_mode=$(stat -c \'%a\' -- "$d" 2>/dev/null || true); if [ -n "$owner_uid" ] && { [ "$owner_uid" = "0" ] || [ "$owner_uid" = "$cur_uid" ]; }; then case "$dir_mode" in ""|*[2367]?|*[2367]) ;; *) git_head=$(GIT_OPTIONAL_LOCKS=0 git -c "safe.directory=$d" -C "$d" rev-parse HEAD 2>/dev/null || true) ;; esac; fi; fi; if [ -f "$d/toolkit-manifest.json" ] && [ ! -L "$d/toolkit-manifest.json" ]; then has_manifest="yes"; else has_manifest="no"; fi; if [ -n "$git_head" ] || [ "$has_manifest" = "yes" ]; then break; fi; fi; done',
+        'printf \'TOOLKIT_REPO_PATH=%s\\n\' "${repo_path:-none}"',
+        'printf \'TOOLKIT_GIT_HEAD=%s\\n\' "${git_head:-none}"',
+        'printf \'HAS_TOOLKIT_MANIFEST=%s\\n\' "$has_manifest"',
+        'if [ -f /etc/cron.d/hestiacp-custom ] && [ ! -L /etc/cron.d/hestiacp-custom ]; then echo \'CRON_FILE_PRESENT=yes\'; else echo \'CRON_FILE_PRESENT=no\'; fi',
+        'hooks=""',
+        'hook_count=0',
+        `for h in ${quotedBinDir}/v-backup-*-hook; do [ -f "$h" ] && [ ! -L "$h" ] || continue; b=$(basename -- "$h"); hooks="\${hooks:+$hooks,}$b"; hook_count=$((hook_count + 1)); [ "$hook_count" -ge 20 ] && break; done`,
+        'printf \'INSTALLED_HOOKS=%s\\n\' "${hooks:-none}"',
+        `sysrep_no_email="unknown"; if [ -f ${quotedBinDir}/v-system-report ] && [ ! -L ${quotedBinDir}/v-system-report ] && [ -r ${quotedBinDir}/v-system-report ]; then if grep -q -- '--no-email' ${quotedBinDir}/v-system-report && grep -q -- 'NO_EMAIL_MODE' ${quotedBinDir}/v-system-report; then sysrep_no_email="yes"; else sysrep_no_email="no"; fi; fi; printf 'SYSTEM_REPORT_NO_EMAIL_SUPPORT=%s\\n' "$sysrep_no_email"`,
+      ].join('; ');
+    },
+    needsSudo: false,
+    label: 'Toolkit checkout, manifest, cron, and backup hooks state check',
+  },
   host_resources: {
     command:
       "echo '---UPTIME---'; uptime; echo '---DISK---'; df -hP /; echo '---MEMORY---'; free -m; echo '---FAILED_UNITS---'; systemctl list-units --type=service --state=failed --no-legend --no-pager 2>/dev/null || true",

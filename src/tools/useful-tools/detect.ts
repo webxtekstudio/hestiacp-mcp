@@ -28,6 +28,12 @@ export interface ToolkitDetectionResult {
   readonly allRemoteBinaries: readonly string[];
   readonly aptHeldPackages: readonly string[];
   readonly toolkitHoldState: ToolkitHoldState;
+  readonly toolkitRepoPath?: string;
+  readonly toolkitGitHead?: string;
+  readonly hasToolkitManifest?: boolean;
+  readonly cronFilePresent?: boolean;
+  readonly installedHooks?: readonly string[];
+  readonly systemReportNoEmailSupported?: boolean;
   readonly note?: string;
 }
 
@@ -92,7 +98,7 @@ export async function detectToolkitCapabilities(options: {
       timeoutMs,
       maxOutputBytes: 131_072,
     });
-    const [aptHoldResult, versionHoldResult] = await Promise.all([
+    const [aptHoldResult, versionHoldResult, checkoutStateResult] = await Promise.all([
       transport.runStaticHealthCheck!({
         targetId,
         checkId: 'toolkit_hold_state',
@@ -105,6 +111,14 @@ export async function detectToolkitCapabilities(options: {
         timeoutMs,
         maxOutputBytes: 4_096,
       }),
+      transport
+        .runStaticHealthCheck!({
+          targetId,
+          checkId: 'toolkit_checkout_state',
+          timeoutMs,
+          maxOutputBytes: 4_096,
+        })
+        .catch(() => undefined),
     ]);
 
     const allRemoteBinaries = binResult.ok
@@ -137,6 +151,40 @@ export async function detectToolkitCapabilities(options: {
         }
       : { held: false };
 
+    const checkoutKv =
+      checkoutStateResult && checkoutStateResult.ok
+        ? parseKeyValueLines(redactText(checkoutStateResult.stdout, secrets))
+        : {};
+    const hasCheckoutTelemetry =
+      'TOOLKIT_REPO_PATH' in checkoutKv ||
+      'HAS_TOOLKIT_MANIFEST' in checkoutKv ||
+      'CRON_FILE_PRESENT' in checkoutKv ||
+      'INSTALLED_HOOKS' in checkoutKv;
+    const rawRepoPath = checkoutKv['TOOLKIT_REPO_PATH'];
+    const toolkitRepoPath =
+      rawRepoPath && rawRepoPath !== 'none' ? rawRepoPath : undefined;
+    const rawGitHead = checkoutKv['TOOLKIT_GIT_HEAD'];
+    const toolkitGitHead =
+      rawGitHead && rawGitHead !== 'none' ? rawGitHead : undefined;
+    const hasToolkitManifest = hasCheckoutTelemetry
+      ? checkoutKv['HAS_TOOLKIT_MANIFEST'] === 'yes'
+      : undefined;
+    const cronFilePresent = hasCheckoutTelemetry
+      ? checkoutKv['CRON_FILE_PRESENT'] === 'yes'
+      : undefined;
+    const rawHooks = checkoutKv['INSTALLED_HOOKS'];
+    const installedHooks = hasCheckoutTelemetry
+      ? rawHooks && rawHooks !== 'none'
+        ? rawHooks
+            .split(',')
+            .map((h) => h.trim())
+            .filter((h) => h.length > 0)
+        : []
+      : undefined;
+    const rawSysrepSupport = checkoutKv['SYSTEM_REPORT_NO_EMAIL_SUPPORT'];
+    const systemReportNoEmailSupported =
+      rawSysrepSupport === 'yes' ? true : rawSysrepSupport === 'no' ? false : undefined;
+
     return {
       targetId,
       detectionMode: 'ssh-full',
@@ -146,6 +194,14 @@ export async function detectToolkitCapabilities(options: {
       allRemoteBinaries,
       aptHeldPackages,
       toolkitHoldState,
+      ...(toolkitRepoPath !== undefined ? { toolkitRepoPath } : {}),
+      ...(toolkitGitHead !== undefined ? { toolkitGitHead } : {}),
+      ...(hasToolkitManifest !== undefined ? { hasToolkitManifest } : {}),
+      ...(cronFilePresent !== undefined ? { cronFilePresent } : {}),
+      ...(installedHooks !== undefined ? { installedHooks } : {}),
+      ...(systemReportNoEmailSupported !== undefined
+        ? { systemReportNoEmailSupported }
+        : {}),
     };
   };
 

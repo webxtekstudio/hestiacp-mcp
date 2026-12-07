@@ -799,14 +799,24 @@ describe('host-ops control plane (read + system mutations)', () => {
     });
     expect(executed.some((c) => c.includes('systemctl reload'))).toBe(false);
 
-    // Passing pre-flight proceeds to systemctl reload
+    // Passing pre-flight proceeds to systemctl reload with post-reload readiness check
     failNginxTest = false;
     const okReload = await client.callTool({
       name: 'hestia_host_service_control',
       arguments: { unit: 'nginx', action: 'reload' },
     });
     expect(okReload.isError).not.toBe(true);
-    expect(executed).toContain("sudo -n /usr/bin/systemctl reload 'nginx'");
+    expect(
+      executed.some(
+        (c) =>
+          c.startsWith("sudo -n /usr/bin/systemctl reload 'nginx' && ") &&
+          c.includes("systemctl show 'nginx' -p ActiveState,SubState --no-pager") &&
+          c.includes('POST_ACTION_STATE=${post_state:-unknown}') &&
+          c.includes('POST_ACTION_SUBSTATE=${post_sub:-unknown}') &&
+          c.includes("is-active --quiet 'nginx'") &&
+          c.includes('SERVICE_RECOVERY_FAILED'),
+      ),
+    ).toBe(true);
 
     // Variable-IP IDS ban control fails closed in SSH sudo mode with SUDO_LITERAL_UNSUPPORTED
     const f2bSudoDenied = await client.callTool({

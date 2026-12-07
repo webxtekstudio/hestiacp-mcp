@@ -33,8 +33,11 @@ export interface PhpVersionTuningSummary {
   readonly avgRssMb: number | null;
   readonly poolCount: number;
   readonly configuredMaxChildren: number | null;
+  readonly maxPoolMaxChildren?: number | null;
   readonly maxChildrenHits: number;
+  readonly allocatedBudgetMb: number;
   readonly recommendedMaxChildren: number;
+  readonly recommendedTotalMaxChildren?: number;
   readonly confidence: TuningConfidence;
 }
 
@@ -57,6 +60,9 @@ export interface ParsedTuningAdvisor {
     readonly swappiness: number | null;
   };
   readonly phpFpm: readonly PhpVersionTuningSummary[];
+  readonly sharedPhpBudgetMb: number;
+  readonly totalConfiguredPhpRamMb: number;
+  readonly phpMemoryOvercommitted: boolean;
   readonly mariadb: {
     readonly configuredBufferPoolMb: number | null;
     readonly recommendedBufferPoolMb: number | null;
@@ -70,8 +76,12 @@ export interface ParsedTuningAdvisor {
     readonly recentEvents: readonly string[];
   };
   readonly timeSync: {
+    readonly ntpEnabled: boolean | null;
     readonly ntpSynchronized: boolean | null;
     readonly timezone: string | null;
+    readonly ntpProvider: string | null;
+    readonly ntpSource: string | null;
+    readonly clockOffsetMs: number | null;
   };
   readonly recommendations: readonly TuningRecommendation[];
 }
@@ -142,6 +152,134 @@ function parseMemorySection(
   }
 
   return { totalMb, availableMb, swapTotalMb, swapUsedMb, swappiness };
+}
+
+function parseSystemdTimespanMs(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const sign = trimmed.startsWith('-') ? -1 : 1;
+  const body = trimmed.replace(/^[+-]/, '').trim();
+  if (!body) return null;
+  const tokenRegex = /(\d+(?:\.\d+)?)\s*(us|ms|s|min|m|h|d)\b/gi;
+  let totalMs = 0;
+  let matched = 0;
+  const leftover = body.replace(tokenRegex, (_full, numStr: string, unitRaw: string) => {
+    const val = Number.parseFloat(numStr);
+    if (!Number.isFinite(val)) return _full;
+    matched += 1;
+    const unit = unitRaw.toLowerCase();
+    if (unit === 'us') totalMs += val / 1000;
+    else if (unit === 'ms') totalMs += val;
+    else if (unit === 's') totalMs += val * 1000;
+    else if (unit === 'min' || unit === 'm') totalMs += val * 60_000;
+    else if (unit === 'h') totalMs += val * 3_600_000;
+    else if (unit === 'd') totalMs += val * 86_400_000;
+    return '';
+  });
+  if (matched === 0 || leftover.trim().length > 0) {
+    return null;
+  }
+  return Number((sign * totalMs).toFixed(3));
+}
+
+/**
+ * Parses `---TIME---` output including timedatectl, active NTP unit, chronyc tracking, and timesync-status.
+ */
+function parseTimeSyncSection(lines: readonly string[]): ParsedTuningAdvisor['timeSync'] {
+  let ntpEnabled: boolean | null = null;
+  let ntpSynchronized: boolean | null = null;
+  let timezone: string | null = null;
+  let ntpProvider: string | null = null;
+  let ntpSource: string | null = null;
+  let clockOffsetMs: number | null = null;
+
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (
+      !line ||
+      line === 'TIMEDATECTL_UNAVAILABLE' ||
+      line === '__CHRONY_TRACKING__' ||
+      line === '__TIMESYNC_STATUS__'
+    ) {
+      continue;
+    }
+
+    if (line.startsWith('NTP=')) {
+      const val = line.slice('NTP='.length).trim().toLowerCase();
+      if (val === 'yes' || val === 'true') ntpEnabled = true;
+      else if (val === 'no' || val === 'false') ntpEnabled = false;
+    } else if (line.startsWith('NTPSynchronized=')) {
+      ntpSynchronized = line.slice('NTPSynchronized='.length).trim().toLowerCase() === 'yes';
+    } else if (line.startsWith('Timezone=')) {
+      timezone = line.slice('Timezone='.length).trim() || null;
+    } else if (line.startsWith('NTP_UNIT=')) {
+      ntpProvider = line.slice('NTP_UNIT='.length).trim() || null;
+    } else if (/^NTP service:\s*(\S+)/i.test(line)) {
+      const m = line.match(/^NTP service:\s*(\S+)/i);
+      const svc = m?.[1]?.toLowerCase();
+      if (svc === 'active') ntpEnabled = true;
+      else if (svc === 'inactive' || svc === 'n/a') ntpEnabled = false;
+    } else if (/System clock synchronized:\s*(yes|no)/i.test(line)) {
+      ntpSynchronized = /yes/i.test(line);
+    } else if (/Time zone:\s*(\S+)/i.test(line)) {
+      const tzMatch = line.match(/Time zone:\s*(\S+)/i);
+      if (tzMatch?.[1]) timezone = tzMatch[1];
+    } else if (/^Reference ID\s*:\s*(.+)$/i.test(line)) {
+      if (ntpProvider === null) ntpProvider = 'chrony';
+      const m = line.match(/^Reference ID\s*:\s*(.+)$/i);
+      const val = m?.[1]?.trim() ?? '';
+      const paren = val.match(/\(([^)]+)\)/);
+      const candidate = paren?.[1]?.trim() ?? val;
+      if (candidate && candidate !== '00000000' && candidate !== '()') {
+        ntpSource = candidate;
+      }
+    } else if (/^System time\s*:\s*([+-]?\d+(?:\.\d+)?)\s+seconds\s+(fast|slow)/i.test(line)) {
+      if (ntpProvider === null) ntpProvider = 'chrony';
+      const m = line.match(/^System time\s*:\s*([+-]?\d+(?:\.\d+)?)\s+seconds\s+(fast|slow)/i);
+      if (m?.[1] && m[2]) {
+        const sec = Number.parseFloat(m[1]);
+        if (Number.isFinite(sec)) {
+          const signedMs = sec * 1000 * (m[2].toLowerCase() === 'slow' ? -1 : 1);
+          clockOffsetMs = Number(signedMs.toFixed(3));
+        }
+      }
+    } else if (/^Last offset\s*:\s*([+-]?\d+(?:\.\d+)?)\s+seconds/i.test(line)) {
+      if (ntpProvider === null) ntpProvider = 'chrony';
+      if (clockOffsetMs === null) {
+        const m = line.match(/^Last offset\s*:\s*([+-]?\d+(?:\.\d+)?)\s+seconds/i);
+        if (m?.[1]) {
+          const sec = Number.parseFloat(m[1]);
+          if (Number.isFinite(sec)) {
+            clockOffsetMs = Number((sec * 1000).toFixed(3));
+          }
+        }
+      }
+    } else if (/^Server:\s*(.+)$/i.test(line)) {
+      if (ntpProvider === null) ntpProvider = 'systemd-timesyncd';
+      const m = line.match(/^Server:\s*(.+)$/i);
+      const val = m?.[1]?.trim() ?? '';
+      if (val && val.toLowerCase() !== 'n/a' && val !== '(null)') {
+        const paren = val.match(/\(([^)]+)\)/);
+        ntpSource = paren?.[1]?.trim() || val;
+      }
+    } else if (/^Offset:\s*.+/i.test(line)) {
+      if (ntpProvider === null) ntpProvider = 'systemd-timesyncd';
+      const rawOffset = line.slice(line.indexOf(':') + 1).trim();
+      const parsedMs = parseSystemdTimespanMs(rawOffset);
+      if (parsedMs !== null) {
+        clockOffsetMs = parsedMs;
+      }
+    }
+  }
+
+  return {
+    ntpEnabled,
+    ntpSynchronized,
+    timezone,
+    ntpProvider,
+    ntpSource,
+    clockOffsetMs,
+  };
 }
 
 /**
@@ -241,6 +379,7 @@ export function parseTuningAdvisorOutput(
       totalRssKb: number;
       poolCount: number;
       configuredMaxChildren: number | null;
+      maxPoolMaxChildren: number | null;
       maxChildrenHits: number;
     }
   >();
@@ -252,6 +391,7 @@ export function parseTuningAdvisorOutput(
         totalRssKb: 0,
         poolCount: 0,
         configuredMaxChildren: null,
+        maxPoolMaxChildren: null,
         maxChildrenHits: 0,
       };
       phpByVer.set(ver, entry);
@@ -284,12 +424,13 @@ export function parseTuningAdvisorOutput(
       }
       continue;
     }
-    const maxMatch = line.match(/\/etc\/php\/(\d+\.\d+)\/fpm\/pool\.d\/[^:]+:pm\.max_children\s*=\s*(\d+)/);
+    const maxMatch = line.match(/\/etc\/php\/(\d+\.\d+)\/fpm\/pool\.d\/[^:]+:\s*pm\.max_children\s*=\s*(\d+)/);
     if (maxMatch?.[1] && maxMatch[2]) {
       const val = Number.parseInt(maxMatch[2], 10);
       if (Number.isFinite(val)) {
         const entry = ensureVer(maxMatch[1]);
-        entry.configuredMaxChildren = Math.max(entry.configuredMaxChildren ?? 0, val);
+        entry.configuredMaxChildren = (entry.configuredMaxChildren ?? 0) + val;
+        entry.maxPoolMaxChildren = Math.max(entry.maxPoolMaxChildren ?? 0, val);
       }
     }
   }
@@ -306,35 +447,61 @@ export function parseTuningAdvisorOutput(
 
   const dbReserveMb = configuredBufferPoolMb ?? recommendedBufferPoolMb ?? Math.round(totalMb * 0.25);
   const osReserveMb = Math.max(384, Math.round(totalMb * 0.15));
-  const phpBudgetMb = Math.max(128, Math.round((totalMb - dbReserveMb - osReserveMb) * 0.8));
+  const sharedPhpBudgetMb = Math.max(128, Math.round((totalMb - dbReserveMb - osReserveMb) * 0.8));
 
-  const phpFpm: PhpVersionTuningSummary[] = [...phpByVer.entries()]
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([version, data]) => {
-      const totalRssMb = Number((data.totalRssKb / 1024).toFixed(1));
-      const avgRssMb =
-        data.workerCount > 0 ? Number((totalRssMb / data.workerCount).toFixed(1)) : null;
-      const effectiveAvgMb = avgRssMb && avgRssMb >= 5 ? avgRssMb : 50;
-      const recommendedMaxChildren = Math.max(2, Math.floor(phpBudgetMb / effectiveAvgMb));
-      const confidence: TuningConfidence =
-        data.workerCount >= 2 && memory.totalMb !== null
-          ? 'high'
-          : data.poolCount > 0 && memory.totalMb !== null
-            ? 'medium'
-            : 'low';
+  const sortedPhpEntries = [...phpByVer.entries()].sort(([a], [b]) => a.localeCompare(b));
+  const totalPhpWeight = sortedPhpEntries.reduce(
+    (acc, [, data]) => acc + Math.max(1, data.poolCount || data.workerCount || 1),
+    0,
+  );
 
-      return {
-        version,
-        workerCount: data.workerCount,
-        totalRssMb,
-        avgRssMb,
-        poolCount: data.poolCount,
-        configuredMaxChildren: data.configuredMaxChildren,
-        maxChildrenHits: data.maxChildrenHits,
-        recommendedMaxChildren,
-        confidence,
-      };
+  let rawConfiguredPhpRamMb = 0;
+  const phpFloorDetails = new Map<string, { readonly floorRamMb: number; readonly floorExceeded: boolean }>();
+  const phpFpm: PhpVersionTuningSummary[] = sortedPhpEntries.map(([version, data]) => {
+    const totalRssMb = Number((data.totalRssKb / 1024).toFixed(1));
+    const avgRssMb =
+      data.workerCount > 0 ? Number((totalRssMb / data.workerCount).toFixed(1)) : null;
+    const effectiveAvgMb = avgRssMb && avgRssMb >= 5 ? avgRssMb : 50;
+    const effectivePools = Math.max(1, data.poolCount);
+    const weight = Math.max(1, data.poolCount || data.workerCount || 1);
+    const allocatedBudgetMb =
+      totalPhpWeight > 0
+        ? Math.max(1, Math.round((sharedPhpBudgetMb * weight) / totalPhpWeight))
+        : sharedPhpBudgetMb;
+    const perPoolCapacity = Math.floor(allocatedBudgetMb / (effectiveAvgMb * effectivePools));
+    const recommendedMaxChildren = Math.max(1, perPoolCapacity);
+    const recommendedTotalMaxChildren = recommendedMaxChildren * effectivePools;
+    const floorRamMb = Math.round(recommendedTotalMaxChildren * effectiveAvgMb);
+    phpFloorDetails.set(version, {
+      floorRamMb,
+      floorExceeded: floorRamMb > allocatedBudgetMb,
     });
+    rawConfiguredPhpRamMb += (data.configuredMaxChildren ?? data.workerCount) * effectiveAvgMb;
+    const confidence: TuningConfidence =
+      data.workerCount >= 2 && memory.totalMb !== null
+        ? 'high'
+        : data.poolCount > 0 && memory.totalMb !== null
+          ? 'medium'
+          : 'low';
+
+    return {
+      version,
+      workerCount: data.workerCount,
+      totalRssMb,
+      avgRssMb,
+      poolCount: data.poolCount,
+      configuredMaxChildren: data.configuredMaxChildren,
+      maxPoolMaxChildren: data.maxPoolMaxChildren,
+      maxChildrenHits: data.maxChildrenHits,
+      allocatedBudgetMb,
+      recommendedMaxChildren,
+      recommendedTotalMaxChildren,
+      confidence,
+    };
+  });
+
+  const totalConfiguredPhpRamMb = Math.round(rawConfiguredPhpRamMb);
+  const phpMemoryOvercommitted = totalConfiguredPhpRamMb > sharedPhpBudgetMb;
 
   // OOM events
   const oomEvents = (sections['OOM'] ?? [])
@@ -342,50 +509,74 @@ export function parseTuningAdvisorOutput(
     .filter((l) => l.length > 0);
 
   // NTP sync
-  let ntpSynchronized: boolean | null = null;
-  let timezone: string | null = null;
-  for (const raw of sections['TIME'] ?? []) {
-    const line = raw.trim();
-    if (!line || line === 'TIMEDATECTL_UNAVAILABLE') continue;
-    if (line.startsWith('NTPSynchronized=')) {
-      ntpSynchronized = line.slice('NTPSynchronized='.length).trim().toLowerCase() === 'yes';
-    } else if (line.startsWith('Timezone=')) {
-      timezone = line.slice('Timezone='.length).trim() || null;
-    } else if (/System clock synchronized:\s*(yes|no)/i.test(line)) {
-      ntpSynchronized = /yes/i.test(line);
-    } else if (/Time zone:\s*(\S+)/i.test(line)) {
-      const tzMatch = line.match(/Time zone:\s*(\S+)/i);
-      if (tzMatch?.[1]) timezone = tzMatch[1];
-    }
-  }
+  const timeSync = parseTimeSyncSection(sections['TIME'] ?? []);
 
   // Concrete recommendations
   const recommendations: TuningRecommendation[] = [];
 
   for (const php of phpFpm) {
+    const effectivePools = Math.max(1, php.poolCount);
+    const versionRecTotal = php.recommendedTotalMaxChildren ?? php.recommendedMaxChildren * effectivePools;
+    const maxPoolConfigured = php.maxPoolMaxChildren ?? php.configuredMaxChildren;
+    const floorInfo = phpFloorDetails.get(php.version);
+    const floorNote = floorInfo?.floorExceeded
+      ? ` Note: minimum floor of 1 worker/pool (${floorInfo.floorRamMb}MB across ${effectivePools} pool(s)) exceeds proportional allocatedBudget=${php.allocatedBudgetMb}MB.`
+      : '';
+
     if (php.maxChildrenHits > 0) {
       recommendations.push({
         area: 'php_fpm',
         severity: 'high',
-        current: `pm.max_children=${php.configuredMaxChildren ?? 'unknown'} (${php.maxChildrenHits} exhaustion hit(s) in php${php.version}-fpm.log)`,
-        recommended: `pm.max_children = ${php.recommendedMaxChildren} (budget=${phpBudgetMb}MB, avgRss=${php.avgRssMb ?? 50}MB)`,
+        current: `pm.max_children=${php.configuredMaxChildren ?? 'unknown'} total across ${effectivePools} pool(s)${maxPoolConfigured !== null ? ` (maxPool=${maxPoolConfigured})` : ''} (${php.maxChildrenHits} exhaustion hit(s) in php${php.version}-fpm.log)`,
+        recommended: `pm.max_children = ${php.recommendedMaxChildren} per pool (~${versionRecTotal} total across ${effectivePools} pool(s), allocatedBudget=${php.allocatedBudgetMb}MB of shared=${sharedPhpBudgetMb}MB, avgRss=${php.avgRssMb ?? 50}MB)`,
         confidence: php.confidence,
-        rationale: `PHP ${php.version} workers exhausted pm.max_children ${php.maxChildrenHits} time(s); tuning against observed worker RSS prevents 502/504 stalls without triggering OOM.`,
+        rationale: `PHP ${php.version} workers exhausted pm.max_children ${php.maxChildrenHits} time(s); tuning per-pool template limits against observed worker RSS and total pool count prevents 502/504 stalls without triggering OOM.${floorNote}`,
         guidance: `Update the HestiaCP PHP-FPM backend template under /usr/local/hestia/data/templates/web/php-fpm/ and rebuild domain configs with v-rebuild-web-domains <user>.`,
       });
     } else if (
-      php.configuredMaxChildren !== null &&
-      php.configuredMaxChildren > php.recommendedMaxChildren * 1.5
+      (php.configuredMaxChildren !== null && php.configuredMaxChildren > versionRecTotal * 1.5) ||
+      (maxPoolConfigured !== null && maxPoolConfigured > php.recommendedMaxChildren * 1.5)
     ) {
       recommendations.push({
         area: 'php_fpm',
         severity: 'medium',
-        current: `pm.max_children=${php.configuredMaxChildren} across ${php.poolCount} pool(s) for PHP ${php.version}`,
-        recommended: `pm.max_children <= ${php.recommendedMaxChildren} (with 20% RAM headroom)`,
+        current: `pm.max_children=${maxPoolConfigured ?? php.configuredMaxChildren} max/pool (${php.configuredMaxChildren} total across ${effectivePools} pool(s) for PHP ${php.version})`,
+        recommended: `pm.max_children <= ${php.recommendedMaxChildren} per pool (${versionRecTotal} total across ${effectivePools} pool(s) with RAM headroom)`,
         confidence: php.confidence,
-        rationale: `Configured pm.max_children (${php.configuredMaxChildren}) can exceed safe RAM capacity (${phpBudgetMb}MB PHP budget) during traffic spikes.`,
+        rationale: `Configured pm.max_children (${php.configuredMaxChildren} total across ${effectivePools} pool(s)) can exceed safe RAM capacity (${php.allocatedBudgetMb}MB allocated of ${sharedPhpBudgetMb}MB shared PHP budget) during traffic spikes.${floorNote}`,
         guidance: `Adjust pm.max_children in your HestiaCP PHP-FPM template and verify with php-fpm${php.version} -t.`,
       });
+    } else if (floorInfo?.floorExceeded) {
+      recommendations.push({
+        area: 'php_fpm',
+        severity: 'medium',
+        current: `poolCount=${effectivePools} for PHP ${php.version} with allocatedBudget=${php.allocatedBudgetMb}MB`,
+        recommended: `pm.max_children = ${php.recommendedMaxChildren} per pool (minimum floor requires ${floorInfo.floorRamMb}MB across ${effectivePools} pool(s))`,
+        confidence: php.confidence,
+        rationale: `Minimum floor of 1 worker per pool (${floorInfo.floorRamMb}MB) exceeds PHP ${php.version}'s proportional budget (${php.allocatedBudgetMb}MB of ${sharedPhpBudgetMb}MB shared PHP budget); consolidate pools or upgrade host RAM.`,
+        guidance: `Consolidate unused PHP ${php.version} domains/pools or increase host RAM.`,
+      });
+    }
+  }
+
+  if (phpMemoryOvercommitted) {
+    const existingPhpRecIdx = recommendations.findIndex((r) => r.area === 'php_fpm');
+    if (existingPhpRecIdx === -1) {
+      recommendations.push({
+        area: 'php_fpm',
+        severity: 'high',
+        current: `totalConfiguredPhpRam=${totalConfiguredPhpRamMb}MB across ${phpFpm.length} PHP version(s) exceeds sharedPhpBudget=${sharedPhpBudgetMb}MB`,
+        recommended: `Total configured PHP-FPM max RAM <= ${sharedPhpBudgetMb}MB (reduce pm.max_children proportionally across versions)`,
+        confidence: memory.totalMb !== null ? 'high' : 'low',
+        rationale: `Combined PHP-FPM configured worker RAM (${totalConfiguredPhpRamMb}MB) exceeds the shared host PHP budget (${sharedPhpBudgetMb}MB after MariaDB ${dbReserveMb}MB and OS ${osReserveMb}MB reserves), risking OOM under concurrent load.`,
+        guidance: 'Reduce pm.max_children in /usr/local/hestia/data/templates/web/php-fpm/ per version to fit allocatedBudgetMb and run v-rebuild-web-domains <user>.',
+      });
+    } else {
+      const existing = recommendations[existingPhpRecIdx]!;
+      recommendations[existingPhpRecIdx] = {
+        ...existing,
+        rationale: `${existing.rationale} Aggregate configured PHP RAM (${totalConfiguredPhpRamMb}MB) also exceeds shared PHP budget (${sharedPhpBudgetMb}MB).`,
+      };
     }
   }
 
@@ -439,21 +630,34 @@ export function parseTuningAdvisorOutput(
     });
   }
 
-  if (ntpSynchronized === false) {
+  if (timeSync.ntpSynchronized === false) {
     recommendations.push({
       area: 'ntp',
       severity: 'medium',
-      current: 'NTPSynchronized=no',
+      current: `NTPSynchronized=no${timeSync.ntpProvider ? ` (provider=${timeSync.ntpProvider})` : ''}`,
       recommended: 'Enable systemd-timesyncd or chrony NTP synchronization',
       confidence: 'high',
       rationale: 'Unsynchronized host clocks break TLS validation, TOTP/HMAC tokens, backup timestamps, and log correlation.',
       guidance: 'Run timedatectl set-ntp true or install chrony on the host.',
+    });
+  } else if (timeSync.clockOffsetMs !== null && Math.abs(timeSync.clockOffsetMs) > 500) {
+    recommendations.push({
+      area: 'ntp',
+      severity: 'medium',
+      current: `clockOffsetMs=${timeSync.clockOffsetMs}ms${timeSync.ntpProvider ? ` (${timeSync.ntpProvider})` : ''}`,
+      recommended: 'Clock offset < 100ms via healthy NTP upstream',
+      confidence: 'high',
+      rationale: 'Large host clock drift (>500ms) degrades TOTP/HMAC tokens, TLS, and cross-node log correlation.',
+      guidance: 'Check chronyc sources -v or timedatectl timesync-status and verify outbound UDP/123 reachability.',
     });
   }
 
   return {
     memory,
     phpFpm,
+    sharedPhpBudgetMb,
+    totalConfiguredPhpRamMb,
+    phpMemoryOvercommitted,
     mariadb: {
       configuredBufferPoolMb,
       recommendedBufferPoolMb,
@@ -466,10 +670,7 @@ export function parseTuningAdvisorOutput(
       recentEventsCount: oomEvents.length,
       recentEvents: oomEvents.slice(0, 10),
     },
-    timeSync: {
-      ntpSynchronized,
-      timezone,
-    },
+    timeSync,
     recommendations,
   };
 }
@@ -526,8 +727,14 @@ export function registerHostTuningAdvisorTool(
         if (versionDriftWarning) {
           textLines.push(`[VERSION DRIFT WARNING] ${versionDriftWarning}`);
         }
+        const timeExtra = [
+          parsed.timeSync.ntpProvider ? `provider=${parsed.timeSync.ntpProvider}` : '',
+          parsed.timeSync.clockOffsetMs !== null ? `offsetMs=${parsed.timeSync.clockOffsetMs}` : '',
+        ]
+          .filter(Boolean)
+          .join(', ');
         textLines.push(
-          `Host Tuning Advisor (${target.id}): ram=${parsed.memory.totalMb ?? 'unknown'}MB (avail=${parsed.memory.availableMb ?? 'unknown'}MB, swap=${parsed.memory.swapTotalMb ?? 'unknown'}MB, swappiness=${parsed.memory.swappiness ?? 'unknown'}), phpVersions=${parsed.phpFpm.length}, oom24h=${parsed.oom.recentEventsCount}, ntpSync=${String(parsed.timeSync.ntpSynchronized)}, recommendations=${parsed.recommendations.length}.`,
+          `Host Tuning Advisor (${target.id}): ram=${parsed.memory.totalMb ?? 'unknown'}MB (avail=${parsed.memory.availableMb ?? 'unknown'}MB, swap=${parsed.memory.swapTotalMb ?? 'unknown'}MB, swappiness=${parsed.memory.swappiness ?? 'unknown'}), phpVersions=${parsed.phpFpm.length}, sharedPhpBudget=${parsed.sharedPhpBudgetMb}MB, configuredPhpRam=${parsed.totalConfiguredPhpRamMb}MB, phpOvercommitted=${String(parsed.phpMemoryOvercommitted)}, oom24h=${parsed.oom.recentEventsCount}, ntpSync=${String(parsed.timeSync.ntpSynchronized)}${timeExtra ? ` (${timeExtra})` : ''}, recommendations=${parsed.recommendations.length}.`,
         );
         if (parsed.recommendations.length > 0) {
           const recText = parsed.recommendations

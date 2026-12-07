@@ -11,6 +11,7 @@ export const STATIC_HEALTH_CHECK_IDS = [
   'hestia_bin_list',
   'toolkit_hold_state',
   'toolkit_version_hold',
+  'toolkit_checkout_state',
   'host_resources',
   'exim_queue_count',
   'exim_queue_summary',

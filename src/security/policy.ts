@@ -94,12 +94,45 @@ const WHOLE_ACCOUNT_MUTATION_COMMANDS = new Set<string>([
   'v-backup-user-restic',
   'v-restore-user-restic',
   'v-restore-user-full-restic',
+  'v-suspend-web-domains',
+  'v-unsuspend-web-domains',
+  'v-delete-web-domains',
+  'v-suspend-mail-domains',
+  'v-unsuspend-mail-domains',
+  'v-delete-mail-domains',
+  'v-suspend-dns-domains',
+  'v-unsuspend-dns-domains',
+  'v-delete-dns-domains',
+  'v-suspend-databases',
+  'v-unsuspend-databases',
+  'v-delete-databases',
 ]);
 
 const GLOBAL_ALL_USERS_MUTATION_COMMANDS = new Set<string>([
   'v-backup-users',
   'v-backup-users-restic',
   'v-rebuild-users',
+  'v-delete-remote-dns-domains',
+]);
+
+const CROSS_USER_OWNERSHIP_MUTATION_COMMANDS = new Set<string>([
+  'v-change-domain-owner',
+  'v-change-database-owner',
+  'v-change-sys-ip-owner',
+]);
+
+const OPTIONAL_USER_GLOBAL_MUTATION_COMMANDS = new Set<string>([
+  'v-update-user-counters',
+  'v-update-user-stats',
+]);
+
+const GLOBAL_SCOPED_READ_DENY_COMMANDS = new Set<string>([
+  'v-search-object',
+  'v-list-users-stats',
+]);
+
+const DOMAIN_SCOPED_READ_DENY_COMMANDS = new Set<string>([
+  'v-search-user-object',
 ]);
 
 const DOMAIN_COLLECTION_LIST_COMMANDS = new Set<string>([
@@ -202,8 +235,9 @@ export function evaluateSubjectScope(input: {
   readonly users?: readonly string[];
   readonly domains?: readonly string[];
   readonly globalAllUsers?: boolean;
+  readonly wholeAccount?: boolean;
 }): Extract<PolicyDecision, { readonly allowed: false }> | undefined {
-  const { target, commandName, risk, users, domains, globalAllUsers } = input;
+  const { target, commandName, risk, users, domains, globalAllUsers, wholeAccount } = input;
   const { policy } = target;
   const hasUserScope = hasActiveUserScope(policy);
   const hasDomainScope = hasActiveDomainScope(policy);
@@ -217,6 +251,13 @@ export function evaluateSubjectScope(input: {
   }
 
   const isMutation = risk !== 'read';
+  if (wholeAccount && hasDomainScope && isMutation) {
+    return {
+      allowed: false,
+      reasonCode: 'SCOPE_DENIED',
+      reason: `Whole-account mutation "${commandName}" denied on target "${target.id}" when allowedDomains scope is active.`,
+    };
+  }
   if (users && hasUserScope) {
     for (const user of users) {
       const check = isUserAllowedByScope(policy, user, isMutation);
@@ -314,11 +355,11 @@ function evaluateTargetScope(
     return undefined;
   }
 
-  if (hasUserScope && command.name === 'v-change-domain-owner') {
+  if (hasUserScope && CROSS_USER_OWNERSHIP_MUTATION_COMMANDS.has(command.name)) {
     return {
       allowed: false,
       reasonCode: 'SCOPE_DENIED',
-      reason: `Command "${command.name}" denied on target "${target.id}": changing domain owner resolves the source owner internally and is not permitted when user scope restrictions are active.`,
+      reason: `Command "${command.name}" denied on target "${target.id}": changing ownership resolves the source owner internally and is not permitted when user scope restrictions are active.`,
       command,
     };
   }
@@ -336,6 +377,23 @@ function evaluateTargetScope(
     };
   }
 
+  if (hasDomainScope && command.risk !== 'read') {
+    const hasScopedDomainArg = validatedArgs.some(
+      (arg) =>
+        arg.rawValue.trim().length > 0 &&
+        arg.spec.type === 'domain' &&
+        DOMAIN_SCOPE_ARG_NAMES.has(arg.spec.name.toUpperCase()),
+    );
+    if (!hasScopedDomainArg) {
+      return {
+        allowed: false,
+        reasonCode: 'SCOPE_DENIED',
+        reason: `Mutation "${command.name}" without a scoped domain argument is denied on target "${target.id}" when allowedDomains scope is active.`,
+        command,
+      };
+    }
+  }
+
   if (
     (hasUserScope || hasDomainScope) &&
     command.risk !== 'read' &&
@@ -345,6 +403,52 @@ function evaluateTargetScope(
       allowed: false,
       reasonCode: 'SCOPE_DENIED',
       reason: `Global all-users mutation "${command.name}" denied on target "${target.id}" when user or domain scope restrictions are active.`,
+      command,
+    };
+  }
+
+  if (
+    (hasUserScope || hasDomainScope) &&
+    command.risk !== 'read' &&
+    OPTIONAL_USER_GLOBAL_MUTATION_COMMANDS.has(command.name)
+  ) {
+    const hasUserArg = validatedArgs.some(
+      (arg) =>
+        arg.rawValue.trim().length > 0 &&
+        (arg.spec.type === 'user' || USER_SCOPE_ARG_NAMES.has(arg.spec.name.toUpperCase())),
+    );
+    if (!hasUserArg) {
+      return {
+        allowed: false,
+        reasonCode: 'SCOPE_DENIED',
+        reason: `Global "${command.name}" invocation without a USER argument is denied on target "${target.id}" when user or domain scope restrictions are active.`,
+        command,
+      };
+    }
+  }
+
+  if (
+    (hasUserScope || hasDomainScope) &&
+    command.risk === 'read' &&
+    GLOBAL_SCOPED_READ_DENY_COMMANDS.has(command.name)
+  ) {
+    return {
+      allowed: false,
+      reasonCode: 'SCOPE_DENIED',
+      reason: `Global read command "${command.name}" denied on target "${target.id}" when user or domain scope restrictions are active.`,
+      command,
+    };
+  }
+
+  if (
+    hasDomainScope &&
+    command.risk === 'read' &&
+    DOMAIN_SCOPED_READ_DENY_COMMANDS.has(command.name)
+  ) {
+    return {
+      allowed: false,
+      reasonCode: 'SCOPE_DENIED',
+      reason: `User-wide search command "${command.name}" denied on target "${target.id}" when allowedDomains scope is active.`,
       command,
     };
   }

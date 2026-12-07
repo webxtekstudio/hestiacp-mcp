@@ -18,6 +18,7 @@ import {
   validateToolkitGitRef,
 } from '../../transport/ssh/host-commands.js';
 import { OPS_PROBE_IDS, registerOpsProbes } from '../../transport/ssh/ops-probes.js';
+import { getCurrentAbortSignal, runWithAbortSignal } from '../../transport/ssh/semaphore.js';
 import { HOST_TOOLKIT_MANAGE_ACTIONS } from '../../transport/types.js';
 import type { HestiaExecutor } from '../executor.js';
 import { executeHostMutationWithGates } from '../host-ops.js';
@@ -29,7 +30,7 @@ import {
   wrapUntrustedOutput,
 } from '../shared.js';
 import type { ToolkitScriptName } from './catalog.js';
-import { detectToolkitCapabilities } from './detect.js';
+import { detectToolkitCapabilities, type ToolkitDetectionResult } from './detect.js';
 
 registerOpsProbes();
 
@@ -121,6 +122,10 @@ async function executeCheckedToolkitScript(options: {
   readonly supportsJson?: boolean;
   readonly allowedExitCodes?: readonly number[];
   readonly classifyExitCode?: (exitCode: number) => string | undefined;
+  readonly requireCapability?: (
+    detection: ToolkitDetectionResult,
+    targetId: string,
+  ) => CallToolResult | undefined;
 }): Promise<CallToolResult> {
   const {
     executor,
@@ -132,6 +137,7 @@ async function executeCheckedToolkitScript(options: {
     supportsJson = false,
     allowedExitCodes,
     classifyExitCode,
+    requireCapability,
   } = options;
   const resolved = await executor.resolveTargetTransport(targetId, scriptName);
   if (!resolved.ok) {
@@ -178,6 +184,13 @@ async function executeCheckedToolkitScript(options: {
         },
         isError: true,
       };
+    }
+
+    if (requireCapability) {
+      const capError = requireCapability(detection, target.id);
+      if (capError) {
+        return capError;
+      }
     }
 
     await reportToolProgress(ctx, 0, 1, `Running ${scriptName} on target ${target.id}`, secrets);
@@ -282,6 +295,25 @@ export function registerUsefulTools(
           `HestiaCP Version: ${detection.hestiaVersion ?? 'unknown'}`,
           `Installed Toolkit Scripts (${detection.installedScripts.length}): ${detection.installedScripts.join(', ') || 'none'}`,
           `Toolkit Version Hold: ${detection.toolkitHoldState.held ? `HELD (${detection.toolkitHoldState.heldVersion} vs ${detection.toolkitHoldState.supportedVersion ?? 'unknown'})` : 'none'}`,
+          ...(detection.toolkitRepoPath !== undefined
+            ? [
+                `Toolkit Repo Checkout: ${detection.toolkitRepoPath} (HEAD=${detection.toolkitGitHead ?? 'unknown'}, manifest=${detection.hasToolkitManifest ? 'yes' : 'no'})`,
+              ]
+            : detection.hasToolkitManifest !== undefined
+              ? [
+                  `Toolkit Repo Checkout: none (manifest=${detection.hasToolkitManifest ? 'yes' : 'no'})`,
+                ]
+              : []),
+          ...(detection.cronFilePresent !== undefined
+            ? [
+                `Toolkit Cron File (/etc/cron.d/hestiacp-custom): ${detection.cronFilePresent ? 'present' : 'absent'}`,
+              ]
+            : []),
+          ...(detection.installedHooks !== undefined
+            ? [
+                `Installed Backup Hooks (${detection.installedHooks.length}): ${detection.installedHooks.join(', ') || 'none'}`,
+              ]
+            : []),
           ...(detection.note ? [`Note: ${detection.note}`] : []),
         ];
 
@@ -434,7 +466,7 @@ export function registerUsefulTools(
     {
       title: 'Run System Report (Toolkit)',
       description:
-        'Run the companion toolkit v-system-report script over SSH for a broad single-shot host and panel summary (if webxtekstudio/hestiacp-toolkit is installed). Use when you want the toolkit native full-host text report; prefer hestia_get_system_overview for basic panel metadata without the toolkit, or hestia_deep_host_diagnostics for structured kernel, PSI, inode, and OOM telemetry. Returns { ok, targetId, transport, command, exitCode, rawOutput, truncated, durationMs }.',
+        'Run the companion toolkit v-system-report --no-email script over SSH for a broad single-shot host and panel summary with email sending suppressed (if webxtekstudio/hestiacp-toolkit is installed). Use when you want the toolkit native full-host text report; prefer hestia_get_system_overview for basic panel metadata without the toolkit, or hestia_deep_host_diagnostics for structured kernel, PSI, inode, and OOM telemetry. Returns { ok, targetId, transport, command, exitCode, rawOutput, truncated, durationMs }.',
       inputSchema: z.object({
         targetId: targetIdField,
       }),
@@ -446,8 +478,32 @@ export function registerUsefulTools(
         ctx,
         targetId,
         scriptName: 'v-system-report',
-        args: [],
+        args: ['--no-email'],
         longRunning: true,
+        requireCapability: (detection, resolvedTargetId) => {
+          if (detection.systemReportNoEmailSupported === true) {
+            return undefined;
+          }
+          const detail =
+            detection.systemReportNoEmailSupported === false
+              ? 'Installed v-system-report does not support --no-email and would send email by default.'
+              : 'Unable to verify that installed v-system-report supports --no-email.';
+          const reason = `${detail} Upgrade webxtekstudio/hestiacp-toolkit (>= v1.1.2) on target "${resolvedTargetId}" before running hestia_system_report.`;
+          return {
+            content: [{ type: 'text', text: reason }],
+            structuredContent: {
+              ok: false,
+              targetId: resolvedTargetId,
+              script: 'v-system-report',
+              reasonCode: 'TOOLKIT_UPGRADE_REQUIRED',
+              reason,
+              ...(detection.systemReportNoEmailSupported !== undefined
+                ? { systemReportNoEmailSupported: detection.systemReportNoEmailSupported }
+                : {}),
+            },
+            isError: true,
+          };
+        },
       }),
   );
 
@@ -1562,8 +1618,8 @@ export function registerUsefulMutationTools(
         }
 
         const rawEnvRef = process.env.HESTIACP_TOOLKIT_GIT_REF?.trim();
-        if (rawEnvRef && rawEnvRef.length > 0 && validatedRef !== undefined) {
-          let validatedEnvRef: string;
+        let validatedEnvRef: string | undefined;
+        if (rawEnvRef && rawEnvRef.length > 0) {
           try {
             validatedEnvRef = validateToolkitGitRef(rawEnvRef);
           } catch (err) {
@@ -1571,7 +1627,7 @@ export function registerUsefulMutationTools(
               err instanceof Error ? err.message : 'Invalid HESTIACP_TOOLKIT_GIT_REF.',
             );
           }
-          if (validatedRef !== validatedEnvRef) {
+          if (validatedRef !== undefined && validatedRef !== validatedEnvRef) {
             const reason = `Requested toolkit ref "${validatedRef}" conflicts with operator-pinned HESTIACP_TOOLKIT_GIT_REF ("${validatedEnvRef}").`;
             return {
               content: [{ type: 'text', text: reason }],
@@ -1584,6 +1640,98 @@ export function registerUsefulMutationTools(
               },
               isError: true,
             };
+          }
+        }
+
+        let resolvedSha: string | undefined;
+        if (action === 'install' || action === 'update') {
+          const effectiveRef = validatedEnvRef ?? validatedRef;
+          if (effectiveRef !== undefined && /^[0-9a-f]{40}$/i.test(effectiveRef)) {
+            resolvedSha = effectiveRef.toLowerCase();
+          } else {
+            const effectiveSignal =
+              ctx?.mcpReq?.signal ??
+              (ctx as { signal?: AbortSignal } | undefined)?.signal ??
+              getCurrentAbortSignal();
+            const preResolved = await executor.resolveTargetTransport(
+              targetId,
+              'hestia_toolkit_manage',
+              effectiveSignal,
+            );
+            if (
+              preResolved.ok &&
+              preResolved.target.policy.allowWrite &&
+              preResolved.target.policy.allowSystem &&
+              preResolved.target.transport === 'ssh' &&
+              preResolved.target.sshExecMode !== 'sudo'
+            ) {
+              const { target, transport, secrets } = preResolved;
+              if (!transport.executeHostRead) {
+                const reason =
+                  'Unable to resolve toolkit git ref to an immutable 40-character commit SHA (executeHostRead unavailable). Supply an explicit 40-character commit SHA in ref.';
+                return {
+                  content: [{ type: 'text', text: reason }],
+                  structuredContent: {
+                    ok: false,
+                    targetId: target.id,
+                    reasonCode: 'TOOLKIT_REF_RESOLUTION_FAILED',
+                    reason,
+                    repositoryUrl: HESTIACP_TOOLKIT_REPO_URL,
+                    installDir: HESTIACP_TOOLKIT_INSTALL_DIR,
+                  },
+                  isError: true,
+                };
+              }
+              try {
+                const res = await runWithAbortSignal(effectiveSignal, () =>
+                  transport.executeHostRead!({
+                    kind: 'toolkit_resolve_ref',
+                    targetId: target.id,
+                    ...(effectiveRef !== undefined ? { ref: effectiveRef } : {}),
+                    timeoutMs: target.policy.timeoutMs,
+                    maxOutputBytes: 4_096,
+                  }),
+                );
+                const shaMatch = res.ok
+                  ? res.stdout.match(/TOOLKIT_RESOLVED_SHA=([0-9a-f]{40})/i)
+                  : null;
+                if (!shaMatch?.[1]) {
+                  const detail = redactText(
+                    res.stderr.trim() || `exit=${res.exitCode}`,
+                    secrets,
+                  );
+                  const reason = `Failed to resolve toolkit ref "${effectiveRef ?? 'HEAD'}" to a concrete 40-character commit SHA (${detail}). Supply an explicit 40-character commit SHA in ref.`;
+                  return {
+                    content: [{ type: 'text', text: reason }],
+                    structuredContent: {
+                      ok: false,
+                      targetId: target.id,
+                      reasonCode: 'TOOLKIT_REF_RESOLUTION_FAILED',
+                      reason,
+                      repositoryUrl: HESTIACP_TOOLKIT_REPO_URL,
+                      installDir: HESTIACP_TOOLKIT_INSTALL_DIR,
+                    },
+                    isError: true,
+                  };
+                }
+                resolvedSha = shaMatch[1].toLowerCase();
+              } catch (err) {
+                const detail = redactError(err, secrets);
+                const reason = `Failed to resolve toolkit ref "${effectiveRef ?? 'HEAD'}" to a concrete 40-character commit SHA (${detail}).`;
+                return {
+                  content: [{ type: 'text', text: reason }],
+                  structuredContent: {
+                    ok: false,
+                    targetId: target.id,
+                    reasonCode: 'TOOLKIT_REF_RESOLUTION_FAILED',
+                    reason,
+                    repositoryUrl: HESTIACP_TOOLKIT_REPO_URL,
+                    installDir: HESTIACP_TOOLKIT_INSTALL_DIR,
+                  },
+                  isError: true,
+                };
+              }
+            }
           }
         }
 
@@ -1604,20 +1752,35 @@ export function registerUsefulMutationTools(
             action,
             setupCrons ? 'setup-crons' : 'no-crons',
             ...(validatedRef !== undefined ? [`ref=${validatedRef}`] : []),
+            ...(resolvedSha !== undefined ? [`sha=${resolvedSha}`] : []),
           ],
-          checkTargetUnsupported: (target) =>
-            !target.policy.allowWrite
-              ? {
-                  reasonCode: 'RISK_NOT_ALLOWED',
-                  reason: `hestia_toolkit_manage requires allowWrite=true on target "${target.id}".`,
-                }
-              : undefined,
+          checkTargetUnsupported: (target) => {
+            if (!target.policy.allowWrite) {
+              return {
+                reasonCode: 'RISK_NOT_ALLOWED',
+                reason: `hestia_toolkit_manage requires allowWrite=true on target "${target.id}".`,
+              };
+            }
+            if (
+              target.transport === 'ssh' &&
+              target.sshExecMode === 'sudo' &&
+              (action === 'install' || action === 'update')
+            ) {
+              return {
+                reasonCode: 'SUDO_LITERAL_UNSUPPORTED',
+                reason: `hestia_toolkit_manage action="${action}" is unsupported in SSH sudo mode because literal sudoers rules cannot authorize arbitrary git clone/fetch/checkout or install.sh runs. Use HESTIACP_SSH_EXEC_MODE=direct or manage installation manually on the host.`,
+              };
+            }
+            return undefined;
+          },
           buildRequest: (target) => ({
             kind: 'toolkit_manage',
             targetId: target.id,
             action,
             ...(setupCrons !== undefined ? { setupCrons } : {}),
             ...(validatedRef !== undefined ? { ref: validatedRef } : {}),
+            ...(resolvedSha !== undefined ? { resolvedSha } : {}),
+            ...(target.transport === 'ssh' ? { binDir: target.binDir } : {}),
             timeoutMs: target.policy.longRunningTimeoutMs,
             maxOutputBytes: target.policy.maxOutputBytes,
           }),
@@ -1625,6 +1788,72 @@ export function registerUsefulMutationTools(
             const combined = `${stdout}\n${stderr}`;
             if (combined.includes('GIT_REQUIRED')) {
               return { reasonCode: 'GIT_REQUIRED', reason: 'git binary is not installed on target host.' };
+            }
+            if (combined.includes('SHA256SUM_REQUIRED')) {
+              return {
+                reasonCode: 'SHA256SUM_REQUIRED',
+                reason: 'sha256sum binary is not installed on target host.',
+              };
+            }
+            if (combined.includes('TOOLKIT_SYMLINK_REFUSED')) {
+              return {
+                reasonCode: 'TOOLKIT_SYMLINK_REFUSED',
+                reason: 'Refused to operate on a symlinked toolkit directory, manifest, lock file, or installed artifact.',
+              };
+            }
+            if (combined.includes('TOOLKIT_OWNERSHIP_UNSAFE')) {
+              return {
+                reasonCode: 'TOOLKIT_OWNERSHIP_UNSAFE',
+                reason: `${HESTIACP_TOOLKIT_INSTALL_DIR} has unsafe directory ownership.`,
+              };
+            }
+            if (combined.includes('TOOLKIT_PERMISSIONS_UNSAFE')) {
+              return {
+                reasonCode: 'TOOLKIT_PERMISSIONS_UNSAFE',
+                reason: `${HESTIACP_TOOLKIT_INSTALL_DIR} has unsafe group or world writable permissions.`,
+              };
+            }
+            if (combined.includes('TOOLKIT_INVALID_HESTIA_ROOT')) {
+              return {
+                reasonCode: 'TOOLKIT_INVALID_HESTIA_ROOT',
+                reason: 'Resolved HestiaCP root directory is invalid or unsafe.',
+              };
+            }
+            if (combined.includes('TOOLKIT_MANIFEST_DUPLICATE_DEST')) {
+              return {
+                reasonCode: 'TOOLKIT_MANIFEST_DUPLICATE_DEST',
+                reason: 'toolkit-manifest.json contains duplicate destRelativeToHestia entries.',
+              };
+            }
+            if (combined.includes('TOOLKIT_MANIFEST_INVALID_ENTRY')) {
+              return {
+                reasonCode: 'TOOLKIT_MANIFEST_INVALID_ENTRY',
+                reason: 'toolkit-manifest.json failed schemaVersion, executable/optional, or entry validation.',
+              };
+            }
+            if (combined.includes('TOOLKIT_HEAD_PIN_MISMATCH')) {
+              return {
+                reasonCode: 'TOOLKIT_HEAD_PIN_MISMATCH',
+                reason: `${HESTIACP_TOOLKIT_INSTALL_DIR} HEAD commit does not match the effective pinned ref.`,
+              };
+            }
+            if (combined.includes('TOOLKIT_SHA_REQUIRED')) {
+              return {
+                reasonCode: 'TOOLKIT_SHA_REQUIRED',
+                reason: 'A concrete 40-character commit SHA is required for toolkit install/update.',
+              };
+            }
+            if (combined.includes('TOOLKIT_REF_RESOLUTION_FAILED')) {
+              return {
+                reasonCode: 'TOOLKIT_REF_RESOLUTION_FAILED',
+                reason: 'Failed to resolve toolkit ref to a 40-character commit SHA.',
+              };
+            }
+            if (combined.includes('TOOLKIT_FIND_FAILED')) {
+              return {
+                reasonCode: 'TOOLKIT_FIND_FAILED',
+                reason: 'Failed while scanning toolkit repository or installed HestiaCP directories.',
+              };
             }
             if (combined.includes('TOOLKIT_ALREADY_INSTALLED')) {
               return {
@@ -1671,19 +1900,25 @@ export function registerUsefulMutationTools(
             if (combined.includes('TOOLKIT_MISSING_INSTALLED_SCRIPT')) {
               return {
                 reasonCode: 'TOOLKIT_MISSING_INSTALLED_SCRIPT',
-                reason: 'One or more companion toolkit scripts from the repository are missing or symlinked in /usr/local/hestia/bin.',
+                reason: 'One or more mandatory companion toolkit artifacts from the repository or manifest are missing under $HESTIA.',
               };
             }
             if (combined.includes('TOOLKIT_CHECKSUM_MISMATCH')) {
               return {
                 reasonCode: 'TOOLKIT_CHECKSUM_MISMATCH',
-                reason: 'SHA-256 checksum mismatch between installed /usr/local/hestia/bin/v-* script and repository source.',
+                reason: 'SHA-256 checksum or executable bit mismatch between manifest, repository source, or installed artifact under $HESTIA.',
               };
             }
             if (combined.includes('TOOLKIT_ZERO_FILES_VERIFIED')) {
               return {
                 reasonCode: 'TOOLKIT_ZERO_FILES_VERIFIED',
                 reason: 'Zero companion toolkit scripts were verified during verify_integrity.',
+              };
+            }
+            if (combined.includes('TOOLKIT_LOCK_BUSY')) {
+              return {
+                reasonCode: 'TOOLKIT_LOCK_BUSY',
+                reason: 'Another toolkit install or update process currently holds the installer lock; retry later.',
               };
             }
             return undefined;
@@ -1695,6 +1930,7 @@ export function registerUsefulMutationTools(
             ...result,
             structuredContent: {
               ...result.structuredContent,
+              ...(resolvedSha !== undefined ? { resolvedSha } : {}),
               repositoryUrl: HESTIACP_TOOLKIT_REPO_URL,
               installDir: HESTIACP_TOOLKIT_INSTALL_DIR,
             },

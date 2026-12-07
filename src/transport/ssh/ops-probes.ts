@@ -266,6 +266,7 @@ function buildTuningAdvisorCommand(
   const headBin = resolveProbeBinary(profile, 'head');
   const duBin = resolveProbeBinary(profile, 'du');
   const sysctlBin = resolveProbeBinary(profile, 'sysctl');
+  const systemctlBin = resolveProbeBinary(profile, 'systemctl');
   const journalctlBin = resolveProbeBinary(profile, 'journalctl');
   const timedatectlBin = resolveProbeBinary(profile, 'timedatectl');
   const mariadbAdminBin = resolveProbeBinary(profile, 'mariadb-admin');
@@ -305,7 +306,7 @@ function buildTuningAdvisorCommand(
     `${psBin} -eo rss=,comm= 2>/dev/null | awk '/php-fpm/ { sum[$2]+=$1; cnt[$2]++ } END { for (k in cnt) printf "%s|%d|%d\\n", k, cnt[k], sum[k] }' || true`,
     "echo '---PHP_POOLS---'",
     'for d in /etc/php/*/fpm/pool.d; do [ -d "$d" ] || continue; ver=$(basename "$(dirname "$(dirname "$d")")"); cnt=$(ls -1 "$d"/*.conf 2>/dev/null | wc -l || echo 0); printf "VERSION_POOLS|%s|%s\\n" "$ver" "$cnt"; done',
-    `${grepBin} -H -E '^(pm|pm\\.max_children)[[:space:]]*=' /etc/php/*/fpm/pool.d/*.conf 2>/dev/null | ${headBin} -n 60 || true`,
+    `${grepBin} -H -E '^[[:space:]]*pm\\.max_children[[:space:]]*=' /etc/php/*/fpm/pool.d/*.conf 2>/dev/null | ${headBin} -n 500 || true`,
     "echo '---PHP_LOG_HITS---'",
     phpLogHitsExpr,
     "echo '---MARIADB_CONFIG---'",
@@ -320,6 +321,12 @@ function buildTuningAdvisorCommand(
     `(${journalCmd} -k --since '24 hours ago' --no-pager 2>/dev/null | ${grepBin} -iE 'out of memory|killed process|oom-killer' | ${tailBin} -n 15 || true)`,
     "echo '---TIME---'",
     `(${timedatectlBin} show -p NTPSynchronized -p Timezone 2>/dev/null || ${timedatectlBin} status 2>/dev/null | ${headBin} -n 12 || echo 'TIMEDATECTL_UNAVAILABLE')`,
+    `(${timedatectlBin} show -p NTP 2>/dev/null || true)`,
+    `for u in chrony systemd-timesyncd ntpsec ntp ntpd; do st=$(${systemctlBin} is-active "$u" 2>/dev/null || true); if [ "$st" = "active" ]; then printf 'NTP_UNIT=%s\\n' "$u"; break; fi; done`,
+    "echo '__CHRONY_TRACKING__'",
+    `(chronyc tracking 2>/dev/null | ${headBin} -n 20 || true)`,
+    "echo '__TIMESYNC_STATUS__'",
+    `(${timedatectlBin} timesync-status 2>/dev/null | ${headBin} -n 20 || true)`,
   ].join('; ');
 }
 

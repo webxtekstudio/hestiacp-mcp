@@ -1,5 +1,7 @@
 import type { CallToolResult, McpServer, ToolAnnotations } from '@modelcontextprotocol/server';
 import { z } from 'zod';
+import type { TargetConfig } from '../config/env.js';
+import type { HestiaTransport } from '../transport/types.js';
 import { getHestiaExitCode } from '../catalog/exit-codes.js';
 import { TOOL_OUTPUT_SCHEMAS } from '../protocol/output-schemas.js';
 import {
@@ -200,6 +202,95 @@ function stripSensitiveSslFields(
 }
 
 /**
+ * Enforces allowedDomains and domain-owner user scope fail-closed before reading domain logs.
+ */
+export async function enforceDomainLogScope(options: {
+  readonly target: TargetConfig;
+  readonly transport: HestiaTransport;
+  readonly domain: string;
+  readonly logContextLabel: string;
+  readonly logId?: string;
+}): Promise<CallToolResult | undefined> {
+  const { target, transport, domain, logContextLabel, logId } = options;
+
+  if (
+    target.policy.allowedDomains !== undefined &&
+    !isDomainAllowedByScope(domain, target.policy.allowedDomains)
+  ) {
+    const reason = `Domain "${domain}" is outside allowedDomains scope on target "${target.id}".`;
+    return {
+      content: [{ type: 'text', text: reason }],
+      structuredContent: {
+        ok: false,
+        targetId: target.id,
+        ...(logId !== undefined ? { logId } : {}),
+        domain,
+        reasonCode: 'SCOPE_DENIED',
+        reason,
+      },
+      isError: true,
+    };
+  }
+
+  if (
+    transport.kind === 'ssh' &&
+    hasActiveUserScope(target.policy) &&
+    (target.policy.allowedUsers !== undefined || target.policy.deniedUsers !== undefined)
+  ) {
+    let resolvedOwner: string | undefined;
+    try {
+      const ownerRes = await executeCatalogRead({
+        transport,
+        target,
+        commandName: 'v-search-domain-owner',
+        args: [domain, 'web'],
+      });
+      const candidateOwner = ownerRes.stdout.trim().split(/\s+/)[0] ?? '';
+      const ownerCheck = validateArgValue('user', candidateOwner);
+      if (ownerRes.ok && ownerCheck.ok) {
+        resolvedOwner = ownerCheck.value;
+      }
+    } catch {
+      resolvedOwner = undefined;
+    }
+
+    if (!resolvedOwner) {
+      const reason = `Unable to verify owner of domain "${domain}" for ${logContextLabel} against user scope on target "${target.id}".`;
+      return {
+        content: [{ type: 'text', text: reason }],
+        structuredContent: {
+          ok: false,
+          targetId: target.id,
+          ...(logId !== undefined ? { logId } : {}),
+          domain,
+          reasonCode: 'SCOPE_DENIED',
+          reason,
+        },
+        isError: true,
+      };
+    }
+
+    const userAllowed = isUserAllowedByScope(target.policy, resolvedOwner, false);
+    if (!userAllowed.ok) {
+      return {
+        content: [{ type: 'text', text: userAllowed.reason }],
+        structuredContent: {
+          ok: false,
+          targetId: target.id,
+          ...(logId !== undefined ? { logId } : {}),
+          domain,
+          reasonCode: 'SCOPE_DENIED',
+          reason: userAllowed.reason,
+        },
+        isError: true,
+      };
+    }
+  }
+
+  return undefined;
+}
+
+/**
  * Registers read-only SSH/API diagnostic tools for log tailing, Exim queue inspection,
  * host health snapshots, and SSL expiry auditing.
  */
@@ -292,80 +383,16 @@ export function registerDiagnosticTools(
         };
       }
 
-      if (
-        validatedDomain !== undefined &&
-        target.policy.allowedDomains !== undefined &&
-        !isDomainAllowedByScope(validatedDomain, target.policy.allowedDomains)
-      ) {
-        const reason = `Domain "${validatedDomain}" is outside allowedDomains scope on target "${target.id}".`;
-        return {
-          content: [{ type: 'text', text: reason }],
-          structuredContent: {
-            ok: false,
-            targetId: target.id,
-            logId,
-            domain: validatedDomain,
-            reasonCode: 'SCOPE_DENIED',
-            reason,
-          },
-          isError: true,
-        };
-      }
-
-      if (
-        transport.kind === 'ssh' &&
-        (logId === 'domain-access' || logId === 'domain-error') &&
-        validatedDomain !== undefined &&
-        hasActiveUserScope(target.policy) &&
-        (target.policy.allowedUsers !== undefined || target.policy.deniedUsers !== undefined)
-      ) {
-        let resolvedOwner: string | undefined;
-        try {
-          const ownerRes = await executeCatalogRead({
-            transport,
-            target,
-            commandName: 'v-search-domain-owner',
-            args: [validatedDomain, 'web'],
-          });
-          const candidateOwner = ownerRes.stdout.trim().split(/\s+/)[0] ?? '';
-          const ownerCheck = validateArgValue('user', candidateOwner);
-          if (ownerRes.ok && ownerCheck.ok) {
-            resolvedOwner = ownerCheck.value;
-          }
-        } catch {
-          resolvedOwner = undefined;
-        }
-
-        if (!resolvedOwner) {
-          const reason = `Unable to verify owner of domain "${validatedDomain}" against user scope on target "${target.id}".`;
-          return {
-            content: [{ type: 'text', text: reason }],
-            structuredContent: {
-              ok: false,
-              targetId: target.id,
-              logId,
-              domain: validatedDomain,
-              reasonCode: 'SCOPE_DENIED',
-              reason,
-            },
-            isError: true,
-          };
-        }
-
-        const userAllowed = isUserAllowedByScope(target.policy, resolvedOwner, false);
-        if (!userAllowed.ok) {
-          return {
-            content: [{ type: 'text', text: userAllowed.reason }],
-            structuredContent: {
-              ok: false,
-              targetId: target.id,
-              logId,
-              domain: validatedDomain,
-              reasonCode: 'SCOPE_DENIED',
-              reason: userAllowed.reason,
-            },
-            isError: true,
-          };
+      if (validatedDomain !== undefined) {
+        const domainScopeDenied = await enforceDomainLogScope({
+          target,
+          transport,
+          domain: validatedDomain,
+          logContextLabel: `${logId} log inspection`,
+          logId,
+        });
+        if (domainScopeDenied) {
+          return domainScopeDenied;
         }
       }
 

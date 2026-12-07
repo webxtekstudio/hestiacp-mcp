@@ -52,7 +52,7 @@ describe('MCP Resources, Prompts, and 3-layer hestia_get_guide', () => {
     }
   });
 
-  it('exposes 22 non-overlay resources (19 static/knowledge + 3 ui:// apps), 1 overlay guide, 1 template, hestia_get_guide, and 13 operational prompts', async () => {
+  it('exposes 22 non-overlay resources (19 static/knowledge + 3 ui:// apps), 1 overlay guide, 1 template, hestia_get_guide, and 14 operational prompts', async () => {
     const dir = mkdtempSync(path.join(tmpdir(), 'hestia-res-overlay-'));
     dirs.push(dir);
     mkdirSync(path.join(dir, 'knowledge'));
@@ -185,7 +185,7 @@ describe('MCP Resources, Prompts, and 3-layer hestia_get_guide', () => {
     );
 
     const prompts = await client.listPrompts();
-    expect(prompts.prompts).toHaveLength(13);
+    expect(prompts.prompts).toHaveLength(14);
     expect(prompts.prompts.map((p) => p.name)).toEqual(
       expect.arrayContaining([
         'hestia_diagnose_exim',
@@ -201,6 +201,7 @@ describe('MCP Resources, Prompts, and 3-layer hestia_get_guide', () => {
         'hestia_host_triage',
         'hestia_hardening_review',
         'hestia_guided_hardening_wizard',
+        'hestia_diagnose_site_down',
       ]),
     );
 
@@ -306,5 +307,25 @@ describe('MCP Resources, Prompts, and 3-layer hestia_get_guide', () => {
       argument: { name: 'targetId', value: 'def' },
     });
     expect(hardeningTargetCompletion.completion.values).toEqual(['default']);
+
+    const siteDownPrompt = await client.getPrompt({
+      name: 'hestia_diagnose_site_down',
+      arguments: { domain: 'example.com', user: 'alice', targetId: 'default' },
+    });
+    expect(siteDownPrompt.messages[0]?.content.type).toBe('text');
+    if (siteDownPrompt.messages[0]?.content.type === 'text') {
+      expect(siteDownPrompt.messages[0].content.text).toContain('hestia_vhost_http_probe');
+      expect(siteDownPrompt.messages[0].content.text).toContain('hestia_tail_log');
+      expect(siteDownPrompt.messages[0].content.text).toContain('hestia_php_error_digest');
+      expect(siteDownPrompt.messages[0].content.text).toContain('hestia_php_fpm_status');
+      expect(siteDownPrompt.messages[0].content.text).toContain('hestia_host_systemd_inspect');
+      expect(siteDownPrompt.messages[0].content.text).toContain('hestia_disk_usage_breakdown');
+    }
+
+    const siteDownTargetCompletion = await client.complete({
+      ref: { type: 'ref/prompt', name: 'hestia_diagnose_site_down' },
+      argument: { name: 'targetId', value: 'def' },
+    });
+    expect(siteDownTargetCompletion.completion.values).toEqual(['default']);
   });
 });

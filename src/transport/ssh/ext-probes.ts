@@ -314,6 +314,7 @@ function buildDiskUsageBreakdownCommand(
 ): string {
   const dfBin = resolveProbeBinary(profile, 'df');
   const duBin = resolveProbeBinary(profile, 'du');
+  const grepBin = resolveProbeBinary(profile, 'grep');
   const statBin = resolveProbeBinary(profile, 'stat');
   const sortBin = resolveProbeBinary(profile, 'sort');
   const headBin = resolveProbeBinary(profile, 'head');
@@ -325,13 +326,24 @@ function buildDiskUsageBreakdownCommand(
 
   return [
     "echo '---ROOT_FS---'",
-    `(${dfBin} -Pm / 2>/dev/null || true)`,
+    `(${timeoutBin} 5 ${dfBin} -lPm / 2>/dev/null || true)`,
     "echo '---SYSTEM_DIRS---'",
     `for d in /backup /var/log /var/lib/mysql /var/lib/postgresql; do if [ -d "$d" ] && [ ! -L "$d" ]; then (${timeoutBin} 5 ${duBin} -x -sm -- "$d" 2>/dev/null || true); fi; done`,
     "echo '---USER_BACKUP_STAGING---'",
     stagingBlock,
     "echo '---TOP_BACKUP_ARCHIVES---'",
     `(find /backup -maxdepth 1 -type f -name '*.tar*' -exec ${statBin} -c '%s|%n' {} + 2>/dev/null | ${sortBin} -t'|' -k1 -nr | ${headBin} -n 20 || true)`,
+    "echo '---MOUNTS---'",
+    `(${timeoutBin} 5 ${dfBin} -lPT -m -x tmpfs -x devtmpfs -x squashfs -x overlay 2>/dev/null | ${headBin} -n 100 || true)`,
+    "echo '---INODES---'",
+    `(${timeoutBin} 5 ${dfBin} -lPTi -x tmpfs -x devtmpfs -x squashfs -x overlay 2>/dev/null | ${headBin} -n 100 || true)`,
+    "echo '---LVM---'",
+    `if command -v lvs >/dev/null 2>&1; then ${timeoutBin} 5 lvs --noheadings --units m -o vg_name,lv_name,lv_size 2>/dev/null | ` +
+      `${headBin} -n 20 || true; else echo 'LVM_UNAVAILABLE'; fi`,
+    "echo '---SMART---'",
+    `if command -v smartctl >/dev/null 2>&1; then for dev in /dev/sd[a-z] /dev/nvme[0-9]n[0-9] /dev/vd[a-z]; do [ -e "$dev" ] || continue; h=$(${timeoutBin} 5 smartctl -H "$dev" 2>/dev/null | ${grepBin} -iE '(overall-health self-assessment test result|SMART Health Status):' | ${headBin} -n 1 || true); [ -n "$h" ] && echo "$dev|$h" || echo "$dev|unavailable"; done; else echo 'SMARTCTL_UNAVAILABLE'; fi`,
+    "echo '---DELETED_OPEN_FILES---'",
+    `if command -v lsof >/dev/null 2>&1; then ${timeoutBin} 5 lsof +L1 -nPb -w 2>/dev/null | ${headBin} -n 20 || true; else ${timeoutBin} 5 find /proc/[0-9]*/fd -lname '* (deleted)' 2>/dev/null | ${headBin} -n 20 || true; fi`,
   ].join('; ');
 }
 

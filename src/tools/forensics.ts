@@ -2,15 +2,17 @@ import type { McpServer, ToolAnnotations } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { TOOL_OUTPUT_SCHEMAS } from '../protocol/output-schemas.js';
 import {
+  evaluateSubjectScope,
   hasActiveUserScope,
   isDomainAllowedByScope,
   isUserAllowedByScope,
 } from '../security/policy.js';
 import { redactError, redactText } from '../security/redact.js';
-import { DIAGNOSTIC_LOG_IDS, type DiagnosticLogId } from '../security/types.js';
+import { DIAGNOSTIC_LOG_IDS, type DiagnosticLogId, type TargetPolicy } from '../security/types.js';
 import { validateArgValue } from '../security/validators.js';
 import { OPS_PROBE_IDS, registerOpsProbes } from '../transport/ssh/ops-probes.js';
 import type { ExecutionResult } from '../transport/types.js';
+import { enforceDomainLogScope } from './diagnostics.js';
 import type { HestiaExecutor } from './executor.js';
 import {
   DOCROOT_EXPOSURE_TOOL_COUNT,
@@ -216,6 +218,7 @@ function parseWpSaltDuplicateSummary(options: {
   readonly rawStdout: string;
   readonly targetUser: string;
   readonly targetDomain: string;
+  readonly policy: TargetPolicy;
   readonly secrets: readonly string[];
 }): {
   readonly checked: boolean;
@@ -230,7 +233,10 @@ function parseWpSaltDuplicateSummary(options: {
   }
 
   const targetKey = `${options.targetUser}/${options.targetDomain}`;
-  const hashToSites = new Map<string, string[]>();
+  const hashToSites = new Map<
+    string,
+    Array<{ readonly user: string; readonly domain: string; readonly siteKey: string }>
+  >();
   let targetHash: string | null = null;
 
   for (const raw of lines) {
@@ -247,7 +253,7 @@ function parseWpSaltDuplicateSummary(options: {
       targetHash = hash;
     }
     const list = hashToSites.get(hash) ?? [];
-    list.push(siteKey);
+    list.push({ user: u, domain: d, siteKey });
     hashToSites.set(hash, list);
   }
 
@@ -255,7 +261,23 @@ function parseWpSaltDuplicateSummary(options: {
     return { checked: true, saltHash: null, hasDuplicates: false, duplicateDomains: [] };
   }
 
-  const peers = (hashToSites.get(targetHash) ?? []).filter((site) => site !== targetKey);
+  const peers = (hashToSites.get(targetHash) ?? [])
+    .filter((entry) => {
+      if (entry.siteKey === targetKey) {
+        return false;
+      }
+      if (!isUserAllowedByScope(options.policy, entry.user, false).ok) {
+        return false;
+      }
+      if (
+        options.policy.allowedDomains !== undefined &&
+        !isDomainAllowedByScope(entry.domain, options.policy.allowedDomains)
+      ) {
+        return false;
+      }
+      return true;
+    })
+    .map((entry) => entry.siteKey);
   return {
     checked: true,
     saltHash: targetHash,
@@ -371,6 +393,18 @@ export function registerForensicsTools(
           target.id,
           'Searching server log files requires an SSH target transport.',
         );
+      }
+
+      if (validatedDomain !== undefined) {
+        const domainScopeDenied = await enforceDomainLogScope({
+          target,
+          transport,
+          domain: validatedDomain,
+          logContextLabel: 'hestia_search_logs',
+        });
+        if (domainScopeDenied) {
+          return domainScopeDenied;
+        }
       }
 
       const effectiveMax = maxMatchesPerLog ?? 25;
@@ -530,6 +564,18 @@ export function registerForensicsTools(
           target.id,
           'Cross-log correlation requires an SSH target transport.',
         );
+      }
+
+      if (validatedDomain !== undefined) {
+        const domainScopeDenied = await enforceDomainLogScope({
+          target,
+          transport,
+          domain: validatedDomain,
+          logContextLabel: 'hestia_cross_log_correlate',
+        });
+        if (domainScopeDenied) {
+          return domainScopeDenied;
+        }
       }
 
       const searchTerm = validatedIp ?? query ?? validatedDomain!;
@@ -1504,6 +1550,27 @@ export function registerForensicsTools(
       }
 
       const { target, transport, detectedVersion, versionDriftWarning, secrets } = resolved;
+      const scopeDenied = evaluateSubjectScope({
+        target,
+        commandName: 'hestia_wordpress_audit',
+        risk: 'read',
+        users: [userCheck.value],
+        domains: [domainCheck.value],
+      });
+      if (scopeDenied) {
+        return {
+          content: [{ type: 'text', text: scopeDenied.reason }],
+          structuredContent: {
+            ok: false,
+            targetId: target.id,
+            user: userCheck.value,
+            domain: domainCheck.value,
+            reasonCode: 'SCOPE_DENIED',
+            reason: scopeDenied.reason,
+          },
+          isError: true,
+        };
+      }
       if (transport.kind !== 'ssh' || !transport.auditWordPressDomain) {
         return sshRequiredResult(
           target.id,
@@ -1633,6 +1700,7 @@ export function registerForensicsTools(
                 rawStdout: saltProbeRes.stdout,
                 targetUser: userCheck.value,
                 targetDomain: domainCheck.value,
+                policy: target.policy,
                 secrets,
               });
             }

@@ -4,7 +4,7 @@ import type { TargetRegistry } from '../config/target-registry.js';
 import { ARG_VALIDATORS } from '../security/validators.js';
 import { HOST_SYSTEMD_UNITS } from '../tools/host-ops.js';
 
-export const PROMPT_COUNT = 13;
+export const PROMPT_COUNT = 14;
 
 const MAX_COMPLETION_ITEMS = 100;
 // eslint-disable-next-line no-control-regex
@@ -613,6 +613,52 @@ export function registerPrompts(server: McpServer, registry?: TargetRegistry): v
                 `3. Run hestia_guided_hardening_plan (${profileArg}), hestia_port_exposure_audit (${profileArg}), and hestia_upgrade_impact_plan.`,
                 '4. Summarize the 3-phase hardening plan (phase1_safe, phase2_network, phase3_lockout_guarded), listening port exposure findings, and pending package/HestiaCP upgrade preflight warnings, explicitly calling out any lockoutRisk items.',
                 '5. If the operator wants to apply safe toolkit or hardening updates (requires HESTIACP_ALLOW_SYSTEM=true / pro or ultra mode), follow the strict workflow: hestia_ops_snapshot -> dryRun=true preview -> explicit human confirmation / confirm=true + confirmationToken -> apply -> post-change hestia_ops_snapshot -> hestia_ops_diff to verify zero regressions.',
+              ].join('\n'),
+            },
+          },
+        ],
+      };
+    },
+  );
+
+  server.registerPrompt(
+    'hestia_diagnose_site_down',
+    {
+      title: 'Diagnose Site Outage (502 / 504 / Down)',
+      description:
+        'Run a 1-shot read-only full-stack triage for a downed website across origin HTTP probing, domain error/access logs, PHP error digest, PHP-FPM pools, systemd services, and disk usage.',
+      argsSchema: {
+        domain: ARG_VALIDATORS.domain
+          .refine((d) => !d.startsWith('*.'), {
+            message: 'Wildcard domains are not supported for site outage triage.',
+          })
+          .describe('Domain experiencing outage or 502/504 errors.'),
+        user: PromptUserSchema,
+        targetId: PromptTargetIdSchema,
+      },
+    },
+    async ({ domain, user, targetId }) => {
+      const targetNote = targetId ? ` on target "${targetId}"` : '';
+      const userNote = user ? ` (user="${user}")` : '';
+      const targetArg = targetId ? `, targetId="${targetId}"` : '';
+      const targetOnlyArg = targetId ? ` (targetId="${targetId}")` : '';
+      return {
+        messages: [
+          {
+            role: 'user',
+            content: {
+              type: 'text',
+              text: [
+                `Run a read-only 1-shot full-stack outage triage for domain "${domain}"${userNote}${targetNote}:`,
+                'Prerequisite (dynamic/Basic mode): If the diagnostic tools below are not yet loaded, enable toolsets ["diagnostics", "forensics", "serverops", "host"] via hestia_manage_toolsets first.',
+                `1. Probe local origin HTTP/TLS status and response latency with hestia_vhost_http_probe (domain="${domain}"${targetArg}).`,
+                `2. Tail recent web errors and HTTP 5xx/upstream timeouts via hestia_tail_log using logId="domain-error" and logId="domain-access" (domain="${domain}"${targetArg}).`,
+                `3. Digest recent PHP fatal errors, memory limits, and pm.max_children saturation via hestia_php_error_digest (domain="${domain}"${targetArg}) and inspect active pool/ini limits with hestia_php_fpm_status${targetOnlyArg}.`,
+                `4. Inspect web, PHP-FPM, and database daemon health via hestia_host_systemd_inspect (view="summary"${targetArg}).`,
+                user
+                  ? `5. Check for disk, inode, LVM, SMART, or deleted-open-file exhaustion via hestia_disk_usage_breakdown (user="${user}"${targetArg}).`
+                  : `5. Check for disk, inode, LVM, SMART, or deleted-open-file exhaustion via hestia_disk_usage_breakdown${targetOnlyArg}.`,
+                '6. Correlate the exact root cause (502/504 backend timeout, PHP-FPM pool exhaustion, stopped daemon, or full disk) and present safe remediation steps before requesting operator approval for any changes.',
               ].join('\n'),
             },
           },

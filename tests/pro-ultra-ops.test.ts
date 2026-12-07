@@ -155,6 +155,9 @@ describe('pro & ultra ops (v1.2.2)', () => {
       if (options.runner) {
         return options.runner(file, argv, opts);
       }
+      if (cmd.includes('ls-remote')) {
+        return { exitCode: 0, stdout: `TOOLKIT_RESOLVED_SHA=${'a'.repeat(40)}\n`, stderr: '' };
+      }
       return { exitCode: 0, stdout: 'OK', stderr: '' };
     };
 
@@ -257,12 +260,14 @@ describe('pro & ultra ops (v1.2.2)', () => {
 
   it('pins hestia_toolkit_manage strictly to webxtekstudio/hestiacp-toolkit.git and enforces dry_run + confirm', async () => {
     const { client, executed } = await setupProUltraClient({ mode: 'pro', execMode: 'direct' });
+    const mockSha = 'a'.repeat(40);
 
     const installCmd = buildHostMutationCommand(
       {
         kind: 'toolkit_manage',
         targetId: 'default',
         action: 'install',
+        resolvedSha: mockSha,
         setupCrons: true,
         timeoutMs: 30_000,
         maxOutputBytes: 65_536,
@@ -272,6 +277,7 @@ describe('pro & ultra ops (v1.2.2)', () => {
     expect(installCmd.command).toContain(HESTIACP_TOOLKIT_REPO_URL);
     expect(installCmd.command).toContain(HESTIACP_TOOLKIT_INSTALL_DIR);
     expect(installCmd.command).toContain('TOOLKIT_ORIGIN_MISMATCH');
+    expect(installCmd.command).toContain('HESTIA_TOOLS_LOCK_FD=9');
     expect(installCmd.command).toContain('--setup-crons');
 
     const updateCmd = buildHostMutationCommand(
@@ -279,12 +285,14 @@ describe('pro & ultra ops (v1.2.2)', () => {
         kind: 'toolkit_manage',
         targetId: 'default',
         action: 'update',
+        resolvedSha: mockSha,
         timeoutMs: 30_000,
         maxOutputBytes: 65_536,
       },
       'direct',
     );
-    expect(updateCmd.command).toContain('pull --ff-only');
+    expect(updateCmd.command).toContain('mktemp -d');
+    expect(updateCmd.command).toContain('checkout --detach');
     expect(updateCmd.command).toContain(HESTIACP_TOOLKIT_REPO_URL);
 
     // Default dry_run is true
@@ -303,7 +311,8 @@ describe('pro & ultra ops (v1.2.2)', () => {
     expect(drySc.repositoryUrl).toBe('https://github.com/webxtekstudio/hestiacp-toolkit.git');
     expect(drySc.posixCommandPreview).toContain('https://github.com/webxtekstudio/hestiacp-toolkit.git');
     expect(drySc.confirmationToken).toBeTruthy();
-    expect(executed.some((c) => c.includes('git'))).toBe(false);
+    expect(executed.some((c) => c.includes('ls-remote'))).toBe(true);
+    expect(executed.some((c) => c.includes('install.sh'))).toBe(false);
 
     // dry_run: false without confirm: true must fail
     const missingConfirm = (await client.callTool({
@@ -469,7 +478,7 @@ describe('pro & ultra ops (v1.2.2)', () => {
       );
     }
 
-    // Dry-run with adminCidrs and allowRiskyManagementRuleDelete=true previews additions + deletions + warning
+    // Dry-run with adminCidrs and allowRiskyManagementRuleDelete=true previews additions + deferredDeletions + warning
     const dryRes = (await client.callTool({
       name: 'hestia_apply_profile_firewall',
       arguments: {
@@ -483,17 +492,19 @@ describe('pro & ultra ops (v1.2.2)', () => {
       dryRun: boolean;
       additions: Array<{ action: string; ip: string; port: string }>;
       deletions: Array<{ ruleId: string; port: string }>;
+      deferredDeletions?: Array<{ ruleId: string; port: string }>;
       warnings: string[];
       confirmationToken: string;
     };
     expect(drySc.dryRun).toBe(true);
     expect(drySc.additions.some((a) => a.action === 'DROP' && a.port === '3306')).toBe(true);
     expect(drySc.additions.some((a) => a.action === 'ACCEPT' && a.ip === '198.51.100.10/32' && a.port === '8083')).toBe(true);
-    expect(drySc.deletions.some((d) => d.ruleId === '2')).toBe(true);
-    expect(drySc.deletions.some((d) => d.ruleId === '3')).toBe(true);
+    expect(drySc.deletions).toEqual([]);
+    expect(drySc.deferredDeletions?.some((d) => d.ruleId === '2')).toBe(true);
+    expect(drySc.deferredDeletions?.some((d) => d.ruleId === '3')).toBe(true);
     expect(drySc.warnings.some((w) => w.includes('ANTI-LOCKOUT WARNING'))).toBe(true);
 
-    // Execute confirmed firewall application and verify ADD runs before DELETE before v-update-firewall
+    // Execute confirmed firewall application and verify ADD runs before v-update-firewall with zero v-delete-firewall-rule calls
     const beforeLen = executed.length;
     const applyRes = (await client.callTool({
       name: 'hestia_apply_profile_firewall',
@@ -507,17 +518,41 @@ describe('pro & ultra ops (v1.2.2)', () => {
       },
     })) as CallToolResult;
     expect(applyRes.isError).not.toBe(true);
+    expect((applyRes.structuredContent as { deletedCount: number }).deletedCount).toBe(0);
     const mutCmds = executed.slice(beforeLen).filter((c) =>
       c.includes('v-add-firewall-rule') ||
       c.includes('v-delete-firewall-rule') ||
       c.includes('v-update-firewall'),
     );
-    const firstDeleteIdx = mutCmds.findIndex((c) => c.includes('v-delete-firewall-rule'));
     const lastAddIdx = mutCmds.map((c) => c.includes('v-add-firewall-rule')).lastIndexOf(true);
     const updateIdx = mutCmds.findIndex((c) => c.includes('v-update-firewall'));
     expect(lastAddIdx).toBeGreaterThanOrEqual(0);
-    expect(firstDeleteIdx).toBeGreaterThan(lastAddIdx);
-    expect(updateIdx).toBeGreaterThan(firstDeleteIdx);
+    expect(mutCmds.some((c) => c.includes('v-delete-firewall-rule'))).toBe(false);
+    expect(updateIdx).toBeGreaterThan(lastAddIdx);
+
+    // Requesting deleteRuleIds during apply fails closed with FIREWALL_DELETE_UNSUPPORTED_IN_COMPOSITE
+    const dryExplicitDelete = (await client.callTool({
+      name: 'hestia_apply_profile_firewall',
+      arguments: {
+        profile: 'wordpress_agency',
+        deleteRuleIds: ['3'],
+      },
+    })) as CallToolResult;
+    const explicitDeleteToken = (dryExplicitDelete.structuredContent as { confirmationToken: string }).confirmationToken;
+    const blockedDeleteApply = (await client.callTool({
+      name: 'hestia_apply_profile_firewall',
+      arguments: {
+        profile: 'wordpress_agency',
+        deleteRuleIds: ['3'],
+        dry_run: false,
+        confirm: true,
+        confirmationToken: explicitDeleteToken,
+      },
+    })) as CallToolResult;
+    expect(blockedDeleteApply.isError).toBe(true);
+    expect((blockedDeleteApply.structuredContent as { reasonCode: string }).reasonCode).toBe(
+      'FIREWALL_DELETE_UNSUPPORTED_IN_COMPOSITE',
+    );
   });
 
   it('bridges hestia_guided_hardening_apply to installed toolkit scripts with dry_run & confirm', async () => {
@@ -611,7 +646,7 @@ describe('pro & ultra ops (v1.2.2)', () => {
   });
 
   it('builds safe APT security upgrade and bounded bulk cleanup commands and enforces Ultra confirmation', async () => {
-    const aptCmd = buildHostMutationCommand(
+    const aptSecCmd = buildHostMutationCommand(
       {
         kind: 'apt_security_upgrade',
         targetId: 'default',
@@ -621,13 +656,31 @@ describe('pro & ultra ops (v1.2.2)', () => {
       },
       'direct',
     );
-    expect(aptCmd.preview).toContain('dpkg --audit');
-    expect(aptCmd.command).toContain('--audit');
-    expect(aptCmd.command).toContain('apt-get update');
-    expect(aptCmd.command).toContain('DEBIAN_FRONTEND=noninteractive');
-    expect(aptCmd.command).toContain('--force-confdef');
-    expect(aptCmd.command).toContain('--force-confold');
-    expect(aptCmd.command).toContain('is-active');
+    expect(aptSecCmd.preview).toContain('dpkg --audit');
+    expect(aptSecCmd.preview).toContain('unattended-upgrade');
+    expect(aptSecCmd.command).toContain('--audit');
+    expect(aptSecCmd.command).toContain('apt-get update');
+    expect(aptSecCmd.command).toContain('DEBIAN_FRONTEND=noninteractive');
+    expect(aptSecCmd.command).toContain('unattended-upgrade');
+    expect(aptSecCmd.command).toContain('UNATTENDED_UPGRADE_REQUIRED');
+    expect(aptSecCmd.command).toContain('REBOOT_REQUIRED_PKGS');
+    expect(aptSecCmd.command).toContain('is-active');
+
+    const aptSafeCmd = buildHostMutationCommand(
+      {
+        kind: 'apt_security_upgrade',
+        targetId: 'default',
+        mode: 'safe_upgrade',
+        timeoutMs: 60_000,
+        maxOutputBytes: 65_536,
+      },
+      'direct',
+    );
+    expect(aptSafeCmd.command).toContain('apt-get update');
+    expect(aptSafeCmd.command).toContain('DEBIAN_FRONTEND=noninteractive');
+    expect(aptSafeCmd.command).toContain('--force-confdef');
+    expect(aptSafeCmd.command).toContain('--force-confold');
+    expect(aptSafeCmd.command).toContain('is-active');
 
     const cleanupCmd = buildHostMutationCommand(
       {

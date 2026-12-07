@@ -10,6 +10,8 @@
 #   - Note: Defaults !requiretty is intentionally omitted (off by default on Debian/Ubuntu, unsupported in sudo-rs).
 #   - Install as /etc/sudoers.d/hestiacp-mcp with mode 0440 and ALWAYS validate first:
 #       visudo -cf /etc/sudoers.d/hestiacp-mcp
+#   - Upgrading from older drop-ins: replace /etc/sudoers.d/hestiacp-mcp completely so
+#     legacy wildcard rules (v-prune-backups *) and unflagged v-system-report "" are removed.
 #   - Recommended for unprivileged journald reads (avoids sudo overhead on journalctl):
 #       usermod -aG systemd-journal hestia-mcp
 #
@@ -67,7 +69,7 @@ hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-user-backup-exclusi
 # hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-security-audit --system --json --skip-malware
 # hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-security-audit --backend --json
 # hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-security-audit --backend --json --quiet
-# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-system-report ""
+# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-system-report --no-email
 # hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-mail-forward-policy --status
 # hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-mail-forward-policy --audit --json
 # hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-optimize-fail2ban --status
@@ -656,7 +658,6 @@ hestia-mcp ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --output=short-is
 # hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-harden-server --unban *
 # hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-harden-server --whitelist *
 # hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-optimize-fail2ban --unban *
-# hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-prune-backups *
 # hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-restic-manager --export-tar *
 
 # --- Optional Opt-In System HestiaCP Maintenance CLI (HESTIACP_ALLOW_SYSTEM=true / --include-mutations) ---

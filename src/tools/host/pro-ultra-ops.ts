@@ -18,9 +18,10 @@ import { computeArgsHash, type AuditDecision } from '../../security/audit-log.js
 import { ConfirmationManager, type OperationBinding } from '../../security/confirmation.js';
 import { evaluateAndValidateInvocation } from '../../security/policy.js';
 import { buildRemoteHestiaCommand } from '../../security/posix-quote.js';
-import { redactText } from '../../security/redact.js';
+import { redactError, redactText } from '../../security/redact.js';
 import { ARG_VALIDATORS, validateArgValue } from '../../security/validators.js';
 import { EXT_PROBE_IDS, registerExtProbes } from '../../transport/ssh/ext-probes.js';
+import { getCurrentAbortSignal, runWithAbortSignal } from '../../transport/ssh/semaphore.js';
 import {
   HESTIA_MCP_SYSCTL_CONF_PATH,
   HOST_SYSCTL_ALLOWLIST,
@@ -133,10 +134,49 @@ export function countHostProUltraMutationTools(
 
 const targetCompositeLocks = new Map<string, Promise<void>>();
 
+function createCompositeLockAbortError(
+  message = 'Operation cancelled before acquiring target lock',
+): Error {
+  const err = new Error(message);
+  err.name = 'AbortError';
+  (err as NodeJS.ErrnoException).code = 'ABORT_ERR';
+  return err;
+}
+
+function isAbortSignalError(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    (error.name === 'AbortError' || (error as NodeJS.ErrnoException).code === 'ABORT_ERR')
+  );
+}
+
+function abortedCompositeResult(
+  targetId: string,
+  reason: string,
+  extraStructured: Record<string, unknown> = {},
+): CallToolResult {
+  return {
+    content: [{ type: 'text', text: reason }],
+    structuredContent: {
+      ok: false,
+      targetId,
+      reasonCode: 'ABORTED',
+      reason,
+      ...extraStructured,
+    },
+    isError: true,
+  };
+}
+
 async function withTargetCompositeLock<T>(
   targetId: string,
+  signal: AbortSignal | undefined,
   fn: () => Promise<T>,
 ): Promise<T> {
+  if (signal?.aborted) {
+    throw createCompositeLockAbortError();
+  }
+
   const previous = targetCompositeLocks.get(targetId) ?? Promise.resolve();
   let release!: () => void;
   const current = new Promise<void>((resolve) => {
@@ -147,12 +187,59 @@ async function withTargetCompositeLock<T>(
     () => current,
   );
   targetCompositeLocks.set(targetId, tail);
-  await previous;
+
+  let abortedWhileWaiting = false;
   try {
+    await new Promise<void>((resolve, reject) => {
+      if (signal?.aborted) {
+        abortedWhileWaiting = true;
+        reject(createCompositeLockAbortError());
+        return;
+      }
+      let settled = false;
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        abortedWhileWaiting = true;
+        reject(createCompositeLockAbortError());
+      };
+      signal?.addEventListener('abort', onAbort, { once: true });
+      previous.then(
+        () => {
+          if (settled) return;
+          settled = true;
+          signal?.removeEventListener('abort', onAbort);
+          if (signal?.aborted) {
+            abortedWhileWaiting = true;
+            reject(createCompositeLockAbortError());
+            return;
+          }
+          resolve();
+        },
+        () => {
+          if (settled) return;
+          settled = true;
+          signal?.removeEventListener('abort', onAbort);
+          if (signal?.aborted) {
+            abortedWhileWaiting = true;
+            reject(createCompositeLockAbortError());
+            return;
+          }
+          resolve();
+        },
+      );
+    });
+
     return await fn();
   } finally {
     release();
-    if (targetCompositeLocks.get(targetId) === tail) {
+    if (abortedWhileWaiting) {
+      void tail.then(() => {
+        if (targetCompositeLocks.get(targetId) === tail) {
+          targetCompositeLocks.delete(targetId);
+        }
+      });
+    } else if (targetCompositeLocks.get(targetId) === tail) {
       targetCompositeLocks.delete(targetId);
     }
   }
@@ -197,14 +284,42 @@ async function resolveCompositeTargetAndPolicy(options: {
   readonly targetId?: string;
   readonly requireDestructive?: boolean;
   readonly canonicalArgs: readonly string[];
+  readonly signal?: AbortSignal;
 }): Promise<CompositeGateResolution | CompositeGateBlocked> {
   const startedAt = Date.now();
   const argsHash = computeArgsHash(options.canonicalArgs);
   const resolved = await options.executor.resolveTargetTransport(
     options.targetId,
     options.toolName,
+    options.signal,
   );
   if (!resolved.ok) {
+    const errorReasonCode = (
+      resolved.errorResult.structuredContent as { reasonCode?: string } | undefined
+    )?.reasonCode;
+    if (errorReasonCode === 'TASK_CANCELLED') {
+      const targetId =
+        (resolved.errorResult.structuredContent as { targetId?: string } | undefined)?.targetId ??
+        options.targetId ??
+        'default';
+      const reason = `Composite host operation "${options.toolName}" was aborted before remote execution.`;
+      options.executor.recordAuditEvent({
+        targetId,
+        tool: options.toolName,
+        command: options.commandLabel,
+        risk: options.requireDestructive ? 'destructive' : 'system',
+        decision: 'error',
+        reasonCode: 'ABORTED',
+        argsHash,
+        redactedArgs: options.canonicalArgs.map((a) => redactText(a)),
+        ok: false,
+        durationMs: Date.now() - startedAt,
+      });
+      return {
+        ok: false,
+        result: abortedCompositeResult(targetId, reason),
+      };
+    }
     return { ok: false, result: resolved.errorResult };
   }
 
@@ -1024,12 +1139,15 @@ export function registerHostProUltraMutationTools(
         ...(tools ? [...new Set(tools)].sort() : []),
       ];
 
+      const mcpContext = buildExecutorMcpContext(server, ctx);
+      const effectiveSignal = mcpContext.signal ?? getCurrentAbortSignal();
       const precheck = await resolveCompositeTargetAndPolicy({
         executor,
         toolName: 'hestia_guided_hardening_apply',
         commandLabel: `hardening:apply:${selectedProfile}`,
         targetId,
         canonicalArgs,
+        signal: effectiveSignal,
       });
       if (!precheck.ok) return precheck.result;
 
@@ -1041,10 +1159,47 @@ export function registerHostProUltraMutationTools(
         );
       }
       const runToolkitCommand = transport.executeToolkitCommand.bind(transport);
+      const startedAt = Date.now();
+      let effectiveCanonicalArgs: readonly string[] = canonicalArgs;
+      let skippedMissingScripts: string[] = [];
+      let manualOnlySteps: string[] = [];
+      let mutationDispatched = false;
+      let inFlightStep: string | undefined;
+      const results: Array<{
+        readonly automatedTool: ToolkitAutomatedToolName;
+        readonly scriptName: ToolkitScriptName;
+        readonly ok: boolean;
+        readonly exitCode: number;
+        readonly stdout: string;
+        readonly stderr: string;
+      }> = [];
 
-      return withTargetCompositeLock(target.id, async () => {
-        try {
-        await reportToolProgress(ctx, 0, 3, 'Synthesizing guided hardening plan', secrets);
+      try {
+        return await withTargetCompositeLock<CallToolResult | InputRequiredResult>(
+          target.id,
+          effectiveSignal,
+          () =>
+            runWithAbortSignal(effectiveSignal, async (): Promise<CallToolResult | InputRequiredResult> => {
+              if (effectiveSignal?.aborted) {
+                executor.recordAuditEvent({
+                  targetId: target.id,
+                  tool: 'hestia_guided_hardening_apply',
+                  command: `hardening:apply:${selectedProfile}`,
+                  risk: 'system',
+                  decision: 'error',
+                  reasonCode: 'ABORTED',
+                  argsHash: computeArgsHash(effectiveCanonicalArgs),
+                  redactedArgs: effectiveCanonicalArgs.map((a) => redactText(a, secrets)),
+                  ok: false,
+                  durationMs: Date.now() - startedAt,
+                });
+                return abortedCompositeResult(
+                  target.id,
+                  'Operation cancelled before starting guided hardening apply.',
+                );
+              }
+
+              await reportToolProgress(ctx, 0, 3, 'Synthesizing guided hardening plan', secrets);
         const advisorResult = await runHardeningAdvisor({
           target,
           transport,
@@ -1242,7 +1397,9 @@ export function registerHostProUltraMutationTools(
           })),
           skipped: missing.map((s) => s.automatedTool),
         });
-        const effectiveCanonicalArgs = [...canonicalArgs, `plan=${planFingerprint}`];
+        effectiveCanonicalArgs = [...canonicalArgs, `plan=${planFingerprint}`];
+        skippedMissingScripts = missing.map((m) => m.scriptName);
+        manualOnlySteps = manualSteps;
 
         const gate = enforceCompositeConfirmationGate({
           server,
@@ -1323,23 +1480,46 @@ export function registerHostProUltraMutationTools(
         }
 
         await reportToolProgress(ctx, 1, 3, `Executing ${runnable.length} toolkit hardening script(s)`, secrets);
-        const results: Array<{
-          readonly automatedTool: ToolkitAutomatedToolName;
-          readonly scriptName: ToolkitScriptName;
-          readonly ok: boolean;
-          readonly exitCode: number;
-          readonly stdout: string;
-          readonly stderr: string;
-        }> = [];
 
         for (const item of runnable) {
-          const res = await runToolkitCommand({
-            targetId: target.id,
-            scriptName: item.scriptName,
-            args: item.args,
-            timeoutMs: target.policy.longRunningTimeoutMs,
-            maxOutputBytes: target.policy.maxOutputBytes,
-          });
+          if (effectiveSignal?.aborted) {
+            const reason = mutationDispatched
+              ? `Outcome uncertain: aborted guided hardening apply before running ${item.scriptName} (${results.length} prior step(s) executed).`
+              : `Aborted guided hardening apply before running ${item.scriptName}.`;
+            executor.recordAuditEvent({
+              targetId: target.id,
+              tool: 'hestia_guided_hardening_apply',
+              command: `hardening:apply:${selectedProfile}`,
+              risk: 'system',
+              decision: 'error',
+              reasonCode: 'ABORTED',
+              argsHash: computeArgsHash(effectiveCanonicalArgs),
+              redactedArgs: effectiveCanonicalArgs.map((a) => redactText(a, secrets)),
+              ok: false,
+              durationMs: Date.now() - startedAt,
+            });
+            return abortedCompositeResult(target.id, reason, {
+              profile: selectedProfile,
+              executed: results,
+              ...(mutationDispatched ? { outcomeUncertain: true } : {}),
+              skippedMissingScripts,
+              manualOnlySteps,
+            });
+          }
+          mutationDispatched = true;
+          inFlightStep = item.scriptName;
+          let res;
+          try {
+            res = await runToolkitCommand({
+              targetId: target.id,
+              scriptName: item.scriptName,
+              args: item.args,
+              timeoutMs: target.policy.longRunningTimeoutMs,
+              maxOutputBytes: target.policy.maxOutputBytes,
+            });
+          } finally {
+            inFlightStep = undefined;
+          }
           results.push({
             automatedTool: item.automatedTool,
             scriptName: item.scriptName,
@@ -1358,40 +1538,90 @@ export function registerHostProUltraMutationTools(
           risk: 'system',
           decision: 'allow',
           argsHash: computeArgsHash(effectiveCanonicalArgs),
-          redactedArgs: effectiveCanonicalArgs,
+          redactedArgs: effectiveCanonicalArgs.map((a) => redactText(a, secrets)),
           ok: allOk,
-          durationMs: 0,
+          durationMs: Date.now() - startedAt,
         });
 
         await reportToolProgress(ctx, 3, 3, 'Completed guided hardening apply', secrets);
 
-        return {
-          content: [
-            {
-              type: 'text',
-              text: [
-                ...(versionDriftWarning ? [`[VERSION DRIFT WARNING] ${versionDriftWarning}`] : []),
-                `Guided hardening apply (${target.id}, profile=${selectedProfile}): executed=${results.length}, skippedMissing=${missing.length}, ok=${String(allOk)}.`,
-                ...results.map(
-                  (r) => `- ${r.scriptName}: exit=${r.exitCode} ok=${String(r.ok)}`,
-                ),
-              ].join('\n'),
+          return {
+            content: [
+              {
+                type: 'text',
+                text: [
+                  ...(versionDriftWarning ? [`[VERSION DRIFT WARNING] ${versionDriftWarning}`] : []),
+                  `Guided hardening apply (${target.id}, profile=${selectedProfile}): executed=${results.length}, skippedMissing=${missing.length}, ok=${String(allOk)}.`,
+                  ...results.map(
+                    (r) => `- ${r.scriptName}: exit=${r.exitCode} ok=${String(r.ok)}`,
+                  ),
+                ].join('\n'),
+              },
+            ],
+            structuredContent: {
+              ok: allOk,
+              targetId: target.id,
+              profile: selectedProfile,
+              executed: results,
+              skippedMissingScripts,
+              manualOnlySteps,
             },
-          ],
-          structuredContent: {
-            ok: allOk,
-            targetId: target.id,
-            profile: selectedProfile,
-            executed: results,
-            skippedMissingScripts: missing.map((m) => m.scriptName),
-            manualOnlySteps: manualSteps,
-          },
-          ...(allOk ? {} : { isError: true }),
-        };
-        } catch (error) {
-          return transportErrorResult(target.id, error, secrets);
+            ...(allOk ? {} : { isError: true }),
+          };
+          }),
+        );
+      } catch (error) {
+        const rawMessage = redactError(error, secrets);
+        const isAbort = isAbortSignalError(error) || Boolean(effectiveSignal?.aborted);
+        const isTimeout = /\b(aborted|timed out|exceeded deadline)\b/i.test(rawMessage);
+        const message =
+          mutationDispatched && !rawMessage.startsWith('Outcome uncertain:')
+            ? `Outcome uncertain: ${inFlightStep ?? 'guided hardening'} may have executed before ${isAbort ? 'cancellation' : isTimeout ? 'timeout' : 'transport error'} (${rawMessage})`
+            : rawMessage;
+        executor.recordAuditEvent({
+          targetId: target.id,
+          tool: 'hestia_guided_hardening_apply',
+          command: `hardening:apply:${selectedProfile}`,
+          risk: 'system',
+          decision: 'error',
+          reasonCode: isAbort ? 'ABORTED' : 'TRANSPORT_ERROR',
+          argsHash: computeArgsHash(effectiveCanonicalArgs),
+          redactedArgs: effectiveCanonicalArgs.map((a) => redactText(a, secrets)),
+          ok: false,
+          durationMs: Date.now() - startedAt,
+        });
+        if (isAbort) {
+          return abortedCompositeResult(target.id, message, {
+            ...(mutationDispatched || results.length > 0
+              ? {
+                  profile: selectedProfile,
+                  executed: results,
+                  outcomeUncertain: mutationDispatched,
+                  skippedMissingScripts,
+                  manualOnlySteps,
+                }
+              : {}),
+          });
         }
-      });
+        if (mutationDispatched || results.length > 0) {
+          return {
+            content: [{ type: 'text', text: message }],
+            structuredContent: {
+              ok: false,
+              targetId: target.id,
+              reasonCode: 'TRANSPORT_ERROR',
+              reason: message,
+              profile: selectedProfile,
+              executed: results,
+              outcomeUncertain: mutationDispatched,
+              skippedMissingScripts,
+              manualOnlySteps,
+            },
+            isError: true,
+          };
+        }
+        return transportErrorResult(target.id, error, secrets);
+      }
     },
   );
 
@@ -1401,7 +1631,7 @@ export function registerHostProUltraMutationTools(
     {
       title: 'Apply Profile-Based Firewall Rules (Anti-Lockout Guarded)',
       description:
-        'Bridge hestia_port_exposure_audit findings to v-add-firewall-rule, v-delete-firewall-rule, and v-update-firewall with strict anti-lockout guards protecting active SSH and HestiaCP panel (:8083) ports. Requires HESTIACP_ALLOW_WRITE=true and HESTIACP_ALLOW_SYSTEM=true (Pro/Ultra). Defaults dry_run=true; requires confirm=true to execute.',
+        'Bridge hestia_port_exposure_audit findings to v-add-firewall-rule and v-update-firewall with strict anti-lockout guards protecting active SSH and HestiaCP panel (:8083) ports. Composite rule deletion via v-delete-firewall-rule is disabled until HestiaCP supports a cross-writer host rule lock; any recommended deletions are returned as deferredDeletions for explicit review. Requires HESTIACP_ALLOW_WRITE=true and HESTIACP_ALLOW_SYSTEM=true (Pro/Ultra). Defaults dry_run=true; requires confirm=true to execute.',
       inputSchema: z.object({
         profile: z
           .enum(SERVER_SECURITY_PROFILES)
@@ -1518,20 +1748,58 @@ export function registerHostProUltraMutationTools(
         ...validatedAddRules.map((r) => `${r.action}:${r.ip}:${r.port}:${r.protocol}:${r.comment}`),
       ];
 
+      const mcpContext = buildExecutorMcpContext(server, ctx);
+      const effectiveSignal = mcpContext.signal ?? getCurrentAbortSignal();
       const precheck = await resolveCompositeTargetAndPolicy({
         executor,
         toolName: 'hestia_apply_profile_firewall',
         commandLabel: `firewall:apply_profile:${selectedProfile}`,
         targetId,
         canonicalArgs,
+        signal: effectiveSignal,
       });
       if (!precheck.ok) return precheck.result;
 
       const { target, transport, detectedVersion, versionDriftWarning, secrets } = precheck;
+      const startedAt = Date.now();
+      let effectiveCanonicalArgs: readonly string[] = canonicalArgs;
+      let planWarnings: readonly string[] = [];
+      let mutationDispatched = false;
+      let inFlightStep: string | undefined;
+      const executedSteps: Array<{
+        readonly command: string;
+        readonly args: readonly string[];
+        readonly ok: boolean;
+        readonly exitCode: number;
+        readonly stderr: string;
+      }> = [];
 
-      return withTargetCompositeLock(target.id, async () => {
-        try {
-        await reportToolProgress(ctx, 0, 3, 'Running live port exposure and firewall audit', secrets);
+      try {
+        return await withTargetCompositeLock<CallToolResult | InputRequiredResult>(
+          target.id,
+          effectiveSignal,
+          () =>
+            runWithAbortSignal(effectiveSignal, async (): Promise<CallToolResult | InputRequiredResult> => {
+              if (effectiveSignal?.aborted) {
+                executor.recordAuditEvent({
+                  targetId: target.id,
+                  tool: 'hestia_apply_profile_firewall',
+                  command: `firewall:apply_profile:${selectedProfile}`,
+                  risk: 'system',
+                  decision: 'error',
+                  reasonCode: 'ABORTED',
+                  argsHash: computeArgsHash(effectiveCanonicalArgs),
+                  redactedArgs: effectiveCanonicalArgs.map((a) => redactText(a, secrets)),
+                  ok: false,
+                  durationMs: Date.now() - startedAt,
+                });
+                return abortedCompositeResult(
+                  target.id,
+                  'Operation cancelled before starting profile firewall application.',
+                );
+              }
+
+              await reportToolProgress(ctx, 0, 3, 'Running live port exposure and firewall audit', secrets);
         const nonce = randomBytes(6).toString('hex');
         const probeRes = await transport.executeRegisteredProbe!({
           targetId: target.id,
@@ -1652,15 +1920,7 @@ export function registerHostProUltraMutationTools(
               execMode: target.sshExecMode,
             }),
           ),
-          ...plan.deletions.map((d) =>
-            buildRemoteHestiaCommand({
-              commandName: 'v-delete-firewall-rule',
-              args: [d.ruleId],
-              binDir: target.binDir,
-              execMode: target.sshExecMode,
-            }),
-          ),
-          ...((plan.additions.length > 0 || plan.deletions.length > 0) && syncFirewall !== false
+          ...(plan.additions.length > 0 && syncFirewall !== false
             ? [
                 buildRemoteHestiaCommand({
                   commandName: 'v-update-firewall',
@@ -1672,30 +1932,31 @@ export function registerHostProUltraMutationTools(
             : []),
         ];
 
+        const compositeWarnings: string[] = [
+          ...plan.warnings,
+          ...(plan.deletions.length > 0
+            ? [
+                `Composite rule deletion is disabled because HestiaCP lacks a cross-writer host lock for numeric rule IDs (${plan.deletions.length} deletion candidate(s) deferred to deferredDeletions; remove individually via hestia_delete_firewall_rule after verifying live IDs).`,
+              ]
+            : []),
+        ];
+
         const previewSummary =
           commandPreviews.length > 0
             ? commandPreviews.join(' && ')
-            : `no firewall rule changes required (${selectedProfile})`;
+            : `no firewall rule additions required (${selectedProfile})`;
 
-        const orderedDeletions = [...plan.deletions].sort(
-          (a, b) => Number.parseInt(b.ruleId, 10) - Number.parseInt(a.ruleId, 10),
-        );
         const planFingerprint = computePlanFingerprint({
           tool: 'hestia_apply_profile_firewall',
           targetId: target.id,
           profile: selectedProfile,
           syncFirewall: syncFirewall !== false,
           additions: plan.additions,
-          deletions: orderedDeletions.map((d) => ({
-            ruleId: d.ruleId,
-            action: d.action,
-            ip: d.ip,
-            port: d.port,
-            protocol: d.protocol,
-            comment: d.comment,
-          })),
+          deferredDeletionCount: plan.deletions.length,
+          explicitDeleteRuleIds: deleteRuleIds ?? [],
         });
-        const effectiveCanonicalArgs = [...canonicalArgs, `plan=${planFingerprint}`];
+        effectiveCanonicalArgs = [...canonicalArgs, `plan=${planFingerprint}`];
+        planWarnings = compositeWarnings;
 
         const gate = enforceCompositeConfirmationGate({
           server,
@@ -1723,8 +1984,8 @@ export function registerHostProUltraMutationTools(
                 type: 'text',
                 text: [
                   ...(versionDriftWarning ? [`[VERSION DRIFT WARNING] ${versionDriftWarning}`] : []),
-                  `Dry-run firewall plan (profile=${selectedProfile}, exposureScore=${evaluation.exposureScore}/100): add=${plan.additions.length}, delete=${plan.deletions.length}.`,
-                  ...plan.warnings.map((w) => `[WARNING] ${w}`),
+                  `Dry-run firewall plan (profile=${selectedProfile}, exposureScore=${evaluation.exposureScore}/100): add=${plan.additions.length}, deferredDelete=${plan.deletions.length}.`,
+                  ...compositeWarnings.map((w) => `[WARNING] ${w}`),
                   ...commandPreviews.map((c) => `- ${c}`),
                   ...(gate.issuedToken
                     ? [
@@ -1743,9 +2004,10 @@ export function registerHostProUltraMutationTools(
               protectedSshPorts: [...protectedSshPorts],
               protectedPanelPorts: [...protectedPanelPorts],
               additions: plan.additions,
-              deletions: plan.deletions,
+              deletions: [],
+              deferredDeletions: plan.deletions,
               commandPreviews,
-              warnings: plan.warnings,
+              warnings: compositeWarnings,
               ...(gate.issuedToken
                 ? {
                     confirmationToken: gate.issuedToken.token,
@@ -1757,19 +2019,10 @@ export function registerHostProUltraMutationTools(
         }
 
         const addCmdSpec = getCommand('v-add-firewall-rule');
-        const delCmdSpec = getCommand('v-delete-firewall-rule');
         const updCmdSpec = getCommand('v-update-firewall');
-        if (!addCmdSpec || !delCmdSpec || !updCmdSpec) {
+        if (!addCmdSpec || !updCmdSpec) {
           throw new Error('Required firewall catalog commands are missing.');
         }
-
-        const executedSteps: Array<{
-          readonly command: string;
-          readonly args: readonly string[];
-          readonly ok: boolean;
-          readonly exitCode: number;
-          readonly stderr: string;
-        }> = [];
 
         const runValidatedFirewallCmd = async (
           commandName: string,
@@ -1785,14 +2038,21 @@ export function registerHostProUltraMutationTools(
           if (!check.allowed) {
             throw new Error(check.decision.reason);
           }
-          const res = await transport.execute({
-            targetId: target.id,
-            command: check.invocation.command,
-            args: check.invocation.args,
-            redactedArgs: check.invocation.redactedArgs,
-            timeoutMs: target.policy.timeoutMs,
-            maxOutputBytes: target.policy.maxOutputBytes,
-          });
+          mutationDispatched = true;
+          inFlightStep = commandName;
+          let res;
+          try {
+            res = await transport.execute({
+              targetId: target.id,
+              command: check.invocation.command,
+              args: check.invocation.args,
+              redactedArgs: check.invocation.redactedArgs,
+              timeoutMs: target.policy.timeoutMs,
+              maxOutputBytes: target.policy.maxOutputBytes,
+            });
+          } finally {
+            inFlightStep = undefined;
+          }
           executedSteps.push({
             command: commandName,
             args: check.invocation.redactedArgs,
@@ -1803,8 +2063,63 @@ export function registerHostProUltraMutationTools(
           return res;
         };
 
-        await reportToolProgress(ctx, 1, 3, 'Applying firewall rule additions before deletions', secrets);
+        const redactedEffectiveArgs = effectiveCanonicalArgs.map((a) => redactText(a, secrets));
+        const effectiveArgsHash = computeArgsHash(effectiveCanonicalArgs);
+        const recordFirewallErrorAudit = (
+          reasonCode: string,
+          exitCode?: number,
+          decision: AuditDecision = 'error',
+        ): void => {
+          executor.recordAuditEvent({
+            targetId: target.id,
+            tool: 'hestia_apply_profile_firewall',
+            command: `firewall:apply_profile:${selectedProfile}`,
+            risk: 'system',
+            decision,
+            reasonCode,
+            argsHash: effectiveArgsHash,
+            redactedArgs: redactedEffectiveArgs,
+            ...(exitCode !== undefined ? { exitCode } : {}),
+            ok: false,
+            durationMs: Date.now() - startedAt,
+          });
+        };
+        const abortFirewallRun = (stage: string): CallToolResult => {
+          const reason = mutationDispatched
+            ? `Outcome uncertain: aborted profile firewall application before ${stage} (${executedSteps.length} prior step(s) executed).`
+            : `Aborted profile firewall application before ${stage}.`;
+          recordFirewallErrorAudit('ABORTED');
+          return abortedCompositeResult(target.id, reason, {
+            executedSteps,
+            ...(mutationDispatched ? { outcomeUncertain: true } : {}),
+            warnings: compositeWarnings,
+          });
+        };
+
+        if ((deleteRuleIds?.length ?? 0) > 0) {
+          const reason =
+            'Composite firewall deletions are disabled in hestia_apply_profile_firewall because HestiaCP lacks a cross-writer host lock for numeric rule IDs. Verify live rules and invoke hestia_delete_firewall_rule individually.';
+          recordFirewallErrorAudit('FIREWALL_DELETE_UNSUPPORTED_IN_COMPOSITE', undefined, 'deny');
+          return {
+            content: [{ type: 'text', text: reason }],
+            structuredContent: {
+              ok: false,
+              targetId: target.id,
+              reasonCode: 'FIREWALL_DELETE_UNSUPPORTED_IN_COMPOSITE',
+              reason,
+              deferredDeletions: plan.deletions,
+              executedSteps,
+              warnings: compositeWarnings,
+            },
+            isError: true,
+          };
+        }
+
+        await reportToolProgress(ctx, 1, 2, 'Applying firewall rule additions', secrets);
         for (const addition of plan.additions) {
+          if (effectiveSignal?.aborted) {
+            return abortFirewallRun('v-add-firewall-rule');
+          }
           const res = await runValidatedFirewallCmd(
             'v-add-firewall-rule',
             packPositionalArgs([
@@ -1816,6 +2131,7 @@ export function registerHostProUltraMutationTools(
             ]),
           );
           if (!res.ok) {
+            recordFirewallErrorAudit('FIREWALL_ADD_FAILED', res.exitCode);
             return {
               content: [
                 {
@@ -1828,75 +2144,18 @@ export function registerHostProUltraMutationTools(
                 targetId: target.id,
                 reasonCode: 'FIREWALL_ADD_FAILED',
                 executedSteps,
-                warnings: plan.warnings,
+                deferredDeletions: plan.deletions,
+                warnings: compositeWarnings,
               },
               isError: true,
             };
           }
         }
 
-        // Delete higher rule numbers first so lower rule numbers remain stable if Hestia renumbers
-        if (orderedDeletions.length > 0) {
-          const latestFwRes = await executeCatalogRead({
-            transport,
-            target,
-            commandName: 'v-list-firewall',
-            args: ['json'],
-          });
-          const latestFirewallRules = latestFwRes.ok
-            ? (extractParsedRecord(latestFwRes, secrets) ?? null)
-            : null;
-          if (!latestFwRes.ok || !latestFirewallRules) {
-            const detail = !latestFwRes.ok
-              ? redactText(latestFwRes.stderr || `exit ${latestFwRes.exitCode}`, secrets)
-              : 'v-list-firewall returned non-JSON or empty output.';
-            const reason = `Aborted firewall deletions before v-delete-firewall-rule: unable to re-verify live firewall rules (${detail}).`;
-            return {
-              content: [{ type: 'text', text: reason }],
-              structuredContent: {
-                ok: false,
-                targetId: target.id,
-                reasonCode: 'FIREWALL_DRIFT_DETECTED',
-                reason,
-                executedSteps,
-              },
-              isError: true,
-            };
+        if (plan.additions.length > 0 && syncFirewall !== false) {
+          if (effectiveSignal?.aborted) {
+            return abortFirewallRun('v-update-firewall');
           }
-          const liveRulesById = new Map(
-            extractActiveFirewallRules(latestFirewallRules).map((r) => [r.id, r]),
-          );
-          for (const deletion of orderedDeletions) {
-            const live = liveRulesById.get(deletion.ruleId);
-            if (
-              !live ||
-              live.action !== deletion.action ||
-              live.ip !== deletion.ip ||
-              live.port !== deletion.port ||
-              live.protocol !== deletion.protocol
-            ) {
-              const reason = live
-                ? `Aborted firewall deletions: rule #${deletion.ruleId} drifted on host (expected ${deletion.action} ${deletion.ip} ${deletion.port}/${deletion.protocol}, found ${live.action} ${live.ip} ${live.port}/${live.protocol}).`
-                : `Aborted firewall deletions: rule #${deletion.ruleId} (${deletion.action} ${deletion.ip} ${deletion.port}/${deletion.protocol}) no longer exists on host.`;
-              return {
-                content: [{ type: 'text', text: reason }],
-                structuredContent: {
-                  ok: false,
-                  targetId: target.id,
-                  reasonCode: 'FIREWALL_DRIFT_DETECTED',
-                  reason,
-                  executedSteps,
-                },
-                isError: true,
-              };
-            }
-          }
-        }
-        for (const deletion of orderedDeletions) {
-          await runValidatedFirewallCmd('v-delete-firewall-rule', [deletion.ruleId]);
-        }
-
-        if ((plan.additions.length > 0 || plan.deletions.length > 0) && syncFirewall !== false) {
           await runValidatedFirewallCmd('v-update-firewall', []);
         }
 
@@ -1906,13 +2165,13 @@ export function registerHostProUltraMutationTools(
           tool: 'hestia_apply_profile_firewall',
           command: `firewall:apply_profile:${selectedProfile}`,
           risk: 'system',
-          decision: 'allow',
-          argsHash: computeArgsHash(effectiveCanonicalArgs),
-          redactedArgs: effectiveCanonicalArgs,
+          decision: allOk ? 'allow' : 'error',
+          argsHash: effectiveArgsHash,
+          redactedArgs: redactedEffectiveArgs,
           ok: allOk,
-          durationMs: 0,
+          durationMs: Date.now() - startedAt,
         });
-        await reportToolProgress(ctx, 3, 3, 'Completed profile firewall application', secrets);
+        await reportToolProgress(ctx, 2, 2, 'Completed profile firewall application', secrets);
 
         return {
           content: [
@@ -1920,26 +2179,78 @@ export function registerHostProUltraMutationTools(
               type: 'text',
               text: [
                 ...(versionDriftWarning ? [`[VERSION DRIFT WARNING] ${versionDriftWarning}`] : []),
-                `Applied profile firewall (${target.id}, profile=${selectedProfile}): steps=${executedSteps.length}, ok=${String(allOk)}.`,
-                ...plan.warnings.map((w) => `[WARNING] ${w}`),
+                `Applied profile firewall (${target.id}, profile=${selectedProfile}): additions=${plan.additions.length}, deleted=0 (deferredDeletions=${plan.deletions.length}), steps=${executedSteps.length}, ok=${String(allOk)}.`,
+                ...compositeWarnings.map((w) => `[WARNING] ${w}`),
               ].join('\n'),
             },
           ],
           structuredContent: {
             ok: allOk,
+            dryRun: false,
             targetId: target.id,
             profile: selectedProfile,
             protectedSshPorts: [...protectedSshPorts],
             protectedPanelPorts: [...protectedPanelPorts],
+            addedCount: plan.additions.length,
+            deletedCount: 0,
+            deferredDeletions: plan.deletions,
             executedSteps,
-            warnings: plan.warnings,
+            warnings: compositeWarnings,
           },
           ...(allOk ? {} : { isError: true }),
         };
-        } catch (error) {
-          return transportErrorResult(target.id, error, secrets);
+          }),
+        );
+      } catch (error) {
+        const rawMessage = redactError(error, secrets);
+        const isAbort = isAbortSignalError(error) || Boolean(effectiveSignal?.aborted);
+        const isTimeout = /\b(aborted|timed out|exceeded deadline)\b/i.test(rawMessage);
+        const message =
+          mutationDispatched && !rawMessage.startsWith('Outcome uncertain:')
+            ? `Outcome uncertain: ${inFlightStep ?? 'firewall step'} may have executed before ${isAbort ? 'cancellation' : isTimeout ? 'timeout' : 'transport error'} (${rawMessage})`
+            : rawMessage;
+        executor.recordAuditEvent({
+          targetId: target.id,
+          tool: 'hestia_apply_profile_firewall',
+          command: `firewall:apply_profile:${selectedProfile}`,
+          risk: 'system',
+          decision: 'error',
+          reasonCode: isAbort ? 'ABORTED' : 'TRANSPORT_ERROR',
+          argsHash: computeArgsHash(effectiveCanonicalArgs),
+          redactedArgs: effectiveCanonicalArgs.map((a) => redactText(a, secrets)),
+          ok: false,
+          durationMs: Date.now() - startedAt,
+        });
+        if (isAbort) {
+          return abortedCompositeResult(target.id, message, {
+            ...(mutationDispatched || executedSteps.length > 0
+              ? {
+                  profile: selectedProfile,
+                  executedSteps,
+                  outcomeUncertain: mutationDispatched,
+                  warnings: planWarnings,
+                }
+              : {}),
+          });
         }
-      });
+        if (mutationDispatched || executedSteps.length > 0) {
+          return {
+            content: [{ type: 'text', text: message }],
+            structuredContent: {
+              ok: false,
+              targetId: target.id,
+              reasonCode: 'TRANSPORT_ERROR',
+              reason: message,
+              profile: selectedProfile,
+              executedSteps,
+              outcomeUncertain: mutationDispatched,
+              warnings: planWarnings,
+            },
+            isError: true,
+          };
+        }
+        return transportErrorResult(target.id, error, secrets);
+      }
     },
   );
 
@@ -2117,6 +2428,13 @@ export function registerHostProUltraMutationTools(
               reason: `hestia_ultra_apt_security_upgrade is restricted to Ultra mode (allowDestructive=true and allowSystem=true) on target "${target.id}".`,
             };
           }
+          if (target.transport === 'ssh' && target.sshExecMode === 'sudo') {
+            return {
+              reasonCode: 'SUDO_LITERAL_UNSUPPORTED',
+              reason:
+                'hestia_ultra_apt_security_upgrade requires direct SSH mode (sshExecMode="direct") because sudoers and env_reset cannot safely execute non-interactive APT or unattended-upgrade runs.',
+            };
+          }
           return undefined;
         },
         buildRequest: (target) => ({
@@ -2127,16 +2445,39 @@ export function registerHostProUltraMutationTools(
           maxOutputBytes: target.policy.maxOutputBytes,
         }),
         classifyFailure: ({ stderr }) => {
-          if (stderr.includes('DPKG_AUDIT_FAILED')) {
+          const hasMarker = (marker: string): boolean =>
+            new RegExp(`(?:^|\\r?\\n)${marker}(?:\\r?\\n|$)`).test(stderr);
+          if (hasMarker('UNATTENDED_UPGRADE_REQUIRED')) {
+            return {
+              reasonCode: 'UNATTENDED_UPGRADE_REQUIRED',
+              reason:
+                'unattended-upgrade is not installed on the target host (required for mode="security_only").',
+            };
+          }
+          if (hasMarker('APT_SECURITY_POLICY_UNSUPPORTED')) {
+            return {
+              reasonCode: 'APT_SECURITY_POLICY_UNSUPPORTED',
+              reason:
+                'Configured Unattended-Upgrade origins include non-security sources or no security origin; refusing mode="security_only" before apt-get update.',
+            };
+          }
+          if (hasMarker('POST_DPKG_AUDIT_FAILED')) {
+            return {
+              reasonCode: 'POST_DPKG_AUDIT_FAILED',
+              reason: 'Post-upgrade dpkg --audit reported incomplete package state.',
+            };
+          }
+          if (hasMarker('DPKG_AUDIT_FAILED')) {
             return {
               reasonCode: 'DPKG_AUDIT_FAILED',
               reason: 'Pre-upgrade dpkg --audit reported broken or unconfigured packages; upgrade aborted.',
             };
           }
-          if (stderr.includes('POST_DPKG_AUDIT_FAILED')) {
+          if (hasMarker('POST_UPGRADE_SERVICE_DEGRADED')) {
             return {
-              reasonCode: 'POST_DPKG_AUDIT_FAILED',
-              reason: 'Post-upgrade dpkg --audit reported incomplete package state.',
+              reasonCode: 'POST_UPGRADE_SERVICE_DEGRADED',
+              reason:
+                'One or more core services that were active before the upgrade are no longer active afterwards.',
             };
           }
           return undefined;
@@ -2151,6 +2492,19 @@ export function registerHostProUltraMutationTools(
   );
 
   // 5. Ultra tool: hestia_ultra_bulk_cleanup
+  const ULTRA_BULK_CLEANUP_ACTION_EFFECTS: Readonly<
+    Record<HostUltraBulkCleanupAction, 'global' | 'whole_account'>
+  > = {
+    apt_clean: 'global',
+    apt_autoremove: 'global',
+    journal_vacuum: 'global',
+    hst_backups_retention: 'global',
+    stale_backup_tmp: 'whole_account',
+    stale_ssl_tmp: 'whole_account',
+    stale_php_sessions: 'whole_account',
+    empty_wp_debug_logs: 'whole_account',
+  };
+
   server.registerTool(
     'hestia_ultra_bulk_cleanup',
     {
@@ -2235,6 +2589,9 @@ export function registerHostProUltraMutationTools(
         `vacuum:${effectiveVacuumTime}`,
         `keep:${effectiveKeep}`,
       ];
+      const hasGlobalAction = resolvedActions.some(
+        (action) => ULTRA_BULK_CLEANUP_ACTION_EFFECTS[action] === 'global',
+      );
 
       return executeHostMutationWithGates({
         server,
@@ -2250,11 +2607,23 @@ export function registerHostProUltraMutationTools(
         confirm,
         confirmationToken,
         canonicalArgs,
+        scope: {
+          ...(validatedUser !== undefined ? { user: validatedUser } : {}),
+          globalAllUsers: hasGlobalAction || validatedUser === undefined,
+          wholeAccount: true,
+        },
         checkTargetUnsupported: (target) => {
           if (!target.policy.allowDestructive || !target.policy.allowWrite) {
             return {
               reasonCode: 'RISK_NOT_ALLOWED',
               reason: `hestia_ultra_bulk_cleanup is restricted to Ultra mode (allowDestructive=true and allowSystem=true) on target "${target.id}".`,
+            };
+          }
+          if (target.transport === 'ssh' && target.sshExecMode === 'sudo') {
+            return {
+              reasonCode: 'SUDO_LITERAL_UNSUPPORTED',
+              reason:
+                'hestia_ultra_bulk_cleanup requires direct SSH mode (sshExecMode="direct") because sudoers, env_reset, and unprivileged tenant cleanup cannot safely execute in sudo mode.',
             };
           }
           return undefined;

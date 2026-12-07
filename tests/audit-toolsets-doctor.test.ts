@@ -245,6 +245,7 @@ describe('audit-log, toolsets, executor wiring, and CLI doctor', () => {
       expect([...parseToolsets('')]).toEqual([...TOOLSET_NAMES]);
       expect([...parseToolsets('all')]).toEqual([...TOOLSET_NAMES]);
       expect([...parseToolsets('minimal')]).toEqual(['core', 'knowledge']);
+      expect([...parseToolsets('compact')]).toEqual([]);
       expect([...parseToolsets('ops')]).toEqual([
         'core',
         'diagnostics',
@@ -1006,9 +1007,9 @@ describe('audit-log, toolsets, executor wiring, and CLI doctor', () => {
         },
       });
       expect(codeHelp).toBe(0);
-      expect(helpOut).toContain('93 read-only');
-      expect(helpOut).toContain('45 core + knowledge');
-      expect(helpOut).toContain('46 starter tools');
+      expect(helpOut).toContain('94 read-only');
+      expect(helpOut).toContain('46 core + knowledge');
+      expect(helpOut).toContain('47 starter tools');
       expect(helpOut).toContain('All 11 toolsets including mutations');
       expect(helpOut).toContain('--mode <mode>');
       expect(helpOut).toContain('--http');

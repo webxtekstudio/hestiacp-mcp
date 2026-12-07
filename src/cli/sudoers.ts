@@ -75,7 +75,7 @@ const READONLY_TOOLKIT_LITERALS: readonly string[] = [
   'v-security-audit --system --json --skip-malware',
   'v-security-audit --backend --json',
   'v-security-audit --backend --json --quiet',
-  'v-system-report ""',
+  'v-system-report --no-email',
   'v-mail-forward-policy --status',
   'v-mail-forward-policy --audit --json',
   'v-optimize-fail2ban --status',
@@ -112,8 +112,6 @@ const OPT_IN_TOOLKIT_PARAMETERIZED_LITERALS: readonly string[] = [
   'v-harden-server --unban *',
   'v-harden-server --whitelist *',
   'v-optimize-fail2ban --unban *',
-  // Trailing standalone * stays final so classic sudo >= 1.9.9 and sudo-rs accept user-scoped arguments.
-  'v-prune-backups *',
   'v-restic-manager --export-tar *',
 ];
 
@@ -385,6 +383,8 @@ export function generateLiteralSudoers(options: GenerateLiteralSudoersOptions = 
     '#   - Note: Defaults !requiretty is intentionally omitted (off by default on Debian/Ubuntu, unsupported in sudo-rs).',
     '#   - Install as /etc/sudoers.d/hestiacp-mcp with mode 0440 and ALWAYS validate first:',
     '#       visudo -cf /etc/sudoers.d/hestiacp-mcp',
+    '#   - Upgrading from older drop-ins: replace /etc/sudoers.d/hestiacp-mcp completely so',
+    '#     legacy wildcard rules (v-prune-backups *) and unflagged v-system-report "" are removed.',
     '#   - Recommended for unprivileged journald reads (avoids sudo overhead on journalctl):',
     `#       usermod -aG systemd-journal ${user}`,
     '#',

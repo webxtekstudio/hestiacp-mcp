@@ -218,7 +218,7 @@ describe('transport/ssh-transport', () => {
     ).rejects.toThrow(/Unsafe JSON|__proto__/i);
   });
 
-  it('executes all 24 static 0-arg health checks and detects version', async () => {
+  it('executes all 25 static 0-arg health checks and detects version', async () => {
     const executedCommands: string[] = [];
     const runner: SshCommandRunner = async (_file, args) => {
       const cmd = args[args.length - 1] ?? '';
@@ -242,7 +242,7 @@ describe('transport/ssh-transport', () => {
       expect(result.checkId).toBe(checkId);
     }
 
-    expect(executedCommands).toHaveLength(24);
+    expect(executedCommands).toHaveLength(25);
     expect(executedCommands[0]).toBe('sudo -n /usr/sbin/nginx -t');
     expect(executedCommands[1]).toBe('sudo -n /usr/sbin/apache2ctl -t');
     expect(executedCommands[2]).toBe('sudo -n /usr/bin/fail2ban-client ping');
@@ -253,63 +253,68 @@ describe('transport/ssh-transport', () => {
     expect(executedCommands[6]).toBe('ls -1 /usr/local/hestia/bin');
     expect(executedCommands[7]).toBe('apt-mark showhold');
     expect(executedCommands[8]).toContain('/var/log/hestia/hestia-tools-version-hold.state');
-    expect(executedCommands[9]).toContain('---UPTIME---');
-    expect(executedCommands[9]).toContain('---FAILED_UNITS---');
-    expect(executedCommands[10]).toBe(
+    expect(executedCommands[9]).toContain('TOOLKIT_REPO_PATH=');
+    expect(executedCommands[9]).toContain('TOOLKIT_GIT_HEAD=');
+    expect(executedCommands[9]).toContain('HAS_TOOLKIT_MANIFEST=');
+    expect(executedCommands[9]).toContain('CRON_FILE_PRESENT=');
+    expect(executedCommands[9]).toContain('INSTALLED_HOOKS=');
+    expect(executedCommands[10]).toContain('---UPTIME---');
+    expect(executedCommands[10]).toContain('---FAILED_UNITS---');
+    expect(executedCommands[11]).toBe(
       '(sudo -n /usr/sbin/exim4 -bpc 2>/dev/null || sudo -n /usr/sbin/exim -bpc)',
     );
-    expect(executedCommands[11]).toBe(
+    expect(executedCommands[12]).toBe(
       '(sudo -n /usr/sbin/exim4 -bp 2>/dev/null || sudo -n /usr/sbin/exim -bp) | head -n 50',
     );
-    expect(executedCommands[12]).toContain('/var/log/hestia/backup-verify.status');
-    expect(executedCommands[13]).toContain('---SSHD---');
-    expect(executedCommands[13]).toContain('sudo -n /usr/sbin/sshd -T');
-    expect(executedCommands[13]).toContain('sudo -n /usr/sbin/sysctl -n net.ipv4.tcp_syncookies');
-    expect(executedCommands[13]).not.toContain('sysctl net.ipv4.');
-    expect(executedCommands[13]).toContain('sudo -n /usr/sbin/ip6tables -S INPUT');
-    expect(executedCommands[13]).toContain('sudo -n /usr/sbin/nft list tables ip6');
-    expect(executedCommands[13]).not.toContain('hestia_ipv6_guard');
-    expect(executedCommands[13]).toContain('---APT_UPGRADES---');
-    expect(executedCommands[14]).toContain('CROWDSEC_NOT_INSTALLED');
-    expect(executedCommands[14]).toContain('sudo -n /usr/bin/cscli');
-    expect(executedCommands[15]).toContain('sudo -n /usr/bin/fail2ban-client status');
-    expect(executedCommands[16]).toContain('---SERVICES---');
-    expect(executedCommands[17]).toContain('---TOP_IPS---');
-    expect(executedCommands[17]).toContain('[ -r "$f" ] && /usr/bin/tail -n 2000 -- "$f"');
-    expect(executedCommands[17]).not.toContain('sudo -n /usr/bin/tail');
-    expect(executedCommands[18]).toContain('---INODES---');
-    expect(executedCommands[18]).toContain('---VARLOG---');
-    expect(executedCommands[18]).toContain('sudo -n /usr/bin/journalctl -k --since "24 hours ago" --no-pager');
-    expect(executedCommands[19]).toContain('---SOCKETS---');
-    expect(executedCommands[19]).toContain('sudo -n /usr/bin/ss -tulnp');
-    expect(executedCommands[19]).toContain("/usr/bin/stat -c '%s %a %U:%G' /etc/ld.so.preload");
-    expect(executedCommands[19]).not.toContain('sudo -n /usr/bin/stat -c \'%s %a');
-    expect(executedCommands[19]).toContain('---PERSISTENCE_48H---');
-    expect(executedCommands[19]).not.toContain('/environ');
-    expect(executedCommands[19]).not.toContain('cat ');
-    expect(executedCommands[20]).toContain('---PANICLOG_BYTES---');
-    expect(executedCommands[20]).toContain('---HOST_IPS---');
-    expect(executedCommands[20]).toContain('sudo -n /usr/bin/stat -c \'%s\' /var/log/exim4/paniclog');
-    expect(executedCommands[20]).toContain('sudo -n /usr/sbin/exim4');
-    expect(executedCommands[21]).toContain('---PING---');
-    expect(executedCommands[21]).toContain('sudo -n /usr/bin/mariadb-admin ping');
-    expect(executedCommands[21]).toContain('sudo -n /usr/bin/mariadb-admin status');
-    expect(executedCommands[21]).toContain('sudo -n /usr/bin/mariadb-admin extended-status');
-    expect(executedCommands[21]).toContain('sudo -n /usr/bin/mysqladmin');
-    expect(executedCommands[21]).not.toContain('sudo -n mariadb -NBe');
-    expect(executedCommands[21]).toContain('---CRASHES_24H---');
-    expect(executedCommands[21]).toContain('sudo -n /usr/bin/journalctl -u mariadb');
-    expect(executedCommands[22]).toContain('---RESOURCES---');
-    expect(executedCommands[22]).toContain('sudo -n /usr/bin/ss -tuln');
-    expect(executedCommands[22]).not.toContain('ss -tulnp');
-    expect(executedCommands[22]).toContain('sudo -n /usr/sbin/sysctl -n net.ipv4.tcp_syncookies');
-    expect(executedCommands[22]).not.toContain('sysctl net.ipv4.');
-    expect(executedCommands[22]).not.toContain('hestia_ipv6_guard');
-    expect(executedCommands[23]).toContain('---FAIL2BAN_COUNTS---');
+    expect(executedCommands[13]).toContain('/var/log/hestia/backup-verify.status');
+    expect(executedCommands[14]).toContain('---SSHD---');
+    expect(executedCommands[14]).toContain('sudo -n /usr/sbin/sshd -T');
+    expect(executedCommands[14]).toContain('sudo -n /usr/sbin/sysctl -n net.ipv4.tcp_syncookies');
+    expect(executedCommands[14]).not.toContain('sysctl net.ipv4.');
+    expect(executedCommands[14]).toContain('sudo -n /usr/sbin/ip6tables -S INPUT');
+    expect(executedCommands[14]).toContain('sudo -n /usr/sbin/nft list tables ip6');
+    expect(executedCommands[14]).not.toContain('hestia_ipv6_guard');
+    expect(executedCommands[14]).toContain('---APT_UPGRADES---');
+    expect(executedCommands[15]).toContain('CROWDSEC_NOT_INSTALLED');
+    expect(executedCommands[15]).toContain('sudo -n /usr/bin/cscli');
+    expect(executedCommands[16]).toContain('sudo -n /usr/bin/fail2ban-client status');
+    expect(executedCommands[17]).toContain('---SERVICES---');
+    expect(executedCommands[18]).toContain('---TOP_IPS---');
+    expect(executedCommands[18]).toContain('[ -r "$f" ] && /usr/bin/tail -n 2000 -- "$f"');
+    expect(executedCommands[18]).not.toContain('sudo -n /usr/bin/tail');
+    expect(executedCommands[19]).toContain('---INODES---');
+    expect(executedCommands[19]).toContain('---VARLOG---');
+    expect(executedCommands[19]).toContain('sudo -n /usr/bin/journalctl -k --since "24 hours ago" --no-pager');
+    expect(executedCommands[20]).toContain('---SOCKETS---');
+    expect(executedCommands[20]).toContain('sudo -n /usr/bin/ss -tulnp');
+    expect(executedCommands[20]).toContain("/usr/bin/stat -c '%s %a %U:%G' /etc/ld.so.preload");
+    expect(executedCommands[20]).not.toContain('sudo -n /usr/bin/stat -c \'%s %a');
+    expect(executedCommands[20]).toContain('---PERSISTENCE_48H---');
+    expect(executedCommands[20]).not.toContain('/environ');
+    expect(executedCommands[20]).not.toContain('cat ');
+    expect(executedCommands[21]).toContain('---PANICLOG_BYTES---');
+    expect(executedCommands[21]).toContain('---HOST_IPS---');
+    expect(executedCommands[21]).toContain('sudo -n /usr/bin/stat -c \'%s\' /var/log/exim4/paniclog');
+    expect(executedCommands[21]).toContain('sudo -n /usr/sbin/exim4');
+    expect(executedCommands[22]).toContain('---PING---');
+    expect(executedCommands[22]).toContain('sudo -n /usr/bin/mariadb-admin ping');
+    expect(executedCommands[22]).toContain('sudo -n /usr/bin/mariadb-admin status');
+    expect(executedCommands[22]).toContain('sudo -n /usr/bin/mariadb-admin extended-status');
+    expect(executedCommands[22]).toContain('sudo -n /usr/bin/mysqladmin');
+    expect(executedCommands[22]).not.toContain('sudo -n mariadb -NBe');
+    expect(executedCommands[22]).toContain('---CRASHES_24H---');
+    expect(executedCommands[22]).toContain('sudo -n /usr/bin/journalctl -u mariadb');
+    expect(executedCommands[23]).toContain('---RESOURCES---');
     expect(executedCommands[23]).toContain('sudo -n /usr/bin/ss -tuln');
     expect(executedCommands[23]).not.toContain('ss -tulnp');
     expect(executedCommands[23]).toContain('sudo -n /usr/sbin/sysctl -n net.ipv4.tcp_syncookies');
     expect(executedCommands[23]).not.toContain('sysctl net.ipv4.');
+    expect(executedCommands[23]).not.toContain('hestia_ipv6_guard');
+    expect(executedCommands[24]).toContain('---FAIL2BAN_COUNTS---');
+    expect(executedCommands[24]).toContain('sudo -n /usr/bin/ss -tuln');
+    expect(executedCommands[24]).not.toContain('ss -tulnp');
+    expect(executedCommands[24]).toContain('sudo -n /usr/sbin/sysctl -n net.ipv4.tcp_syncookies');
+    expect(executedCommands[24]).not.toContain('sysctl net.ipv4.');
 
     expect(await transport.detectVersion()).toBe('1.10.10');
 
@@ -1329,16 +1334,16 @@ describe('transport/ssh-transport', () => {
     let mutationAttempts = 0;
     const runner: SshCommandRunner = async (_file, argv) => {
       const cmd = argv[argv.length - 1] ?? '';
+      if (cmd.includes('systemctl restart')) {
+        mutationAttempts += 1;
+        return { exitCode: 255, stdout: '', stderr: 'Connection reset by peer' };
+      }
       if (cmd.includes('systemctl show')) {
         readAttempts += 1;
         if (readAttempts === 1) {
           return { exitCode: 255, stdout: '', stderr: 'Connection reset by peer' };
         }
         return { exitCode: 0, stdout: 'Id=nginx.service\nActiveState=active\n', stderr: '' };
-      }
-      if (cmd.includes('systemctl restart')) {
-        mutationAttempts += 1;
-        return { exitCode: 255, stdout: '', stderr: 'Connection reset by peer' };
       }
       return { exitCode: 0, stdout: '', stderr: '' };
     };

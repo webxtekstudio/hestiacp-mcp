@@ -91,6 +91,13 @@ const CONTROL_CHAR_REGEX = /[\x00-\x1f\x7f]/;
 const FORBIDDEN_JSON_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const SHA256_HEX_REGEX = /^[a-f0-9]{64}$/;
 
+class AuditTailCorruptedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'AuditTailCorruptedError';
+  }
+}
+
 /**
  * Computes a deterministic SHA-256 hex digest over raw command arguments
  * so audit logs can correlate invocations without storing raw secrets.
@@ -314,19 +321,31 @@ function appendJsonlLineSafely(
   assertSafeParentDirectory(resolvedPath, skipPosixPermissionCheck);
   rotateAuditLogIfNeeded(
     resolvedPath,
-    Buffer.byteLength(line, 'utf8'),
+    Buffer.byteLength(line, 'utf8') + 1,
     maxFileBytes,
     skipPosixPermissionCheck,
   );
   assertNotSymlinkIfExists(resolvedPath);
 
-  const flags =
-    constants.O_WRONLY |
+  const baseFlags =
     constants.O_CREAT |
     constants.O_APPEND |
     (constants.O_NOFOLLOW ?? 0);
 
-  const fd = openSync(resolvedPath, flags, 0o600);
+  let fd: number;
+  let canReadFd = true;
+  try {
+    fd = openSync(resolvedPath, constants.O_RDWR | baseFlags, 0o600);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    if (code === 'EACCES' || code === 'EPERM') {
+      fd = openSync(resolvedPath, constants.O_WRONLY | baseFlags, 0o600);
+      canReadFd = false;
+    } else {
+      throw error;
+    }
+  }
+
   try {
     const stat = fstatSync(fd);
     if (!stat.isFile()) {
@@ -339,7 +358,53 @@ function appendJsonlLineSafely(
         );
       }
     }
-    const buf = Buffer.from(line, 'utf8');
+    let lineToWrite = line;
+    if (canReadFd && stat.size > 0) {
+      let lastByteRead = 0;
+      const lastByte = Buffer.alloc(1);
+      try {
+        lastByteRead = readSync(fd, lastByte, 0, 1, stat.size - 1);
+      } catch {
+        // Degrade to direct append if tail newline inspection fails.
+        lastByteRead = 0;
+      }
+      if (lastByteRead === 1 && lastByte[0] !== 0x0a) {
+        const tailStart = Math.max(0, stat.size - MAX_DISK_TAIL_READ_BYTES);
+        const tailLen = stat.size - tailStart;
+        const tailBuf = Buffer.alloc(tailLen);
+        let tailRead = 0;
+        while (tailRead < tailLen) {
+          const r = readSync(fd, tailBuf, tailRead, tailLen - tailRead, tailStart + tailRead);
+          if (r <= 0) break;
+          tailRead += r;
+        }
+        let tailText = tailBuf.subarray(0, tailRead).toString('utf8');
+        if (tailStart > 0) {
+          const firstNl = tailText.indexOf('\n');
+          if (firstNl < 0) {
+            throw new AuditTailCorruptedError(
+              'Active audit log tail line exceeds inspection window without a terminating newline.',
+            );
+          }
+          tailText = tailText.slice(firstNl + 1);
+        }
+        const lastNl = tailText.lastIndexOf('\n');
+        const trailingSegment = lastNl >= 0 ? tailText.slice(lastNl + 1) : tailText;
+        const trailingParsed = parseSafeAuditLine(trailingSegment);
+        if (
+          trailingSegment.trim().length > 0 &&
+          (!trailingParsed ||
+            typeof trailingParsed.entryHash !== 'string' ||
+            !SHA256_HEX_REGEX.test(trailingParsed.entryHash))
+        ) {
+          throw new AuditTailCorruptedError(
+            'Active audit log ends with a torn or malformed JSONL line; suspending disk appends.',
+          );
+        }
+        lineToWrite = `\n${line}`;
+      }
+    }
+    const buf = Buffer.from(lineToWrite, 'utf8');
     let offset = 0;
     while (offset < buf.length) {
       const written = writeSync(fd, buf, offset, buf.length - offset);
@@ -395,6 +460,16 @@ function readTailTextSafely(
   const preStat = assertNotSymlinkIfExists(resolvedPath);
   if (!preStat) {
     return { exists: false, text: '' };
+  }
+  if (!skipPosixPermissionCheck && process.platform !== 'win32') {
+    if ((preStat.mode & POSIX_GROUP_WORLD_WRITE_MASK) !== 0) {
+      throw new Error(
+        `Audit log file permissions are too open (${(preStat.mode & 0o777).toString(8)}); group/world write is disallowed.`,
+      );
+    }
+  }
+  if (preStat.size === 0) {
+    return { exists: true, text: '' };
   }
 
   const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0);
@@ -747,7 +822,9 @@ export class AuditLogger {
   private readonly entries: AuditEvent[] = [];
   private memoryLastHash: string = GENESIS_AUDIT_HASH;
   private diskLastHash: string = GENESIS_AUDIT_HASH;
+  private diskHashInitialized = false;
   private degraded = false;
+  private diskWritesSuspended = false;
   private droppedDiskEvents = 0;
 
   constructor(options: AuditLoggerOptions = {}) {
@@ -766,36 +843,82 @@ export class AuditLogger {
 
     if (this.filePath) {
       try {
-        const activeInspection = inspectTailHashForInit(
-          this.filePath,
-          this.skipPosixPermissionCheck,
+        this.initializeDiskHash(true);
+      } catch (error) {
+        this.degraded = true;
+        this.diskHashInitialized = false;
+        this.stderr(
+          `[hestiacp-mcp] Audit log initialization degraded (${redactError(error)}); tail hash inspection will be retried before disk write.\n`,
         );
-        if (activeInspection.kind === 'valid') {
-          this.diskLastHash = activeInspection.entryHash;
-          this.memoryLastHash = activeInspection.entryHash;
-        } else if (activeInspection.kind === 'corrupted') {
-          this.degraded = true;
-          this.stderr(
-            `[hestiacp-mcp] Audit log initialization degraded (${activeInspection.reason}); chain continuity cannot be guaranteed from active tail.\n`,
-          );
-        } else {
-          const backupInspection = inspectTailHashForInit(
-            `${this.filePath}.1`,
-            this.skipPosixPermissionCheck,
-          );
-          if (backupInspection.kind === 'valid') {
-            this.diskLastHash = backupInspection.entryHash;
-            this.memoryLastHash = backupInspection.entryHash;
-          } else if (backupInspection.kind === 'corrupted') {
-            this.degraded = true;
-            this.stderr(
-              `[hestiacp-mcp] Audit log backup segment initialization degraded (${backupInspection.reason}); chain continuity cannot be guaranteed from backup tail.\n`,
-            );
-          }
-        }
-      } catch {
-        // Defer disk validation errors to record() / getRecent() without crashing constructor.
       }
+    } else {
+      this.diskHashInitialized = true;
+    }
+  }
+
+  private initializeDiskHash(syncMemoryHash: boolean): void {
+    if (!this.filePath) {
+      this.diskHashInitialized = true;
+      return;
+    }
+    const activeInspection = inspectTailHashForInit(
+      this.filePath,
+      this.skipPosixPermissionCheck,
+    );
+    if (activeInspection.kind === 'valid') {
+      this.diskLastHash = activeInspection.entryHash;
+      if (syncMemoryHash) {
+        this.memoryLastHash = activeInspection.entryHash;
+      }
+      this.diskHashInitialized = true;
+      this.degraded = false;
+      this.diskWritesSuspended = false;
+      return;
+    }
+    if (activeInspection.kind === 'corrupted') {
+      this.degraded = true;
+      this.diskWritesSuspended = true;
+      this.diskHashInitialized = false;
+      this.stderr(
+        `[hestiacp-mcp] Audit log initialization degraded (${activeInspection.reason}); suspending disk appends until corrupted tail is recovered.\n`,
+      );
+      return;
+    }
+
+    const backupInspection = inspectTailHashForInit(
+      `${this.filePath}.1`,
+      this.skipPosixPermissionCheck,
+    );
+    if (backupInspection.kind === 'valid') {
+      this.diskLastHash = backupInspection.entryHash;
+      if (syncMemoryHash) {
+        this.memoryLastHash = backupInspection.entryHash;
+      }
+      this.diskHashInitialized = true;
+      this.degraded = false;
+      this.diskWritesSuspended = false;
+      return;
+    }
+    if (backupInspection.kind === 'corrupted') {
+      this.degraded = true;
+      this.diskWritesSuspended = true;
+      this.diskHashInitialized = false;
+      this.stderr(
+        `[hestiacp-mcp] Audit log backup segment initialization degraded (${backupInspection.reason}); suspending disk appends until recovered.\n`,
+      );
+      return;
+    }
+
+    this.diskLastHash = GENESIS_AUDIT_HASH;
+    this.diskHashInitialized = true;
+    this.degraded = false;
+    this.diskWritesSuspended = false;
+  }
+
+  private pushMemoryEntry(entry: AuditEvent): void {
+    this.entries.push(entry);
+    if (this.entries.length > this.maxMemoryEntries) {
+      this.entries.splice(0, this.entries.length - this.maxMemoryEntries);
     }
   }
 
@@ -807,44 +930,239 @@ export class AuditLogger {
     return this.degraded;
   }
 
+  isDiskWritesSuspended(): boolean {
+    return this.diskWritesSuspended;
+  }
+
   getDroppedDiskEventCount(): number {
     return this.droppedDiskEvents;
   }
 
-  record(event: AuditEvent): void {
+  private recordInMemoryGapDropped(
+    event: AuditEvent,
+    stderrReason: string,
+    prefix = 'Audit log append failed',
+  ): void {
     const memClean = sanitizeEvent(event, this.memoryLastHash);
     this.memoryLastHash = memClean.entryHash!;
-    this.entries.push(memClean);
-    if (this.entries.length > this.maxMemoryEntries) {
-      this.entries.splice(0, this.entries.length - this.maxMemoryEntries);
+    this.pushMemoryEntry(memClean);
+    this.droppedDiskEvents += 1;
+    this.stderr(
+      `[hestiacp-mcp] ${prefix} (droppedDiskEvents=${this.droppedDiskEvents}): ${stderrReason}\n`,
+    );
+  }
+
+  private persistGapEntry(droppedCount: number, extraArgs: readonly string[] = []): void {
+    if (!this.filePath) {
+      return;
+    }
+    const gapArgs = [`droppedEvents=${droppedCount}`, ...extraArgs];
+    const gapEvent = sanitizeEvent(
+      {
+        timestamp: new Date().toISOString(),
+        targetId: 'system',
+        tool: 'audit_logger',
+        command: 'audit_gap',
+        risk: 'system',
+        decision: 'error',
+        reasonCode: 'AUDIT_LOG_GAP',
+        argsHash: computeArgsHash(gapArgs),
+        redactedArgs: gapArgs,
+        ok: false,
+        durationMs: 0,
+      },
+      this.diskLastHash,
+    );
+    appendJsonlLineSafely(
+      this.filePath,
+      `${JSON.stringify(gapEvent)}\n`,
+      this.maxFileBytes,
+      this.skipPosixPermissionCheck,
+    );
+    this.diskLastHash = gapEvent.entryHash!;
+    this.droppedDiskEvents = 0;
+
+    // Replace unpersisted trailing in-memory events with the persisted AUDIT_LOG_GAP entry
+    // so memory and disk remain aligned on event sequence and chain hashes.
+    const removeCount = Math.min(droppedCount, this.entries.length);
+    if (removeCount > 0) {
+      this.entries.splice(this.entries.length - removeCount, removeCount);
+    }
+    this.pushMemoryEntry(gapEvent);
+    this.memoryLastHash = gapEvent.entryHash!;
+
+    this.stderr(
+      `[hestiacp-mcp] Audit log disk persistence recovered after ${droppedCount} dropped disk event(s).\n`,
+    );
+  }
+
+  /**
+   * Preserves any damaged active audit segment (quarantining to `.corrupted.<ts>`),
+   * restores `diskLastHash` from the last verified prefix entry (or backup `.1` / genesis),
+   * and writes a chained `AUDIT_LOG_GAP` marker before resuming disk appends.
+   */
+  recoverCorruptedTail(): {
+    readonly recovered: boolean;
+    readonly quarantinePath?: string;
+    readonly lastVerifiedHash?: string;
+    readonly reason?: string;
+  } {
+    if (!this.filePath) {
+      this.degraded = false;
+      this.diskWritesSuspended = false;
+      this.diskHashInitialized = true;
+      return { recovered: true, lastVerifiedHash: this.diskLastHash };
     }
 
-    if (this.filePath) {
-      const diskClean =
-        this.diskLastHash === memClean.prevHash
-          ? memClean
-          : sanitizeEvent(event, this.diskLastHash);
-      try {
-        appendJsonlLineSafely(
-          this.filePath,
-          `${JSON.stringify(diskClean)}\n`,
-          this.maxFileBytes,
-          this.skipPosixPermissionCheck,
-        );
-        this.diskLastHash = diskClean.entryHash!;
+    try {
+      assertSafeParentDirectory(this.filePath, this.skipPosixPermissionCheck);
+      const activeInspection = inspectTailHashForInit(
+        this.filePath,
+        this.skipPosixPermissionCheck,
+      );
+      if (activeInspection.kind === 'valid') {
+        this.diskLastHash = activeInspection.entryHash;
+        this.diskWritesSuspended = false;
+        this.degraded = false;
+        this.diskHashInitialized = true;
         if (this.droppedDiskEvents > 0) {
-          this.stderr(
-            `[hestiacp-mcp] Audit log disk persistence recovered after ${this.droppedDiskEvents} dropped disk event(s).\n`,
-          );
-          this.droppedDiskEvents = 0;
+          this.persistGapEntry(this.droppedDiskEvents);
+        } else {
+          this.memoryLastHash = activeInspection.entryHash;
         }
-      } catch (error) {
-        this.droppedDiskEvents += 1;
-        const redacted = redactError(error);
-        this.stderr(
-          `[hestiacp-mcp] Audit log append failed (droppedDiskEvents=${this.droppedDiskEvents}): ${redacted}\n`,
-        );
+        return { recovered: true, lastVerifiedHash: this.diskLastHash };
       }
+
+      let lastVerifiedHash = GENESIS_AUDIT_HASH;
+      const backupInspection = inspectTailHashForInit(
+        `${this.filePath}.1`,
+        this.skipPosixPermissionCheck,
+      );
+      if (backupInspection.kind === 'valid') {
+        lastVerifiedHash = backupInspection.entryHash;
+      }
+
+      let quarantinePath: string | undefined;
+      if (activeInspection.kind === 'corrupted') {
+        const snap = readFullSegmentSafely(this.filePath, this.skipPosixPermissionCheck);
+        if (snap.exists) {
+          const rawLines = snap.content.split(/\r?\n/);
+          const validPrefix: AuditEvent[] = [];
+          for (const rawLine of rawLines) {
+            const trimmed = rawLine.trim();
+            if (trimmed.length === 0) continue;
+            const parsed = parseSafeAuditLine(trimmed);
+            if (
+              !parsed ||
+              typeof parsed.entryHash !== 'string' ||
+              !SHA256_HEX_REGEX.test(parsed.entryHash)
+            ) {
+              break;
+            }
+            validPrefix.push(parsed);
+          }
+          if (validPrefix.length > 0) {
+            const chainCheck = verifyAuditLogChain(validPrefix);
+            const verifiedCount = chainCheck.valid
+              ? validPrefix.length
+              : (chainCheck.checkedCount ?? 0);
+            if (verifiedCount > 0) {
+              lastVerifiedHash = validPrefix[verifiedCount - 1]!.entryHash!;
+            }
+          }
+
+          let candidate = `${this.filePath}.corrupted.${Date.now()}`;
+          let suffix = 1;
+          while (assertNotSymlinkIfExists(candidate) !== undefined) {
+            candidate = `${this.filePath}.corrupted.${Date.now()}-${suffix}`;
+            suffix += 1;
+          }
+          assertSafeParentDirectory(candidate, this.skipPosixPermissionCheck);
+          renameSync(this.filePath, candidate);
+          quarantinePath = candidate;
+        }
+      } else if (backupInspection.kind === 'corrupted') {
+        let candidate = `${this.filePath}.1.corrupted.${Date.now()}`;
+        let suffix = 1;
+        while (assertNotSymlinkIfExists(candidate) !== undefined) {
+          candidate = `${this.filePath}.1.corrupted.${Date.now()}-${suffix}`;
+          suffix += 1;
+        }
+        assertSafeParentDirectory(candidate, this.skipPosixPermissionCheck);
+        renameSync(`${this.filePath}.1`, candidate);
+        quarantinePath = candidate;
+      }
+
+      this.diskLastHash = lastVerifiedHash;
+      this.diskWritesSuspended = false;
+      this.degraded = false;
+      this.diskHashInitialized = true;
+
+      if (quarantinePath || this.droppedDiskEvents > 0) {
+        this.persistGapEntry(
+          this.droppedDiskEvents,
+          quarantinePath ? [`quarantined=${path.basename(quarantinePath)}`] : [],
+        );
+      } else {
+        this.memoryLastHash = lastVerifiedHash;
+      }
+
+      return {
+        recovered: true,
+        ...(quarantinePath !== undefined ? { quarantinePath } : {}),
+        lastVerifiedHash: this.diskLastHash,
+      };
+    } catch (error) {
+      return {
+        recovered: false,
+        reason: redactError(error),
+      };
+    }
+  }
+
+  record(event: AuditEvent): void {
+    if (!this.filePath) {
+      const memClean = sanitizeEvent(event, this.memoryLastHash);
+      this.memoryLastHash = memClean.entryHash!;
+      this.pushMemoryEntry(memClean);
+      return;
+    }
+
+    try {
+      if (!this.diskHashInitialized && !this.diskWritesSuspended) {
+        this.initializeDiskHash(false);
+      }
+
+      if (this.diskWritesSuspended) {
+        this.recordInMemoryGapDropped(
+          event,
+          'disk writes suspended while audit segment tail is corrupted',
+          'Audit log append suspended',
+        );
+        return;
+      }
+
+      if (this.droppedDiskEvents > 0) {
+        this.persistGapEntry(this.droppedDiskEvents);
+      }
+
+      const diskClean = sanitizeEvent(event, this.diskLastHash);
+      appendJsonlLineSafely(
+        this.filePath,
+        `${JSON.stringify(diskClean)}\n`,
+        this.maxFileBytes,
+        this.skipPosixPermissionCheck,
+      );
+      this.diskLastHash = diskClean.entryHash!;
+      this.pushMemoryEntry(diskClean);
+      this.memoryLastHash = diskClean.entryHash!;
+    } catch (error) {
+      if (error instanceof AuditTailCorruptedError) {
+        this.degraded = true;
+        this.diskWritesSuspended = true;
+        this.diskHashInitialized = false;
+      }
+      this.recordInMemoryGapDropped(event, redactError(error));
     }
   }
 

@@ -639,7 +639,7 @@ describe('v1.3.0 features, elicitation, progress, and REST API transport resilie
     ).rejects.toThrow(/SSH_REQUIRED/);
   });
 
-  it('registers 4 new core read tools (basic dynamic <= 46, all <= 105), 10 mutations, and dryRun blast-radius preview', async () => {
+  it('registers 4 new core read tools (basic dynamic <= 47, all <= 106), 10 mutations, and dryRun blast-radius preview', async () => {
     expect(CURATED_TOOL_COUNT).toBe(40);
     expect(WRITE_CURATED_TOOL_COUNT).toBe(49);
     expect(DESTRUCTIVE_CURATED_TOOL_COUNT).toBe(22);
@@ -709,13 +709,13 @@ describe('v1.3.0 features, elicitation, progress, and REST API transport resilie
 
     const basicDynamic = await connectMockServer(makeMockRegistry(undefined));
     const basicDynamicTools = (await basicDynamic.client.listTools()).tools;
-    expect(basicDynamicTools.length).toBeLessThanOrEqual(46);
-    expect(basicDynamicTools).toHaveLength(46);
+    expect(basicDynamicTools.length).toBeLessThanOrEqual(47);
+    expect(basicDynamicTools).toHaveLength(47);
 
     const basicAll = await connectMockServer(makeMockRegistry('all'));
     const basicAllTools = (await basicAll.client.listTools()).tools;
-    expect(basicAllTools.length).toBeLessThanOrEqual(105);
-    expect(basicAllTools).toHaveLength(105);
+    expect(basicAllTools.length).toBeLessThanOrEqual(106);
+    expect(basicAllTools).toHaveLength(106);
 
     const basicNames = new Set(basicDynamicTools.map((t) => t.name));
     expect(basicNames.has('hestia_list_backup_hosts')).toBe(true);

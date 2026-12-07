@@ -1191,6 +1191,7 @@ describe('protocol-v1: dynamic toolsets, logging, tasks, and output schemas', ()
         'hestia_get_capabilities',
         'hestia_search_commands',
         'hestia_describe_command',
+        'hestia_run_batch_read',
         'hestia_manage_toolsets',
         'hestia_get_guide',
         'hestia_threat_hunt_snapshot',
@@ -1225,7 +1226,7 @@ describe('protocol-v1: dynamic toolsets, logging, tasks, and output schemas', ()
         'hestia_upgrade_impact_plan',
       ] as const;
 
-      expect(expectedTools).toHaveLength(35);
+      expect(expectedTools).toHaveLength(36);
       expect(Object.keys(TOOL_OUTPUT_SCHEMAS).sort()).toEqual([...expectedTools].sort());
 
       const server = new McpServer({ name: 'hestiacp-mcp-schemas', version: '1.0.0' });

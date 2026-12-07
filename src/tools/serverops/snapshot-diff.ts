@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { runHardeningAdvisor } from '../../advisor/engine.js';
 import { ADVISOR_CATEGORIES, ADVISOR_SEVERITIES } from '../../advisor/types.js';
 import { TOOL_OUTPUT_SCHEMAS } from '../../protocol/output-schemas.js';
+import { isDomainAllowedByScope, isUserAllowedByScope } from '../../security/policy.js';
 import { redactText } from '../../security/redact.js';
 import { validateArgValue } from '../../security/validators.js';
 import type { HestiaExecutor } from '../executor.js';
@@ -653,7 +654,12 @@ async function captureOpsSnapshot(
         sections['CROWDSEC_BOUNCERS'] ?? [],
         secrets,
       );
-      const domains = parseSnapshotDomainsSection(sections['DOMAINS'] ?? [], secrets);
+      const domains = parseSnapshotDomainsSection(sections['DOMAINS'] ?? [], secrets).filter(
+        (entry) =>
+          isUserAllowedByScope(target.policy, entry.user, false).ok &&
+          (target.policy.allowedDomains === undefined ||
+            isDomainAllowedByScope(entry.domain, target.policy.allowedDomains)),
+      );
 
       const aptKv = parseKeyValueLines(sections['APT'] ?? [], secrets);
       const pendingUpgrades = parseOptionalInt(aptKv['pending']);
@@ -765,7 +771,11 @@ async function captureOpsSnapshot(
       const usersMap = usersRes.ok ? extractParsedRecord(usersRes, secrets) : undefined;
       const users = usersMap
         ? Object.keys(usersMap)
-            .filter((u) => validateArgValue('user', u).ok)
+            .filter(
+              (u) =>
+                validateArgValue('user', u).ok &&
+                isUserAllowedByScope(target.policy, u, false).ok,
+            )
             .slice(0, 20)
         : [];
       for (const account of users) {
@@ -779,6 +789,12 @@ async function captureOpsSnapshot(
         if (!webMap) continue;
         for (const [domainName, rawEntry] of Object.entries(webMap)) {
           if (FORBIDDEN_JSON_KEYS.has(domainName) || domainName.length === 0) continue;
+          if (
+            target.policy.allowedDomains !== undefined &&
+            !isDomainAllowedByScope(domainName, target.policy.allowedDomains)
+          ) {
+            continue;
+          }
           const entry =
             rawEntry !== null && typeof rawEntry === 'object'
               ? (rawEntry as Record<string, unknown>)

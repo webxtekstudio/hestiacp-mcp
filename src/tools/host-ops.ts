@@ -28,6 +28,7 @@ import {
   CONTROL_CHAR_REGEX,
   FAIL2BAN_JAIL_REGEX,
 } from '../transport/ssh/command-builders.js';
+import { getCurrentAbortSignal, runWithAbortSignal } from '../transport/ssh/semaphore.js';
 import {
   buildHostMutationCommand,
   CROWDSEC_DURATION_REGEX,
@@ -138,9 +139,9 @@ function parseSystemdShowBlock(lines: readonly string[]): Record<string, string>
   return props;
 }
 
-function parseSystemdSummaryUnits(lines: readonly string[]): Record<string, string>[] {
-  const units: Record<string, string>[] = [];
-  let current: Record<string, string> = {};
+function parseSystemdSummaryUnits(lines: readonly string[]): Record<string, string | boolean>[] {
+  const units: Record<string, string | boolean>[] = [];
+  let current: Record<string, string | boolean> = {};
 
   for (const raw of lines) {
     const trimmed = raw.trim();
@@ -157,6 +158,9 @@ function parseSystemdSummaryUnits(lines: readonly string[]): Record<string, stri
       const val = trimmed.slice(eq + 1).trim();
       if (key.length > 0) {
         current[key] = val;
+        if (key === 'NeedDaemonReload') {
+          current['needDaemonReload'] = val.toLowerCase() === 'yes';
+        }
       }
     }
   }
@@ -635,9 +639,14 @@ async function runHostReadTool<T>(options: {
     readonly secrets: readonly string[];
   }) => T & { readonly text: string; readonly structuredContent: Record<string, unknown> };
 }): Promise<CallToolResult> {
+  const effectiveSignal =
+    options.ctx?.mcpReq?.signal ??
+    (options.ctx as { signal?: AbortSignal } | undefined)?.signal ??
+    getCurrentAbortSignal();
   const resolved = await options.executor.resolveTargetTransport(
     options.targetId,
     options.toolName,
+    effectiveSignal,
   );
   if (!resolved.ok) {
     return resolved.errorResult;
@@ -660,7 +669,9 @@ async function runHostReadTool<T>(options: {
       secrets,
     );
     const request = await options.buildRequest(target, secrets);
-    const res = await transport.executeHostRead(request);
+    const res = await runWithAbortSignal(effectiveSignal, () =>
+      transport.executeHostRead!(request),
+    );
     await reportToolProgress(
       options.ctx,
       1,
@@ -782,7 +793,26 @@ export function registerHostReadTools(server: McpServer, executor: HestiaExecuto
             const sections = parseMarkerSections(stdout, /^---([A-Z_]+)---$/);
             const units = parseSystemdSummaryUnits(redactLines(sections['UNITS'] ?? [], secrets));
             const failedUnits = parseFailedUnits(redactLines(sections['FAILED'] ?? [], secrets));
-            structuredData = { units, failedUnits, failedCount: failedUnits.length };
+            const needDaemonReloadUnits = units
+              .filter((u) => u['NeedDaemonReload'] === 'yes' || u['needDaemonReload'] === true)
+              .map((u) => (typeof u['Id'] === 'string' ? u['Id'] : ''))
+              .filter((id) => id.length > 0);
+            const hasTimersSummary = Object.prototype.hasOwnProperty.call(
+              sections,
+              'TIMERS_SUMMARY',
+            );
+            const timers = hasTimersSummary
+              ? redactLines(sections['TIMERS_SUMMARY'] ?? [], secrets).filter(
+                  (l) => l.trim().length > 0,
+                )
+              : undefined;
+            structuredData = {
+              units,
+              failedUnits,
+              failedCount: failedUnits.length,
+              ...(needDaemonReloadUnits.length > 0 ? { needDaemonReloadUnits } : {}),
+              ...(timers !== undefined ? { timers } : {}),
+            };
           } else if (view === 'unit_status') {
             const sections = parseMarkerSections(stdout, /^---([A-Z_]+)---$/);
             const properties = parseSystemdShowBlock(redactLines(sections['SHOW'] ?? [], secrets));
@@ -1284,8 +1314,16 @@ export function registerHostReadTools(server: McpServer, executor: HestiaExecuto
       }
       const { domain, ports, targetId } = parsedInput.data;
       const effectivePorts = ports ?? [...HOST_TLS_PORTS];
+      const effectiveSignal =
+        ctx?.mcpReq?.signal ??
+        (ctx as { signal?: AbortSignal } | undefined)?.signal ??
+        getCurrentAbortSignal();
 
-      const resolved = await executor.resolveTargetTransport(targetId, 'hestia_host_tls_audit');
+      const resolved = await executor.resolveTargetTransport(
+        targetId,
+        'hestia_host_tls_audit',
+        effectiveSignal,
+      );
       if (!resolved.ok) {
         return resolved.errorResult;
       }
@@ -1311,18 +1349,22 @@ export function registerHostReadTools(server: McpServer, executor: HestiaExecuto
           secrets,
         );
         if (domain !== undefined) {
-          domainResolution = await resolveDomainHostIp(transport, target, domain, secrets);
+          domainResolution = await runWithAbortSignal(effectiveSignal, () =>
+            resolveDomainHostIp(transport, target, domain, secrets),
+          );
         }
 
-        const res = await transport.executeHostRead({
-          kind: 'tls_audit',
-          targetId: target.id,
-          ports: effectivePorts,
-          ...(domain !== undefined ? { domain } : {}),
-          ...(domainResolution !== undefined ? { domainResolveIp: domainResolution.resolvedIp } : {}),
-          timeoutMs: target.policy.timeoutMs,
-          maxOutputBytes: target.policy.maxOutputBytes,
-        });
+        const res = await runWithAbortSignal(effectiveSignal, () =>
+          transport.executeHostRead!({
+            kind: 'tls_audit',
+            targetId: target.id,
+            ports: effectivePorts,
+            ...(domain !== undefined ? { domain } : {}),
+            ...(domainResolution !== undefined ? { domainResolveIp: domainResolution.resolvedIp } : {}),
+            timeoutMs: target.policy.timeoutMs,
+            maxOutputBytes: target.policy.maxOutputBytes,
+          }),
+        );
         await reportToolProgress(
           ctx,
           1,
@@ -1410,6 +1452,7 @@ export interface HostMutationGateOptions {
     readonly domain?: string;
     readonly aliases?: readonly string[];
     readonly globalAllUsers?: boolean;
+    readonly wholeAccount?: boolean;
   };
   readonly buildRequest: (target: TargetConfig) => HostMutationRequest;
   readonly checkTargetUnsupported?: (
@@ -1421,6 +1464,12 @@ export interface HostMutationGateOptions {
     readonly stderr: string;
     readonly exitCode: number;
   }) => { readonly reasonCode: string; readonly reason: string } | undefined;
+  readonly extractStructuredFields?: (params: {
+    readonly stdout: string;
+    readonly stderr: string;
+    readonly exitCode: number;
+    readonly ok: boolean;
+  }) => Record<string, unknown> | undefined;
   readonly onAfterExecute?: (target: TargetConfig) => void;
 }
 
@@ -1430,17 +1479,52 @@ export async function executeHostMutationWithGates(
   const effectiveRisk: 'write' | 'system' = opts.risk ?? 'system';
   const startedAt = Date.now();
   const argsHash = computeArgsHash(opts.canonicalArgs);
-  const resolved = await opts.executor.resolveTargetTransport(opts.targetId, opts.toolName);
+  const mcpContext = buildExecutorMcpContext(opts.server, opts.ctx);
+  const effectiveSignal = mcpContext.signal ?? getCurrentAbortSignal();
+  const resolved = await opts.executor.resolveTargetTransport(
+    opts.targetId,
+    opts.toolName,
+    effectiveSignal,
+  );
 
   if (!resolved.ok) {
     const requestedTarget = opts.targetId?.trim() || opts.registry.getDefaultTargetId();
+    const errorReasonCode =
+      (resolved.errorResult.structuredContent as { reasonCode?: string } | undefined)
+        ?.reasonCode ?? 'TARGET_NOT_CONFIGURED';
+    if (errorReasonCode === 'TASK_CANCELLED') {
+      const reason = `Host mutation "${opts.toolName}" was aborted before remote execution.`;
+      opts.executor.recordAuditEvent({
+        targetId: requestedTarget,
+        tool: opts.toolName,
+        command: opts.commandLabel,
+        risk: effectiveRisk,
+        decision: 'error',
+        reasonCode: 'ABORTED',
+        argsHash,
+        redactedArgs: opts.canonicalArgs.map((a) => redactText(a)),
+        ok: false,
+        durationMs: Date.now() - startedAt,
+      });
+      return {
+        content: [{ type: 'text', text: reason }],
+        structuredContent: {
+          ok: false,
+          targetId: requestedTarget,
+          command: opts.commandLabel,
+          reasonCode: 'ABORTED',
+          reason,
+        },
+        isError: true,
+      };
+    }
     opts.executor.recordAuditEvent({
       targetId: requestedTarget,
       tool: opts.toolName,
       command: opts.commandLabel,
       risk: effectiveRisk,
       decision: 'deny',
-      reasonCode: 'TARGET_NOT_CONFIGURED',
+      reasonCode: errorReasonCode,
       argsHash,
       redactedArgs: opts.canonicalArgs.map((a) => redactText(a)),
       ok: false,
@@ -1496,6 +1580,9 @@ export async function executeHostMutationWithGates(
       ...(scopeDomains.length > 0 ? { domains: scopeDomains } : {}),
       ...(opts.scope.globalAllUsers !== undefined
         ? { globalAllUsers: opts.scope.globalAllUsers }
+        : {}),
+      ...(opts.scope.wholeAccount !== undefined
+        ? { wholeAccount: opts.scope.wholeAccount }
         : {}),
     });
     if (scopeDenied) {
@@ -1648,7 +1735,6 @@ export async function executeHostMutationWithGates(
   }
 
   const redactedPreview = redactText(preview, secrets);
-  const mcpContext = buildExecutorMcpContext(opts.server, opts.ctx);
   const canElicit = !mcpContext.isTask && mcpContext.clientSupportsElicitation;
   const binding: OperationBinding | undefined =
     effectiveRisk === 'system'
@@ -1856,7 +1942,42 @@ export async function executeHostMutationWithGates(
     }
   }
 
+  let mutationDispatched = false;
+
+  const buildAbortedResult = (): CallToolResult => {
+    const reason = `Host mutation "${opts.toolName}" was aborted before remote execution.`;
+    opts.executor.recordAuditEvent({
+      targetId: target.id,
+      tool: opts.toolName,
+      command: opts.commandLabel,
+      risk: effectiveRisk,
+      decision: 'error',
+      reasonCode: 'ABORTED',
+      argsHash,
+      redactedArgs,
+      ok: false,
+      durationMs: Date.now() - startedAt,
+    });
+    return {
+      content: [{ type: 'text', text: reason }],
+      structuredContent: {
+        ok: false,
+        targetId: target.id,
+        command: opts.commandLabel,
+        reasonCode: 'ABORTED',
+        reason,
+        detectedVersion,
+        ...(versionDriftWarning ? { versionDriftWarning } : {}),
+      },
+      isError: true,
+    };
+  };
+
   try {
+    if (effectiveSignal?.aborted) {
+      return buildAbortedResult();
+    }
+
     await reportToolProgress(
       opts.ctx,
       0,
@@ -1866,13 +1987,15 @@ export async function executeHostMutationWithGates(
     );
 
     if (opts.preflightUnit !== undefined) {
-      const preflightRes = await transport.executeHostRead!({
-        kind: 'service_config_test',
-        targetId: target.id,
-        unit: opts.preflightUnit,
-        timeoutMs: target.policy.timeoutMs,
-        maxOutputBytes: target.policy.maxOutputBytes,
-      });
+      const preflightRes = await runWithAbortSignal(effectiveSignal, () =>
+        transport.executeHostRead!({
+          kind: 'service_config_test',
+          targetId: target.id,
+          unit: opts.preflightUnit!,
+          timeoutMs: target.policy.timeoutMs,
+          maxOutputBytes: target.policy.maxOutputBytes,
+        }),
+      );
 
       if (!preflightRes.ok) {
         await reportToolProgress(
@@ -1930,7 +2053,15 @@ export async function executeHostMutationWithGates(
       }
     }
 
-    const result = await transport.executeHostMutation(mutationRequest);
+    if (effectiveSignal?.aborted) {
+      return buildAbortedResult();
+    }
+
+    mutationDispatched = true;
+    const result = await transport.executeHostMutation({
+      ...mutationRequest,
+      ...(effectiveSignal ? { signal: effectiveSignal } : {}),
+    });
     opts.onAfterExecute?.(target);
     await reportToolProgress(
       opts.ctx,
@@ -1949,13 +2080,21 @@ export async function executeHostMutationWithGates(
       supportsJson: false,
     });
 
+    const redactedStdout = redactText(result.stdout, secrets);
+    const redactedStderr = redactText(result.stderr, secrets);
     const classified = !result.ok
       ? opts.classifyFailure?.({
-          stdout: redactText(result.stdout, secrets),
-          stderr: redactText(result.stderr, secrets),
+          stdout: redactedStdout,
+          stderr: redactedStderr,
           exitCode: result.exitCode,
         })
       : undefined;
+    const extraStructured = opts.extractStructuredFields?.({
+      stdout: redactedStdout,
+      stderr: redactedStderr,
+      exitCode: result.exitCode,
+      ok: result.ok,
+    });
 
     opts.executor.recordAuditEvent({
       targetId: target.id,
@@ -1972,20 +2111,39 @@ export async function executeHostMutationWithGates(
       truncated: result.truncated,
     });
 
-    if (classified) {
+    if (classified || extraStructured) {
       return {
         ...formatted,
         structuredContent: {
           ...(formatted.structuredContent ?? {}),
-          reasonCode: classified.reasonCode,
-          reason: classified.reason,
+          ...(extraStructured ?? {}),
+          ...(classified
+            ? {
+                reasonCode: classified.reasonCode,
+                reason: classified.reason,
+              }
+            : {}),
         },
       };
     }
 
     return formatted;
   } catch (error) {
-    const redactedMessage = redactError(error, secrets);
+    const rawMessage = redactError(error, secrets);
+    const isAbortError =
+      error instanceof Error &&
+      (error.name === 'AbortError' || (error as NodeJS.ErrnoException).code === 'ABORT_ERR');
+    const isAbortOrTimeout =
+      Boolean(effectiveSignal?.aborted) ||
+      isAbortError ||
+      (error instanceof Error && /\b(aborted|timed out|exceeded deadline)\b/i.test(error.message));
+    if (!mutationDispatched && isAbortOrTimeout && (Boolean(effectiveSignal?.aborted) || isAbortError)) {
+      return buildAbortedResult();
+    }
+    const redactedMessage =
+      mutationDispatched && isAbortOrTimeout && !rawMessage.startsWith('Outcome uncertain:')
+        ? `Outcome uncertain: host mutation may have executed before cancellation (${rawMessage})`
+        : rawMessage;
     opts.executor.recordAuditEvent({
       targetId: target.id,
       tool: opts.toolName,
@@ -2103,6 +2261,39 @@ export function registerHostMutationTools(
           timeoutMs: target.policy.timeoutMs,
           maxOutputBytes: target.policy.maxOutputBytes,
         }),
+        classifyFailure: ({ stdout, stderr }) => {
+          const combined = `${stdout}\n${stderr}`;
+          if (combined.includes('SERVICE_RECOVERY_FAILED')) {
+            return {
+              reasonCode: 'SERVICE_RECOVERY_FAILED',
+              reason: `Service "${unit}" failed post-${action} active-state verification (SERVICE_RECOVERY_FAILED).`,
+            };
+          }
+          return undefined;
+        },
+        extractStructuredFields: ({ stdout, stderr }) => {
+          const combined = `${stdout}\n${stderr}`;
+          const stateMatch =
+            combined.match(/^POST_ACTION_STATE=([^\r\n]+)$/m) ??
+            combined.match(/^ActiveState=([^\r\n]+)$/m);
+          const subStateMatch =
+            combined.match(/^POST_ACTION_SUBSTATE=([^\r\n]+)$/m) ??
+            combined.match(/^SubState=([^\r\n]+)$/m);
+          const fields: Record<string, unknown> = {};
+          if (stateMatch?.[1]) {
+            const state = stateMatch[1].trim();
+            if (state.length > 0) {
+              fields['postActionState'] = state;
+            }
+          }
+          if (subStateMatch?.[1]) {
+            const subState = subStateMatch[1].trim();
+            if (subState.length > 0) {
+              fields['postActionSubState'] = subState;
+            }
+          }
+          return Object.keys(fields).length > 0 ? fields : undefined;
+        },
       });
     },
   );

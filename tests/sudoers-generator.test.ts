@@ -98,7 +98,8 @@ describe('sudoers generator & doctor --print-sudoers / --probe', () => {
     expect(defaultText).toContain('/usr/sbin/named-checkconf ""');
     expect(defaultText).toContain('/usr/local/hestia/bin/v-list-sys-db-status ""');
     expect(defaultText).toContain('/usr/local/hestia/bin/v-verify-backups ""');
-    expect(defaultText).toContain('/usr/local/hestia/bin/v-system-report ""');
+    expect(defaultText).not.toContain('/usr/local/hestia/bin/v-system-report ""');
+    expect(defaultText).toContain('/usr/local/hestia/bin/v-system-report --no-email');
     expect(defaultText).toContain('/usr/local/hestia/bin/v-optimize-fail2ban ""');
     expect(defaultText).toContain('/usr/local/hestia/bin/v-optimize-logrotate ""');
     expect(defaultText).toContain('/usr/local/hestia/bin/v-patch-nginx-txt-nocache ""');
@@ -369,7 +370,9 @@ describe('sudoers generator & doctor --print-sudoers / --probe', () => {
     expect(text).toContain('\nhestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-update-sys-hestia-all ""\n');
     expect(text).toContain('\nhestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-fix-web-permissions *\n');
     expect(text).toContain('\nhestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-harden-server --unban *\n');
-    expect(text).toContain('\nhestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-prune-backups *\n');
+    expect(text).not.toContain('NOPASSWD: /usr/local/hestia/bin/v-prune-backups *');
+    expect(text).toContain('\nhestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-prune-backups --dry-run\n');
+    expect(text).toContain('\nhestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-prune-backups --apply\n');
     expect(text).toContain('\nhestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-restic-manager --export-tar *\n');
     expect(text).toContain(
       '\nhestia-mcp ALL=(root) NOPASSWD: /opt/admin-scripts/check-upgrades.sh --check\n',

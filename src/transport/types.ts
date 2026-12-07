@@ -313,6 +313,13 @@ export type HostReadRequest =
       readonly unit: HostMutableService;
       readonly timeoutMs: number;
       readonly maxOutputBytes: number;
+    }
+  | {
+      readonly kind: 'toolkit_resolve_ref';
+      readonly targetId: string;
+      readonly ref?: string;
+      readonly timeoutMs: number;
+      readonly maxOutputBytes: number;
     };
 
 export type HostServiceAction = 'start' | 'stop' | 'restart' | 'reload';
@@ -368,7 +375,7 @@ export const HOST_ULTRA_BULK_CLEANUP_ACTIONS = [
 
 export type HostUltraBulkCleanupAction = (typeof HOST_ULTRA_BULK_CLEANUP_ACTIONS)[number];
 
-export type HostMutationRequest =
+export type HostMutationRequest = (
   | {
       readonly kind: 'service_control';
       readonly targetId: string;
@@ -460,6 +467,8 @@ export type HostMutationRequest =
         readonly action: HostToolkitManageAction;
         readonly setupCrons?: boolean;
         readonly ref?: string;
+        readonly resolvedSha?: string;
+        readonly binDir?: string;
         readonly timeoutMs: number;
         readonly maxOutputBytes: number;
       }
@@ -479,7 +488,8 @@ export type HostMutationRequest =
         readonly hstBackupsKeep?: number;
         readonly timeoutMs: number;
         readonly maxOutputBytes: number;
-      };
+      }
+) & { readonly signal?: AbortSignal };
 
 export interface ExecutionResult {
   readonly ok: boolean;

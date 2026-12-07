@@ -9,9 +9,13 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { Client, InMemoryTransport } from '@modelcontextprotocol/client';
+import { McpServer, type CallToolResult } from '@modelcontextprotocol/server';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { VERIFIED_HESTIA_VERSION } from '../src/catalog/query.js';
 import { getHestiaExitCode } from '../src/catalog/exit-codes.js';
 import { formatStartupConfigError, loadEnvConfig, type SshTargetConfig } from '../src/config/env.js';
+import { resolveModePolicy } from '../src/config/modes.js';
 import { loadServersFile } from '../src/config/servers-file.js';
 import { TargetRegistry } from '../src/config/target-registry.js';
 import {
@@ -19,6 +23,7 @@ import {
   computeArgsHash,
   GENESIS_AUDIT_HASH,
   verifyAuditLogChain,
+  verifyAuditLogSegments,
 } from '../src/security/audit-log.js';
 import {
   ConfirmationManager,
@@ -31,7 +36,10 @@ import { REDACTED_MARKER, redactText } from '../src/security/redact.js';
 import type { TargetPolicy } from '../src/security/types.js';
 import { validateArgValue } from '../src/security/validators.js';
 import { createHestiaExecutor } from '../src/tools/executor.js';
+import { registerForensicsTools } from '../src/tools/forensics.js';
+import { registerHostProUltraMutationTools } from '../src/tools/host/pro-ultra-ops.js';
 import { safeJsonParse, safeJsonParseStrict } from '../src/tools/shared.js';
+import { SshHestiaTransport, type SshCommandRunner } from '../src/transport/ssh-transport.js';
 import { buildSshArgv } from '../src/transport/ssh/command-builders.js';
 import {
   buildHostMutationCommand,
@@ -771,18 +779,32 @@ describe('v1.3.0 security, RBAC scoping, resilience, and fuzz checks', () => {
           targetId: 'default',
           action: 'install',
           ref: 'v1.3.0',
+          resolvedSha: sha,
           timeoutMs: 30_000,
           maxOutputBytes: 65_536,
         },
         'direct',
       );
-      expect(pinnedInstall.preview).toContain('pinned ref=v1.3.0');
-      expect(pinnedInstall.preview).toContain('checkout --detach v1.3.0');
+      expect(pinnedInstall.preview).toContain(`checkout --detach ${sha}`);
       expect(pinnedInstall.command).toContain('checkout --detach');
+      expect(pinnedInstall.command).toContain('HESTIA_TOOLS_LOCK_FD=9');
       expect(pinnedInstall.command).toContain('TOOLKIT_PINNED=true');
       expect(pinnedInstall.command).toContain('TOOLKIT_PINNED_REF=v1.3.0');
 
       process.env.HESTIACP_TOOLKIT_GIT_REF = sha;
+      expect(() =>
+        buildHostMutationCommand(
+          {
+            kind: 'toolkit_manage',
+            targetId: 'default',
+            action: 'update',
+            timeoutMs: 30_000,
+            maxOutputBytes: 65_536,
+          },
+          'sudo',
+        ),
+      ).toThrow(/SUDO_LITERAL_UNSUPPORTED/);
+
       const envUpdate = buildHostMutationCommand(
         {
           kind: 'toolkit_manage',
@@ -791,10 +813,11 @@ describe('v1.3.0 security, RBAC scoping, resilience, and fuzz checks', () => {
           timeoutMs: 30_000,
           maxOutputBytes: 65_536,
         },
-        'sudo',
+        'direct',
       );
-      expect(envUpdate.preview).toContain(`pinned ref=${sha}`);
+      expect(envUpdate.preview).toContain(`checkout --detach ${sha}`);
       expect(envUpdate.command).toContain('checkout --detach');
+      expect(envUpdate.command).toContain('HESTIA_TOOLS_LOCK_FD=9');
       expect(envUpdate.command).toContain(`TOOLKIT_PINNED_REF=${sha}`);
 
       const verifyCmd = buildHostMutationCommand(
@@ -929,6 +952,214 @@ describe('v1.3.0 security, RBAC scoping, resilience, and fuzz checks', () => {
         expect(safeJsonParseStrict(payload)).toEqual({ ok: false });
         expect(({} as Record<string, unknown>)['polluted']).toBeUndefined();
       }
+    });
+  });
+
+  describe('10. Codex v1.3.2 RBAC & AuditLogger torn-line regressions', () => {
+    const localCleanups: Array<() => Promise<void> | void> = [];
+
+    afterEach(async () => {
+      while (localCleanups.length > 0) {
+        await localCleanups.pop()?.();
+      }
+    });
+
+    it('enforces allowedDomains and domain-owner user RBAC in hestia_search_logs and hestia_cross_log_correlate with zero searchDiagnosticLog calls', async () => {
+      const setupScopedForensics = async (policyOverrides: Partial<TargetPolicy>) => {
+        const target = makeSshTarget({
+          sshExecMode: 'direct',
+          user: 'root',
+          expectedVersion: VERIFIED_HESTIA_VERSION,
+          policy: makePolicy({
+            ...resolveModePolicy('basic'),
+            ...policyOverrides,
+          }),
+        });
+        const registry = TargetRegistry.fromTargets(target.policy, [target]);
+        const runner: SshCommandRunner = async (_file, argv) => {
+          const cmd = argv[argv.length - 1] ?? '';
+          if (cmd.includes('hestia.conf')) {
+            return { exitCode: 0, stdout: `VERSION='${VERIFIED_HESTIA_VERSION}'\n`, stderr: '' };
+          }
+          if (cmd.includes('v-search-domain-owner')) {
+            return { exitCode: 0, stdout: 'bob\n', stderr: '' };
+          }
+          return { exitCode: 0, stdout: '', stderr: '' };
+        };
+        const transport = new SshHestiaTransport(target, runner);
+        const searchSpy = vi.spyOn(transport, 'searchDiagnosticLog');
+        const executor = createHestiaExecutor({
+          registry,
+          transportFactory: () => transport,
+        });
+        const server = new McpServer({ name: 'forensics-rbac-srv', version: '1.0.0' }, { capabilities: { tools: {} } });
+        registerForensicsTools(server, executor);
+        const client = new Client({ name: 'forensics-rbac-cli', version: '1.0.0' });
+        const [cTx, sTx] = InMemoryTransport.createLinkedPair();
+        await Promise.all([client.connect(cTx), server.connect(sTx)]);
+        localCleanups.push(async () => {
+          await client.close();
+          await server.close();
+          await executor.close();
+        });
+        return { client, searchSpy };
+      };
+
+      // A. allowedDomains denial blocks both search & cross-log correlation before touching log reader
+      const domainScoped = await setupScopedForensics({ allowedDomains: ['allowed.example.com'] });
+      const deniedSearchDomain = (await domainScoped.client.callTool({
+        name: 'hestia_search_logs',
+        arguments: { query: 'error', logIds: ['domain-error'], domain: 'forbidden.example.com' },
+      })) as CallToolResult;
+      expect(deniedSearchDomain.isError).toBe(true);
+      expect((deniedSearchDomain.structuredContent as { reasonCode: string }).reasonCode).toBe('SCOPE_DENIED');
+
+      const deniedCorrelateDomain = (await domainScoped.client.callTool({
+        name: 'hestia_cross_log_correlate',
+        arguments: { domain: 'forbidden.example.com' },
+      })) as CallToolResult;
+      expect(deniedCorrelateDomain.isError).toBe(true);
+      expect((deniedCorrelateDomain.structuredContent as { reasonCode: string }).reasonCode).toBe('SCOPE_DENIED');
+      expect(domainScoped.searchSpy).not.toHaveBeenCalled();
+
+      // B. allowedUsers denial blocks domains owned by another user ("bob")
+      const userScoped = await setupScopedForensics({ allowedUsers: ['alice'] });
+      const deniedSearchOwner = (await userScoped.client.callTool({
+        name: 'hestia_search_logs',
+        arguments: { query: 'error', logIds: ['domain-error'], domain: 'bobsite.example.com' },
+      })) as CallToolResult;
+      expect(deniedSearchOwner.isError).toBe(true);
+      expect((deniedSearchOwner.structuredContent as { reasonCode: string }).reasonCode).toBe('SCOPE_DENIED');
+
+      const deniedCorrelateOwner = (await userScoped.client.callTool({
+        name: 'hestia_cross_log_correlate',
+        arguments: { domain: 'bobsite.example.com' },
+      })) as CallToolResult;
+      expect(deniedCorrelateOwner.isError).toBe(true);
+      expect((deniedCorrelateOwner.structuredContent as { reasonCode: string }).reasonCode).toBe('SCOPE_DENIED');
+      expect(userScoped.searchSpy).not.toHaveBeenCalled();
+    });
+
+    it('denies global and whole-account actions in hestia_ultra_bulk_cleanup when scope forbids them with zero transport calls', async () => {
+      const setupBulkScope = async (policyOverrides: Partial<TargetPolicy>) => {
+        const target = makeSshTarget({
+          sshExecMode: 'direct',
+          user: 'root',
+          expectedVersion: VERIFIED_HESTIA_VERSION,
+          policy: makePolicy({
+            ...resolveModePolicy('ultra'),
+            allowNonInteractiveConfirm: true,
+            ...policyOverrides,
+          }),
+        });
+        const registry = TargetRegistry.fromTargets(target.policy, [target]);
+        const runner: SshCommandRunner = async (_file, argv) => {
+          const cmd = argv[argv.length - 1] ?? '';
+          if (cmd.includes('hestia.conf')) {
+            return { exitCode: 0, stdout: `VERSION='${VERIFIED_HESTIA_VERSION}'\n`, stderr: '' };
+          }
+          return { exitCode: 0, stdout: 'OK', stderr: '' };
+        };
+        const transport = new SshHestiaTransport(target, runner);
+        const mutSpy = vi.spyOn(transport, 'executeHostMutation');
+        const executor = createHestiaExecutor({
+          registry,
+          transportFactory: () => transport,
+        });
+        const server = new McpServer({ name: 'bulk-rbac-srv', version: '1.0.0' }, { capabilities: { tools: {} } });
+        registerHostProUltraMutationTools(server, registry, executor);
+        const client = new Client({ name: 'bulk-rbac-cli', version: '1.0.0' });
+        const [cTx, sTx] = InMemoryTransport.createLinkedPair();
+        await Promise.all([client.connect(cTx), server.connect(sTx)]);
+        localCleanups.push(async () => {
+          await client.close();
+          await server.close();
+          await executor.close();
+        });
+        return { client, mutSpy };
+      };
+
+      const userScoped = await setupBulkScope({ allowedUsers: ['alice'] });
+      const blockedGlobal = (await userScoped.client.callTool({
+        name: 'hestia_ultra_bulk_cleanup',
+        arguments: { actions: ['journal_vacuum'], dry_run: true },
+      })) as CallToolResult;
+      expect(blockedGlobal.isError).toBe(true);
+      expect((blockedGlobal.structuredContent as { reasonCode: string }).reasonCode).toBe('SCOPE_DENIED');
+      expect(userScoped.mutSpy).not.toHaveBeenCalled();
+
+      const domainScoped = await setupBulkScope({ allowedDomains: ['site.example.com'] });
+      const blockedWholeAccount = (await domainScoped.client.callTool({
+        name: 'hestia_ultra_bulk_cleanup',
+        arguments: { actions: ['stale_php_sessions'], user: 'alice', dry_run: true },
+      })) as CallToolResult;
+      expect(blockedWholeAccount.isError).toBe(true);
+      expect((blockedWholeAccount.structuredContent as { reasonCode: string }).reasonCode).toBe('SCOPE_DENIED');
+      expect(domainScoped.mutSpy).not.toHaveBeenCalled();
+    });
+
+    it('suspends disk writes on torn AuditLogger tail, repairs complete no-newline lines, and quarantines via recoverCorruptedTail()', () => {
+      const dir = mkdtempSync(path.join(tmpdir(), 'hestiacp-v132-torn-audit-'));
+      localCleanups.push(() => {
+        rmSync(dir, { recursive: true, force: true });
+      });
+
+      const makeEvent = (n: number) => ({
+        timestamp: new Date(1_700_000_000_000 + n * 1000).toISOString(),
+        targetId: 'default',
+        tool: `tool-${n}`,
+        command: `cmd-${n}`,
+        risk: 'read' as const,
+        decision: 'allow' as const,
+        argsHash: computeArgsHash([String(n)]),
+        redactedArgs: [String(n)],
+        exitCode: 0,
+        ok: true,
+        durationMs: n,
+      });
+
+      // 1. Torn incomplete tail suspends disk writes instead of silently appending a newline
+      const tornFile = path.join(dir, 'torn.jsonl');
+      const seeder = new AuditLogger({ filePath: tornFile, skipPosixPermissionCheck: true });
+      seeder.record(makeEvent(1));
+      const tornFragment = '{"truncated":';
+      writeFileSync(tornFile, tornFragment, { encoding: 'utf8', flag: 'a' });
+
+      const tornLogger = new AuditLogger({
+        filePath: tornFile,
+        skipPosixPermissionCheck: true,
+        stderr: () => {},
+      });
+      expect(tornLogger.isDiskWritesSuspended()).toBe(true);
+      expect(tornLogger.isDegraded()).toBe(true);
+
+      tornLogger.record(makeEvent(2));
+      expect(tornLogger.getDroppedDiskEventCount()).toBe(1);
+      expect(readFileSync(tornFile, 'utf8').endsWith(tornFragment)).toBe(true);
+
+      // 2. recoverCorruptedTail quarantines torn tail, restores chain, and persists AUDIT_LOG_GAP
+      const recovery = tornLogger.recoverCorruptedTail();
+      expect(recovery.recovered).toBe(true);
+      expect(recovery.quarantinePath).toBeTruthy();
+      expect(existsSync(recovery.quarantinePath!)).toBe(true);
+      expect(readFileSync(recovery.quarantinePath!, 'utf8')).toContain(tornFragment);
+      expect(tornLogger.isDiskWritesSuspended()).toBe(false);
+
+      tornLogger.record(makeEvent(3));
+      expect(tornLogger.getRecent().some((e) => e.reasonCode === 'AUDIT_LOG_GAP')).toBe(true);
+      expect(verifyAuditLogSegments(tornFile).valid).toBe(true);
+
+      // 3. Complete valid AuditEvent JSON line without trailing newline repairs cleanly
+      const noNlFile = path.join(dir, 'complete-no-nl.jsonl');
+      const probeLogger = new AuditLogger({ skipPosixPermissionCheck: true });
+      probeLogger.record(makeEvent(10));
+      const validNoNlLine = JSON.stringify(probeLogger.getRecent()[0]);
+      writeFileSync(noNlFile, validNoNlLine, 'utf8');
+
+      const noNlLogger = new AuditLogger({ filePath: noNlFile, skipPosixPermissionCheck: true });
+      expect(noNlLogger.isDiskWritesSuspended()).toBe(false);
+      noNlLogger.record(makeEvent(11));
+      expect(verifyAuditLogSegments(noNlFile).valid).toBe(true);
     });
   });
 });

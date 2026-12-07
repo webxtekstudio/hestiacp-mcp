@@ -523,9 +523,10 @@ function formatInitHelp(): string {
     formatAccessModesTable(),
     '',
     'Toolsets:',
-    '  ops          93 read-only HestiaCP + Linux host intelligence tools',
-    '  minimal      45 core + knowledge tools for lean LLM context budgets',
-    '  dynamic      46 starter tools (core + knowledge + hestia_manage_toolsets) with live toolset toggling (default for --mode basic)',
+    '  ops          94 read-only HestiaCP + Linux host intelligence tools',
+    '  minimal      46 core + knowledge tools for lean LLM context budgets',
+    '  compact      5 Layer-2 meta-tools only for ultra-lean LLM context budgets',
+    '  dynamic      47 starter tools (core + knowledge + hestia_manage_toolsets) with live toolset toggling (default for --mode basic)',
     '  all          All 11 toolsets including mutations (default for medium/pro/ultra)',
     '',
     'Notes:',
@@ -599,7 +600,7 @@ function formatHumanOutput(report: InitReport): string {
     lines.push('# - Never commit plaintext API credentials; supply HESTIACP_ACCESS_KEY and HESTIACP_SECRET_KEY via env or accessKeyEnv/secretKeyEnv.');
   }
   lines.push('# - Optionally add `"advisor": { "acceptedChecks": ["HX-FS-005"] }` per target in servers.json for intentional check waivers.');
-  lines.push('# - For lean LLM context budgets, pass `--toolsets minimal` (45 tools) or `--toolsets dynamic` (46 starter tools) instead of `ops` (93) or `all`.');
+  lines.push('# - For lean LLM context budgets, pass `--toolsets compact` (5 meta-tools), `--toolsets minimal` (46 tools), or `--toolsets dynamic` (47 starter tools) instead of `ops` (94) or `all`.');
   if (report.http) {
     lines.push('# - Streamable HTTP: start the server with `hestiacp-mcp --http` and set a >=32 char HESTIACP_HTTP_AUTH_TOKEN.');
   } else {

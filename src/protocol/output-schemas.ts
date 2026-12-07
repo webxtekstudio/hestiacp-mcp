@@ -41,6 +41,19 @@ export const TOOL_OUTPUT_SCHEMAS = {
     command: z.record(z.string(), z.unknown()).optional(),
   }),
 
+  hestia_run_batch_read: makeStructuredOutputSchema({
+    totalCalls: z.number().int().nonnegative().optional(),
+    executedCount: z.number().int().nonnegative().optional(),
+    succeededCount: z.number().int().nonnegative().optional(),
+    failedCount: z.number().int().nonnegative().optional(),
+    stoppedEarly: z.boolean().optional(),
+    failedIndex: z.number().int().nonnegative().optional(),
+    failedId: z.string().optional(),
+    failedCommand: z.string().optional(),
+    failedRisk: z.string().optional(),
+    results: z.array(z.record(z.string(), z.unknown())).optional(),
+  }),
+
   hestia_manage_toolsets: makeStructuredOutputSchema({
     action: z.enum(['list', 'enable', 'disable']).optional(),
     dynamicMode: z.boolean().optional(),

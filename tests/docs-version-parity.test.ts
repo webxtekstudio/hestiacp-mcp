@@ -151,8 +151,8 @@ describe('docs, SVGs, and manifest version/count parity', () => {
     };
     const basicAllCount = await countToolsForMode('basic', 'all');
 
-    expect(counts.basic).toBe(46);
-    expect(basicAllCount).toBe(105);
+    expect(counts.basic).toBe(47);
+    expect(basicAllCount).toBe(106);
     for (const mode of ACCESS_MODES) {
       expect(counts[mode]).toBeGreaterThan(0);
     }

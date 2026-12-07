@@ -88,6 +88,22 @@ export {
   type SshRunnerOptions,
 };
 
+function isAbortError(err: unknown): boolean {
+  return (
+    err instanceof Error &&
+    (err.name === 'AbortError' || (err as NodeJS.ErrnoException).code === 'ABORT_ERR')
+  );
+}
+
+function rethrowRedactedSshError(err: unknown, secrets: readonly string[]): never {
+  const redacted = new Error(redactError(err, secrets));
+  if (isAbortError(err)) {
+    redacted.name = 'AbortError';
+    (redacted as NodeJS.ErrnoException).code = 'ABORT_ERR';
+  }
+  throw redacted;
+}
+
 function collectRequestSecrets(
   target: SshTargetConfig,
   request: ExecutionRequest,
@@ -289,8 +305,10 @@ export class SshHestiaTransport implements HestiaTransport {
         durationMs: Date.now() - startedAt,
       };
     } catch (err) {
-      this.invalidateProfileCache();
-      throw new Error(redactError(err, options.extraSecrets));
+      if (!isAbortError(err)) {
+        this.invalidateProfileCache();
+      }
+      rethrowRedactedSshError(err, options.extraSecrets);
     }
   }
 
@@ -413,8 +431,10 @@ export class SshHestiaTransport implements HestiaTransport {
         durationMs: Date.now() - startedAt,
       };
     } catch (err) {
-      this.invalidateProfileCache();
-      throw new Error(redactError(err, targetSecrets));
+      if (!isAbortError(err)) {
+        this.invalidateProfileCache();
+      }
+      rethrowRedactedSshError(err, targetSecrets);
     }
   }
 
@@ -618,8 +638,12 @@ export class SshHestiaTransport implements HestiaTransport {
   }
 
   public async executeHostMutation(request: HostMutationRequest): Promise<ExecutionResult> {
+    const effectiveRequest: HostMutationRequest =
+      request.kind === 'toolkit_manage' && request.binDir === undefined
+        ? { ...request, binDir: this.target.binDir }
+        : request;
     const { commandLabel, command, boundedBytes } = buildHostMutationCommand(
-      request,
+      effectiveRequest,
       this.target.sshExecMode,
       this.getCachedProfileIfFresh(),
     );
@@ -639,6 +663,7 @@ export class SshHestiaTransport implements HestiaTransport {
       maxOutputBytes: boundedBytes,
       extraSecrets: collectTargetSecrets(this.target),
       allowRetry: false,
+      ...(request.signal ? { signal: request.signal } : {}),
     });
   }
 

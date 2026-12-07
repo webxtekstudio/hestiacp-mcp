@@ -1055,10 +1055,10 @@ describe('v1.3.1 hardening suite', () => {
         arguments: { profile: 'wordpress_agency' },
       })) as CallToolResult;
       const fwToken1 = (fwDry1.structuredContent as { confirmationToken: string }).confirmationToken;
-      // Mutate firewall state so plan changes (new world-open FTP rule on port 21)
+      // Mutate firewall state so additions plan changes (3306 DROP already present)
       fwRules = {
         ...fwRules,
-        '5': { ACTION: 'ACCEPT', PROTOCOL: 'TCP', PORT: '21', IP: '0.0.0.0/0', SUSPENDED: 'no' },
+        '5': { ACTION: 'DROP', PROTOCOL: 'TCP', PORT: '3306', IP: '0.0.0.0/0', SUSPENDED: 'no' },
       };
       const fwPlanDriftExec = (await client.callTool({
         name: 'hestia_apply_profile_firewall',
@@ -1074,63 +1074,27 @@ describe('v1.3.1 hardening suite', () => {
         'INVALID_CONFIRMATION_TOKEN',
       );
 
-      // C. Firewall live drift between confirm-preview and deletion aborts with FIREWALL_DRIFT_DETECTED
+      // C. Composite deletion requests fail closed with FIREWALL_DELETE_UNSUPPORTED_IN_COMPOSITE
       const fwDry2 = (await client.callTool({
         name: 'hestia_apply_profile_firewall',
-        arguments: { profile: 'wordpress_agency' },
+        arguments: { profile: 'wordpress_agency', deleteRuleIds: ['3'] },
       })) as CallToolResult;
       const fwToken2 = (fwDry2.structuredContent as { confirmationToken: string }).confirmationToken;
-      // Wrap runner so the first v-list-firewall during apply matches preview, and the second (pre-delete) drifts
-      let listFwCount = 0;
-      const originalRules = { ...fwRules };
-      const driftedRules = {
-        ...fwRules,
-        '3': { ACTION: 'DROP', PROTOCOL: 'UDP', PORT: '9999', IP: '10.0.0.0/8', SUSPENDED: 'no' },
-      };
-      fwRules = originalRules;
-      // Use a fresh server with custom list counter for exact 2nd-read drift
-      const driftRunner: SshCommandRunner = async (file, argv, opts) => {
-        const cmd = argv[argv.length - 1] ?? '';
-        if (cmd.includes('v-list-firewall')) {
-          listFwCount += 1;
-          // 1st call is inside dry-run or pre-gate check; 2nd call is pre-delete live check
-          const payload = listFwCount >= 3 ? driftedRules : originalRules;
-          return { exitCode: 0, stdout: JSON.stringify(payload), stderr: '' };
-        }
-        return runner(file, argv, opts);
-      };
-      const driftExec = createHestiaExecutor({
-        registry,
-        transportFactory: (cfg) => new SshHestiaTransport(cfg as SshTargetConfig, driftRunner),
-      });
-      const driftServer = new McpServer({ name: 'drift-test', version: '1.0.0' }, { capabilities: { tools: {} } });
-      registerHostProUltraMutationTools(driftServer, registry, driftExec);
-      const driftClient = new Client({ name: 'drift-client', version: '1.0.0' });
-      const [dcTx, dsTx] = InMemoryTransport.createLinkedPair();
-      await Promise.all([driftClient.connect(dcTx), driftServer.connect(dsTx)]);
-      cleanups.push(async () => {
-        await driftClient.close();
-        await driftServer.close();
-        await driftExec.close();
-      });
-
-      const dDry = (await driftClient.callTool({
-        name: 'hestia_apply_profile_firewall',
-        arguments: { profile: 'wordpress_agency' },
-      })) as CallToolResult;
-      const dToken = (dDry.structuredContent as { confirmationToken: string }).confirmationToken;
       deletedRuleCalls.length = 0;
-      const dApply = (await driftClient.callTool({
+      const fwDeleteBlocked = (await client.callTool({
         name: 'hestia_apply_profile_firewall',
         arguments: {
           profile: 'wordpress_agency',
+          deleteRuleIds: ['3'],
           dry_run: false,
           confirm: true,
-          confirmationToken: dToken,
+          confirmationToken: fwToken2,
         },
       })) as CallToolResult;
-      expect(dApply.isError).toBe(true);
-      expect((dApply.structuredContent as { reasonCode: string }).reasonCode).toBe('FIREWALL_DRIFT_DETECTED');
+      expect(fwDeleteBlocked.isError).toBe(true);
+      expect((fwDeleteBlocked.structuredContent as { reasonCode: string }).reasonCode).toBe(
+        'FIREWALL_DELETE_UNSUPPORTED_IN_COMPOSITE',
+      );
       expect(deletedRuleCalls).toEqual([]);
 
       // D. Concurrent calls on the same target serialize cleanly via per-target mutex
@@ -1141,7 +1105,6 @@ describe('v1.3.1 hardening suite', () => {
       ]);
       trackConcurrency = false;
       expect(maxObservedConcurrency).toBe(1);
-      void fwToken2;
     });
 
     it('runs task-eligible high-risk tools on a form-capable client in Task mode using confirmationToken', async () => {
@@ -1340,6 +1303,7 @@ describe('v1.3.1 hardening suite', () => {
       const instScriptPath = path.join(binDir, 'v-harden-server');
       writeFileSync(repoScriptPath, scriptContent, 'utf8');
       writeFileSync(instScriptPath, scriptContent, 'utf8');
+      chmodSync(instScriptPath, 0o755);
 
       const initGit = (args: string[]) => {
         const res = spawnSync('git', ['-C', toolkitDir, ...args], { encoding: 'utf8' });
@@ -1393,7 +1357,7 @@ describe('v1.3.1 hardening suite', () => {
       const zeroRes = runVerifyBash();
       expect(zeroRes.status).not.toBe(0);
       expect(zeroRes.stderr).toContain('TOOLKIT_ZERO_FILES_VERIFIED');
-    });
+    }, 15_000);
   });
 
   describe('5. Audit log continuity, rotation recovery, and segment verification', () => {
@@ -1447,8 +1411,18 @@ describe('v1.3.1 hardening suite', () => {
         .trim()
         .split('\n')
         .map((l) => JSON.parse(l));
-      expect(persisted).toHaveLength(2);
-      expect(persisted[1].prevHash).toBe(persisted[0].entryHash);
+      expect(persisted).toHaveLength(3);
+      expect(persisted[0].tool).toBe('tool-1');
+      expect(persisted[1]).toMatchObject({
+        tool: 'audit_logger',
+        command: 'audit_gap',
+        decision: 'error',
+        reasonCode: 'AUDIT_LOG_GAP',
+        ok: false,
+        prevHash: persisted[0].entryHash,
+      });
+      expect(persisted[2].tool).toBe('tool-3');
+      expect(persisted[2].prevHash).toBe(persisted[1].entryHash);
       expect(verifyAuditLogChain(persisted)).toMatchObject({
         valid: true,
         status: 'valid_complete',
@@ -1991,7 +1965,7 @@ describe('v1.3.1 hardening suite', () => {
       });
     });
 
-    it('propagates SSH remainingTimeoutMs, isolates ControlMaster paths, and enforces per-target Pro/Ultra capabilities and 46 basic tools', async () => {
+    it('propagates SSH remainingTimeoutMs, isolates ControlMaster paths, and enforces per-target Pro/Ultra capabilities and 47 basic tools', async () => {
       // 1. SSH runWithPolicy remainingTimeoutMs propagation to runnerOptions and ConnectTimeout
       const observedTimeouts: Array<{ runnerTimeout: number; connectTimeout: string | undefined }> = [];
       let attempt = 0;
@@ -2095,7 +2069,7 @@ describe('v1.3.1 hardening suite', () => {
       expect(mixedTools).not.toContain('hestia_ultra_apt_security_upgrade');
       expect(mixedTools).not.toContain('hestia_ultra_bulk_cleanup');
 
-      // 4. Default basic (dynamic) registered tool count remains exact 46
+      // 4. Default basic (dynamic) registered tool count remains exact 47
       const basicRegistry = TargetRegistry.fromEnv({});
       const basicServer = createHestiaMcpServer({ registry: basicRegistry });
       const basicClient = new Client({ name: 'basic-client', version: '1.0.0' });
@@ -2106,7 +2080,7 @@ describe('v1.3.1 hardening suite', () => {
         await basicServer.close();
       });
       const basicListed = await basicClient.listTools();
-      expect(basicListed.tools).toHaveLength(46);
+      expect(basicListed.tools).toHaveLength(47);
     });
   });
 });

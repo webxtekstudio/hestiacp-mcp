@@ -35,7 +35,7 @@ import {
 import { countHostProUltraMutationTools } from './host/pro-ultra-ops.js';
 import { HOST_TUNING_TOOL_COUNT } from './host/tuning-advisor.js';
 import { countHostMutationTools, HOST_READ_TOOL_COUNT } from './host-ops.js';
-import { buildExecutorMcpContext, clientSupportsFormElicitation } from './mcp-context.js';
+import { buildExecutorMcpContext, clientSupportsFormElicitation, reportToolProgress } from './mcp-context.js';
 import { SERVEROPS_TOOL_COUNT } from './serverops.js';
 import {
   countToolkitMutationTools,
@@ -80,11 +80,33 @@ const DescribeCommandInputSchema = z.object({
   command: z.string().min(1).max(100).describe('Exact HestiaCP CLI command name, such as v-list-web-domains.'),
 });
 
+const MAX_BATCH_READ_CALLS = 10;
+
 const RunReadInputSchema = z.object({
   command: z.string().min(1).max(100).describe('Exact HestiaCP read-classified CLI command name (v-list-* or other read command).'),
   args: z.array(z.string().max(4096)).max(32).optional().describe('Positional CLI arguments in catalog order.'),
   targetId: z.string().min(1).max(64).optional().describe('Configured target identifier (defaults to "default").'),
   autoJson: z.boolean().optional().describe('Automatically append "json" format argument when supported and omitted (default true).'),
+});
+
+const BatchReadCallSchema = z.object({
+  id: z.string().min(1).max(64).optional().describe('Optional caller-assigned correlation ID for this batch item.'),
+  command: z.string().min(1).max(100).describe('Exact HestiaCP read-classified CLI command name (v-list-* or other read command).'),
+  args: z.array(z.string().max(4096)).max(32).optional().describe('Positional CLI arguments in catalog order.'),
+  targetId: z.string().min(1).max(64).optional().describe('Configured target identifier (defaults to "default").'),
+  autoJson: z.boolean().optional().describe('Automatically append "json" format argument when supported and omitted (default true).'),
+});
+
+const RunBatchReadInputSchema = z.object({
+  calls: z
+    .array(BatchReadCallSchema)
+    .min(1)
+    .max(MAX_BATCH_READ_CALLS)
+    .describe('Ordered list of 1 to 10 read-classified HestiaCP CLI commands to execute.'),
+  stopOnError: z
+    .boolean()
+    .optional()
+    .describe('Stop executing remaining calls after the first failed command (default false).'),
 });
 
 const RunWriteInputSchema = z.object({
@@ -302,6 +324,280 @@ export function registerMetaTools(
     },
   );
 
+  server.registerTool(
+    'hestia_run_batch_read',
+    {
+      title: 'Run Batch Read-Only HestiaCP Commands',
+      description:
+        'Execute up to 10 read-classified HestiaCP catalog commands sequentially in a single MCP turn with fail-closed per-item risk prechecks and automatic secret redaction.',
+      inputSchema: RunBatchReadInputSchema,
+      outputSchema: TOOL_OUTPUT_SCHEMAS.hestia_run_batch_read,
+      annotations: META_READ_ANNOTATIONS,
+    },
+    async ({ calls, stopOnError }, ctx) => {
+      if (calls.length === 0 || calls.length > MAX_BATCH_READ_CALLS) {
+        const reason = `Batch read accepts between 1 and ${MAX_BATCH_READ_CALLS} calls; received ${calls.length}.`;
+        return {
+          content: [{ type: 'text', text: reason }],
+          structuredContent: {
+            ok: false,
+            reasonCode: 'INVALID_ARGUMENTS',
+            reason,
+            totalCalls: calls.length,
+            executedCount: 0,
+            succeededCount: 0,
+            failedCount: 0,
+            stoppedEarly: false,
+            results: [],
+          },
+          isError: true,
+        };
+      }
+
+      const precheckedSpecs: NonNullable<ReturnType<typeof getCommand>>[] = [];
+      const failureByIndex = new Map<
+        number,
+        {
+          readonly index: number;
+          readonly id?: string;
+          readonly command: string;
+          readonly reasonCode: string;
+          readonly reason: string;
+          readonly risk?: string;
+        }
+      >();
+
+      for (let i = 0; i < calls.length; i += 1) {
+        const call = calls[i]!;
+        const check = precheckCatalogRisk(call.command, 'read');
+        if (!check.ok) {
+          const sc = check.result.structuredContent as {
+            reasonCode?: string;
+            reason?: string;
+            command?: string;
+            risk?: string;
+          };
+          failureByIndex.set(i, {
+            index: i,
+            ...(call.id !== undefined ? { id: call.id } : {}),
+            command: sc.command ?? call.command.trim(),
+            reasonCode: sc.reasonCode ?? 'RISK_NOT_ALLOWED',
+            reason: sc.reason ?? `Command "${call.command.trim()}" is not permitted in batch read.`,
+            ...(sc.risk !== undefined ? { risk: sc.risk } : {}),
+          });
+        } else {
+          precheckedSpecs.push(check.spec);
+        }
+      }
+
+      if (failureByIndex.size > 0) {
+        const firstFailure = [...failureByIndex.values()][0]!;
+        const results = calls.map((call, i) => {
+          const failed = failureByIndex.get(i);
+          if (failed) {
+            return {
+              index: i,
+              ...(call.id !== undefined ? { id: call.id } : {}),
+              command: failed.command,
+              ...(call.targetId !== undefined ? { targetId: call.targetId } : {}),
+              ok: false,
+              reasonCode: failed.reasonCode,
+              reason: failed.reason,
+            };
+          }
+          return {
+            index: i,
+            ...(call.id !== undefined ? { id: call.id } : {}),
+            command: getCommand(call.command)?.name ?? call.command.trim(),
+            ...(call.targetId !== undefined ? { targetId: call.targetId } : {}),
+            ok: false,
+            reasonCode: 'BATCH_PRECHECK_ABORTED',
+            reason: 'Not executed because another call in the batch failed read-only risk precheck.',
+          };
+        });
+
+        const reason = `Batch rejected fail-closed at call[${firstFailure.index}] ("${firstFailure.command}"): ${firstFailure.reason} Zero commands were executed.`;
+        return {
+          content: [{ type: 'text', text: reason }],
+          structuredContent: {
+            ok: false,
+            reasonCode: firstFailure.reasonCode,
+            reason,
+            failedIndex: firstFailure.index,
+            ...(firstFailure.id !== undefined ? { failedId: firstFailure.id } : {}),
+            failedCommand: firstFailure.command,
+            ...(firstFailure.risk !== undefined ? { failedRisk: firstFailure.risk } : {}),
+            totalCalls: calls.length,
+            executedCount: 0,
+            succeededCount: 0,
+            failedCount: failureByIndex.size,
+            stoppedEarly: true,
+            results,
+          },
+          isError: true,
+        };
+      }
+
+      const results: Array<Record<string, unknown>> = [];
+      const textLines: string[] = [];
+      let succeededCount = 0;
+      let failedCount = 0;
+      let stoppedEarly = false;
+      const baseMcpContext = buildExecutorMcpContext(server, ctx, async () => {});
+
+      for (let i = 0; i < calls.length; i += 1) {
+        const call = calls[i]!;
+        const spec = precheckedSpecs[i]!;
+
+        if (baseMcpContext.signal?.aborted) {
+          stoppedEarly = true;
+          failedCount += 1;
+          const abortReason = `Batch read aborted before executing call[${i}] ("${spec.name}").`;
+          results.push({
+            index: i,
+            ...(call.id !== undefined ? { id: call.id } : {}),
+            command: spec.name,
+            ...(call.targetId !== undefined ? { targetId: call.targetId } : {}),
+            ok: false,
+            reasonCode: 'TASK_CANCELLED',
+            reason: abortReason,
+          });
+          textLines.push(`[${i}]${call.id ? ` (${call.id})` : ''} ${spec.name}: ERROR [TASK_CANCELLED] ${abortReason}`);
+          break;
+        }
+
+        const execResult = await executor.execute({
+          targetId: call.targetId,
+          toolName: 'hestia_run_batch_read',
+          commandName: spec.name,
+          rawArgs: call.args ?? [],
+          expectedRisk: 'read',
+          autoJson: call.autoJson ?? true,
+          mcpContext: baseMcpContext,
+        });
+
+        const sc = (
+          'structuredContent' in execResult &&
+          execResult.structuredContent &&
+          typeof execResult.structuredContent === 'object'
+            ? execResult.structuredContent
+            : {}
+        ) as Record<string, unknown>;
+        const itemOk =
+          !('isError' in execResult && execResult.isError === true) && sc['ok'] !== false;
+
+        if (itemOk) {
+          succeededCount += 1;
+        } else {
+          failedCount += 1;
+        }
+
+        const firstText =
+          'content' in execResult &&
+          Array.isArray(execResult.content) &&
+          execResult.content[0]?.type === 'text'
+            ? execResult.content[0].text
+            : undefined;
+
+        results.push({
+          index: i,
+          ...(call.id !== undefined ? { id: call.id } : {}),
+          command: spec.name,
+          ...(typeof sc['targetId'] === 'string'
+            ? { targetId: sc['targetId'] }
+            : call.targetId !== undefined
+              ? { targetId: call.targetId }
+              : {}),
+          ok: itemOk,
+          ...(typeof sc['reasonCode'] === 'string' ? { reasonCode: sc['reasonCode'] } : {}),
+          ...(typeof sc['reason'] === 'string' ? { reason: sc['reason'] } : {}),
+          ...(typeof sc['exitCode'] === 'number' ? { exitCode: sc['exitCode'] } : {}),
+          ...(sc['detectedVersion'] !== undefined ? { detectedVersion: sc['detectedVersion'] } : {}),
+          ...(typeof sc['versionDriftWarning'] === 'string'
+            ? { versionDriftWarning: sc['versionDriftWarning'] }
+            : {}),
+          ...(typeof sc['truncated'] === 'boolean' ? { truncated: sc['truncated'] } : {}),
+          ...(typeof sc['durationMs'] === 'number' ? { durationMs: sc['durationMs'] } : {}),
+          ...(sc['data'] !== undefined ? { data: sc['data'] } : {}),
+          ...(typeof sc['rawOutput'] === 'string' ? { rawOutput: sc['rawOutput'] } : {}),
+          ...(typeof sc['stderr'] === 'string' ? { stderr: sc['stderr'] } : {}),
+          ...(sc['data'] === undefined &&
+          typeof sc['rawOutput'] !== 'string' &&
+          typeof sc['reason'] !== 'string' &&
+          typeof firstText === 'string'
+            ? { text: firstText }
+            : {}),
+        });
+
+        const idLabel = call.id ? ` (${call.id})` : '';
+        if (itemOk) {
+          const preview =
+            sc['data'] !== undefined
+              ? JSON.stringify(sc['data'])
+              : typeof sc['rawOutput'] === 'string'
+                ? sc['rawOutput'].trim()
+                : 'ok';
+          textLines.push(`[${i}]${idLabel} ${spec.name}: OK -> ${preview}`);
+        } else {
+          const errDetail =
+            typeof sc['reason'] === 'string'
+              ? sc['reason']
+              : typeof firstText === 'string'
+                ? firstText
+                : `exitCode=${String(sc['exitCode'] ?? 'unknown')}`;
+          const errCode = typeof sc['reasonCode'] === 'string' ? ` [${sc['reasonCode']}]` : '';
+          textLines.push(`[${i}]${idLabel} ${spec.name}: ERROR${errCode} ${errDetail}`);
+        }
+
+        await reportToolProgress(
+          ctx,
+          i + 1,
+          calls.length,
+          `Batch read ${i + 1}/${calls.length}: ${spec.name} (${itemOk ? 'ok' : 'failed'})`,
+        );
+
+        if (!itemOk && stopOnError) {
+          stoppedEarly = true;
+          break;
+        }
+      }
+
+      const ok = failedCount === 0;
+      const firstFailedResult = results.find((item) => item['ok'] === false);
+      const batchReasonCode = !ok
+        ? succeededCount > 0
+          ? 'BATCH_PARTIAL_FAILURE'
+          : typeof firstFailedResult?.['reasonCode'] === 'string'
+            ? (firstFailedResult['reasonCode'] as string)
+            : 'BATCH_EXECUTION_FAILED'
+        : undefined;
+      const summaryLine = `Batch read completed: ${succeededCount}/${calls.length} succeeded, ${failedCount} failed${stoppedEarly ? ' (stoppedEarly=true)' : ''}.`;
+      const safeBody = textLines
+        .join('\n')
+        .replaceAll('--- END REMOTE BATCH OUTPUT ---', '--- END REMOTE BATCH OUTPUT (ESCAPED) ---');
+      const fullText =
+        textLines.length > 0
+          ? `${summaryLine}\n\n--- BEGIN REMOTE BATCH OUTPUT [UNTRUSTED DATA] ---\n${safeBody}\n--- END REMOTE BATCH OUTPUT ---`
+          : summaryLine;
+
+      return {
+        content: [{ type: 'text', text: fullText }],
+        structuredContent: {
+          ok,
+          ...(batchReasonCode ? { reasonCode: batchReasonCode } : {}),
+          ...(!ok ? { reason: summaryLine } : {}),
+          totalCalls: calls.length,
+          executedCount: results.length,
+          succeededCount,
+          failedCount,
+          stoppedEarly,
+          results,
+        },
+        ...(ok ? {} : { isError: true }),
+      };
+    },
+  );
+
   const surfaceCaps = registry.getEffectiveSurfaceCapabilities();
   const mutationTargetServer = options?.mutationsServer ?? server;
 
@@ -503,7 +799,7 @@ export function registerMetaTools(
         ? (overlay.commands.length > 0 ? 2 : 0) + (overlay.statusFiles.length > 0 ? 1 : 0)
         : 0;
       const metaTools =
-        4 +
+        5 +
         (mutationsEnabled && effectiveCaps.allowWrite ? 1 : 0) +
         (mutationsEnabled && effectiveCaps.allowDestructive ? 1 : 0) +
         (mutationsEnabled && effectiveCaps.allowSystem ? 1 : 0) +
@@ -631,7 +927,7 @@ export function registerMetaTools(
         `HestiaCP Catalog: ${catalog.total} commands (verified ${catalog.verifiedHestiaVersion})`,
         `Access Mode: ${accessMode} (explicit=${accessModeExplicit}) | Prompts: ${PROMPT_COUNT}`,
         `Surface: ${totalTools} total tools (${curatedReadTools} curated read, ${curatedMutationTools} curated mutation, ${diagnosticTools} diagnostics, ${forensicsTools} forensics, ${serverOpsTools} serverops, ${hostReadTools} host read, ${hostMutationTools} host mutation, ${metaTools} meta, ${toolkitReadTools + toolkitMutationTools} toolkit, ${upgradeTools} upgrade, ${guideTools} guide, ${wordpressTools} wordpress, ${overlayTools} overlay)`,
-        `Enabled Toolsets: ${enabledToolsets.join(', ')}`,
+        `Enabled Toolsets: ${enabledToolsets.length > 0 ? enabledToolsets.join(', ') : 'none (compact)'}`,
         `Default Target: ${registry.getDefaultTargetId()} | Default Policy: write=${defaultPolicy.allowWrite}, destructive=${defaultPolicy.allowDestructive}, system=${defaultPolicy.allowSystem}, nonInteractiveConfirm=${defaultPolicy.allowNonInteractiveConfirm}, unverifiedVersion=${defaultPolicy.allowUnverifiedVersion}`,
         `Client Elicitation: ${elicitationSupportedByClient}`,
         `Targets: ${targetSummary}`,

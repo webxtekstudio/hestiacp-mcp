@@ -79,7 +79,7 @@
         },
         {
           "name": "HESTIACP_TOOLSETS",
-          "description": "Context budget preset ('dynamic' default in basic, 'all' default in medium+, 'ops', 'minimal') or comma-separated toolsets.",
+          "description": "Context budget preset ('dynamic' default in basic, 'all' default in medium+, 'ops', 'minimal', 'compact') or comma-separated toolsets.",
           "isRequired": false,
           "isSecret": false
         },
@@ -280,7 +280,7 @@
         },
         {
           "name": "HESTIACP_TOOLSETS",
-          "description": "Context budget preset ('dynamic' default in basic, 'all' default in medium+, 'ops', 'minimal') or comma-separated toolsets.",
+          "description": "Context budget preset ('dynamic' default in basic, 'all' default in medium+, 'ops', 'minimal', 'compact') or comma-separated toolsets.",
           "isRequired": false,
           "isSecret": false
         },

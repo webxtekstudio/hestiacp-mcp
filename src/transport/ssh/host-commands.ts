@@ -6,7 +6,7 @@ import {
   type PlatformBinaryName,
   type PlatformProfile,
 } from '../../platform/profile.js';
-import { posixQuote } from '../../security/posix-quote.js';
+import { DEFAULT_HESTIA_BIN_DIR, posixQuote } from '../../security/posix-quote.js';
 import { ARG_VALIDATORS, isValidCanonicalIpv4, validateArgValue } from '../../security/validators.js';
 import {
   HOST_APT_UPGRADE_MODES,
@@ -296,7 +296,7 @@ export const CROWDSEC_DURATION_REGEX = /^(?:[1-9]|[1-9][0-9]|1[0-6][0-8])h$/;
 export const CROWDSEC_REASON_REGEX = /^[a-zA-Z0-9 .,:_-]{3,120}$/;
 
 const SYSTEMD_SHOW_SAFE_PROPS =
-  'Id,Description,LoadState,ActiveState,SubState,UnitFileState,MainPID,ExecMainCode,ExecMainStatus,ActiveEnterTimestamp,MemoryCurrent,TasksCurrent';
+  'Id,Description,LoadState,ActiveState,SubState,UnitFileState,NeedDaemonReload,Wants,After,MainPID,ExecMainCode,ExecMainStatus,ActiveEnterTimestamp,MemoryCurrent,TasksCurrent';
 
 export const JOURNAL_SINCE_MAP: Readonly<Record<HostJournalSince, string>> = {
   '15m': '15 minutes ago',
@@ -595,9 +595,11 @@ export function buildHostReadCommand(
         const quotedUnits = HOST_CORE_SUMMARY_UNITS.map((u) => posixQuote(u)).join(' ');
         const command = [
           "echo '---UNITS---'",
-          `${systemctlBin} show ${quotedUnits} -p Id,LoadState,ActiveState,SubState,UnitFileState --no-pager 2>/dev/null || true`,
+          `${systemctlBin} show ${quotedUnits} -p Id,LoadState,ActiveState,SubState,UnitFileState,NeedDaemonReload --no-pager 2>/dev/null || true`,
           "echo '---FAILED---'",
           `${systemctlBin} --failed --no-pager --plain --no-legend 2>/dev/null || true`,
+          "echo '---TIMERS_SUMMARY---'",
+          `${systemctlBin} list-timers --all --no-pager --plain 2>/dev/null | ${headBin} -n 15 || true`,
         ].join('; ');
         return { commandLabel: 'host:systemd:summary', command, boundedBytes: defaultBoundedBytes };
       }
@@ -891,6 +893,40 @@ export function buildHostReadCommand(
         boundedBytes: defaultBoundedBytes,
       };
     }
+
+    case 'toolkit_resolve_ref': {
+      const refToResolve =
+        request.ref !== undefined ? validateToolkitGitRef(request.ref) : 'HEAD';
+      const qRepo = posixQuote(HESTIACP_TOOLKIT_REPO_URL);
+      const qRef = posixQuote(refToResolve);
+      const lsTargets =
+        refToResolve === 'HEAD'
+          ? 'HEAD'
+          : `${posixQuote(`refs/tags/${refToResolve}^{}`)} ${posixQuote(`refs/tags/${refToResolve}`)} ${posixQuote(`refs/heads/${refToResolve}`)} ${qRef}`;
+      const script = [
+        'set -euo pipefail',
+        'set -f',
+        'git_bin=$(command -v git 2>/dev/null || true)',
+        'if [ -z "$git_bin" ]; then echo \'GIT_REQUIRED\' >&2; exit 127; fi',
+        `out=$("$git_bin" ls-remote -- ${qRepo} ${lsTargets} 2>/dev/null || true)`,
+        ...(refToResolve === 'HEAD'
+          ? [
+              'sha=$(printf \'%s\\n\' "$out" | awk \'$2 == "HEAD" && $1 ~ /^[0-9a-fA-F]+$/ && length($1) == 40 { print tolower($1); exit }\')',
+            ]
+          : [
+              `tref=${qRef}`,
+              'sha=$(printf \'%s\\n\' "$out" | awk -v r="$tref" \'$1 ~ /^[0-9a-fA-F]+$/ && length($1) == 40 { if ($2 == "refs/tags/" r "^{}") { peeled=tolower($1); exit } if ($2 == "refs/tags/" r && !tag) tag=tolower($1); if ($2 == "refs/heads/" r && !br) br=tolower($1); if ($2 == r && !raw) raw=tolower($1) } END { if (peeled != "") print peeled; else if (tag != "") print tag; else if (br != "") print br; else if (raw != "") print raw }\')',
+            ]),
+        'if [ -z "$sha" ]; then echo \'TOOLKIT_REF_RESOLUTION_FAILED\' >&2; exit 1; fi',
+        'printf \'TOOLKIT_RESOLVED_SHA=%s\\n\' "$sha"',
+        'set +f',
+      ].join('; ');
+      return {
+        commandLabel: `toolkit:resolve_ref:${refToResolve}`,
+        command: `bash -euo pipefail -c ${posixQuote(script)}`,
+        boundedBytes: 4_096,
+      };
+    }
   }
 }
 
@@ -934,16 +970,21 @@ export function buildHostMutationCommand(
         throw new Error(`Action "reload" is not permitted for service "${request.unit}".`);
       }
 
-      const systemctlCmd = `${withSudo(execMode, systemctlBin)} ${request.action} ${posixQuote(request.unit)}`;
+      const quotedUnit = posixQuote(request.unit);
+      const systemctlCmd = `${withSudo(execMode, systemctlBin)} ${request.action} ${quotedUnit}`;
       const preflight =
         request.action === 'reload' || request.action === 'restart'
           ? getServicePreflightCommand(request.unit, execMode, profile)
           : undefined;
+      const command =
+        request.action === 'reload' || request.action === 'restart'
+          ? `${systemctlCmd} && { post_show=$(${systemctlBin} show ${quotedUnit} -p ActiveState,SubState --no-pager 2>/dev/null || true); post_state=$(printf '%s\\n' "$post_show" | sed -n 's/^ActiveState=//p' | head -n 1 || true); post_sub=$(printf '%s\\n' "$post_show" | sed -n 's/^SubState=//p' | head -n 1 || true); echo "POST_ACTION_STATE=\${post_state:-unknown}"; echo "POST_ACTION_SUBSTATE=\${post_sub:-unknown}"; if ! ${systemctlBin} is-active --quiet ${quotedUnit}; then echo 'SERVICE_RECOVERY_FAILED' >&2; exit 1; fi; }`
+          : systemctlCmd;
       const preview = preflight ? `${preflight} && ${systemctlCmd}` : systemctlCmd;
 
       return {
         commandLabel: `host:service:${request.action}:${request.unit}`,
-        command: systemctlCmd,
+        command,
         preview,
         boundedBytes,
       };
@@ -1573,6 +1614,21 @@ export function buildHostMutationCommand(
       if (!TOOLKIT_MANAGE_ACTION_SET.has(request.action)) {
         throw new Error(`Invalid toolkit management action: ${String(request.action)}`);
       }
+      if (execMode === 'sudo' && (request.action === 'install' || request.action === 'update')) {
+        throw new Error(
+          `SUDO_LITERAL_UNSUPPORTED: toolkit_manage action="${request.action}" requires SSH direct mode.`,
+        );
+      }
+      const rawBinDir = (request as { readonly binDir?: string }).binDir;
+      const normalizedBinDir =
+        rawBinDir !== undefined && rawBinDir.trim().length > 0
+          ? rawBinDir.trim().replace(/\/+$/, '') || '/'
+          : DEFAULT_HESTIA_BIN_DIR;
+      if (!isSafeAbsoluteBinaryPath(normalizedBinDir) || normalizedBinDir === '/') {
+        throw new Error(
+          `Invalid toolkit binDir "${String(rawBinDir)}": expected a safe absolute directory path.`,
+        );
+      }
       const qRepo = posixQuote(HESTIACP_TOOLKIT_REPO_URL);
       const qDir = posixQuote(HESTIACP_TOOLKIT_INSTALL_DIR);
       const installArgs = request.setupCrons ? ' --setup-crons' : '';
@@ -1592,66 +1648,93 @@ export function buildHostMutationCommand(
         );
       }
       const pinnedRef = envPinnedRef ?? requestPinnedRef;
-      const requireAndRunInstaller = [
-        `if [ -L ${qDir}/install.sh ] || [ ! -f ${qDir}/install.sh ]; then echo 'TOOLKIT_INSTALLER_MISSING' >&2; exit 1; fi`,
-        `${sudoPrefix}bash ${qDir}/install.sh${installArgs}`,
+      const rawResolvedSha = request.resolvedSha?.trim().toLowerCase();
+      const shaPinnedRef =
+        pinnedRef !== undefined && /^[0-9a-f]{40}$/i.test(pinnedRef)
+          ? pinnedRef.toLowerCase()
+          : undefined;
+      if (rawResolvedSha !== undefined && !/^[0-9a-f]{40}$/.test(rawResolvedSha)) {
+        throw new Error('TOOLKIT_SHA_REQUIRED: resolvedSha must be a 40-character hexadecimal git commit SHA.');
+      }
+      if (rawResolvedSha !== undefined && shaPinnedRef !== undefined && rawResolvedSha !== shaPinnedRef) {
+        throw new Error(
+          `TOOLKIT_REF_MISMATCH: resolvedSha "${rawResolvedSha}" conflicts with pinned commit SHA "${shaPinnedRef}".`,
+        );
+      }
+      const concreteSha = rawResolvedSha ?? shaPinnedRef;
+      const cronDisclosure = request.setupCrons
+        ? '; installs/updates /etc/cron.d/hestiacp-custom and replaces .tar backup cron schedule when Restic daily is detected'
+        : '';
+      const installSideEffects = ` [installs toolkit modules into $HESTIA/bin, configures APT/server-hardening hooks${cronDisclosure}]`;
+      const acquireToolkitLock = [
+        'tk_lock_dir="${LOCK_DIR_OVERRIDE:-/run}"',
+        '[ -d "$tk_lock_dir" ] || tk_lock_dir="/var/lock"',
+        'tk_lock_held=0',
+        'tk_mcp_lock_held=0',
+        'if command -v flock >/dev/null 2>&1 && [ -d "$tk_lock_dir" ] && [ ! -L "$tk_lock_dir" ]; then',
+        '  tk_mcp_lock_file="$tk_lock_dir/hestiacp-mcp-toolkit.lock"',
+        '  if [ -L "$tk_mcp_lock_file" ]; then echo \'TOOLKIT_SYMLINK_REFUSED\' >&2; exit 1; fi',
+        '  (umask 077 && : >> "$tk_mcp_lock_file")',
+        '  if [ -L "$tk_mcp_lock_file" ]; then echo \'TOOLKIT_SYMLINK_REFUSED\' >&2; exit 1; fi',
+        '  exec 8>"$tk_mcp_lock_file"',
+        '  if ! flock -n 8; then exec 8>&-; echo \'TOOLKIT_LOCK_BUSY: Another MCP toolkit lifecycle operation is already in progress.\' >&2; exit 75; fi',
+        '  tk_mcp_lock_held=1',
+        '  tk_lock_file="$tk_lock_dir/hestiacp-useful-tools.lock"',
+        '  if [ -L "$tk_lock_file" ]; then echo \'TOOLKIT_SYMLINK_REFUSED\' >&2; exit 1; fi',
+        '  (umask 077 && : >> "$tk_lock_file")',
+        '  if [ -L "$tk_lock_file" ]; then echo \'TOOLKIT_SYMLINK_REFUSED\' >&2; exit 1; fi',
+        '  exec 9>"$tk_lock_file"',
+        '  if ! flock -n 9; then exec 9>&-; exec 8>&-; echo \'TOOLKIT_LOCK_BUSY: Another HestiaCP tools installation is already in progress.\' >&2; exit 75; fi',
+        '  tk_lock_held=1',
+        'fi',
+      ];
+      const stageSetupLines = (targetSha: string): string[] => [
+        'stage_parent="/var/tmp"',
+        '[ -d "$stage_parent" ] && [ ! -L "$stage_parent" ] || { echo \'TOOLKIT_SYMLINK_REFUSED\' >&2; exit 1; }',
+        'stage_dir=$(mktemp -d "$stage_parent/hestiacp-toolkit-stage.XXXXXX")',
+        'prev_dir=""',
+        'cleanup_stage() { rm -rf -- "$stage_dir" ${prev_dir:+"$prev_dir"} 2>/dev/null || true; [ "${tk_lock_held:-0}" -eq 1 ] && exec 9>&- 2>/dev/null || true; [ "${tk_mcp_lock_held:-0}" -eq 1 ] && exec 8>&- 2>/dev/null || true; }',
+        'trap cleanup_stage EXIT',
+        'chmod 0700 -- "$stage_dir"',
+        `${sudoPrefix}"$git_bin" clone --no-checkout ${qRepo} "$stage_dir"`,
+        `origin_url=$("$git_bin" -C "$stage_dir" remote get-url origin 2>/dev/null || true)`,
+        `if [ "$origin_url" != ${qRepo} ]; then echo 'TOOLKIT_ORIGIN_MISMATCH' >&2; exit 1; fi`,
+        `(${sudoPrefix}"$git_bin" -C "$stage_dir" fetch --depth 1 origin ${posixQuote(targetSha)} || ${sudoPrefix}"$git_bin" -C "$stage_dir" fetch origin ${posixQuote(targetSha)})`,
+        `resolved_sha=$("$git_bin" -C "$stage_dir" rev-parse FETCH_HEAD)`,
+        `if [ "$resolved_sha" != ${posixQuote(targetSha)} ]; then echo 'TOOLKIT_REF_MISMATCH' >&2; exit 1; fi`,
+        `${sudoPrefix}"$git_bin" -C "$stage_dir" checkout --detach "$resolved_sha"`,
+        `head_check=$("$git_bin" -C "$stage_dir" rev-parse HEAD)`,
+        `if [ "$head_check" != ${posixQuote(targetSha)} ]; then echo 'TOOLKIT_REF_MISMATCH' >&2; exit 1; fi`,
+        'if [ -L "$stage_dir/install.sh" ] || [ ! -f "$stage_dir/install.sh" ]; then echo \'TOOLKIT_INSTALLER_MISSING\' >&2; exit 1; fi',
+        'inst_rc=0',
+        `if grep -q 'HESTIA_TOOLS_LOCK_FD' "$stage_dir/install.sh" && [ "\${tk_lock_held:-0}" -eq 1 ]; then HESTIA_TOOLS_LOCK_FD=9 ${sudoPrefix}bash "$stage_dir/install.sh"${installArgs} || inst_rc=$?; else if [ "\${tk_lock_held:-0}" -eq 1 ]; then exec 9>&-; tk_lock_held=0; fi; ${sudoPrefix}bash "$stage_dir/install.sh"${installArgs} || inst_rc=$?; fi`,
+        'if [ "$inst_rc" -eq 75 ]; then echo \'TOOLKIT_LOCK_BUSY\' >&2; exit 75; elif [ "$inst_rc" -ne 0 ]; then exit "$inst_rc"; fi',
+        `if [ -L "$(dirname -- ${qDir})" ] || [ -L ${qDir} ]; then echo 'TOOLKIT_SYMLINK_REFUSED' >&2; exit 1; fi`,
+        'chmod 0755 -- "$stage_dir"',
       ];
 
       if (request.action === 'install') {
-        if (pinnedRef !== undefined) {
-          const qRef = posixQuote(pinnedRef);
-          const isExactSha = /^[0-9a-f]{40}$/i.test(pinnedRef);
-          const preview = `${sudoPrefix}git clone --no-checkout ${HESTIACP_TOOLKIT_REPO_URL} ${HESTIACP_TOOLKIT_INSTALL_DIR} && git -C ${HESTIACP_TOOLKIT_INSTALL_DIR} fetch origin ${pinnedRef} && git -C ${HESTIACP_TOOLKIT_INSTALL_DIR} checkout --detach ${pinnedRef} (pinned ref=${pinnedRef}) && bash ${HESTIACP_TOOLKIT_INSTALL_DIR}/install.sh${installArgs}`;
-          const command = [
-            'set -euo pipefail',
-            'set -f',
-            'git_bin=$(command -v git 2>/dev/null || true)',
-            'if [ -z "$git_bin" ]; then echo \'GIT_REQUIRED\' >&2; exit 127; fi',
-            `if [ -L ${qDir} ]; then echo 'TOOLKIT_SYMLINK_REFUSED' >&2; exit 1; fi`,
-            `if [ -d ${qDir}/.git ]; then echo 'TOOLKIT_ALREADY_INSTALLED' >&2; exit 1; fi`,
-            `${sudoPrefix}"$git_bin" clone --no-checkout ${qRepo} ${qDir}`,
-            `origin_url=$("$git_bin" -C ${qDir} remote get-url origin 2>/dev/null || true)`,
-            `if [ "$origin_url" != ${qRepo} ]; then echo 'TOOLKIT_ORIGIN_MISMATCH' >&2; exit 1; fi`,
-            `(${sudoPrefix}"$git_bin" -C ${qDir} fetch --depth 1 origin ${qRef} || ${sudoPrefix}"$git_bin" -C ${qDir} fetch origin ${qRef})`,
-            `resolved_sha=$("$git_bin" -C ${qDir} rev-parse FETCH_HEAD)`,
-            ...(isExactSha
-              ? [
-                  `if [ "$resolved_sha" != ${posixQuote(pinnedRef.toLowerCase())} ]; then echo 'TOOLKIT_REF_MISMATCH' >&2; exit 1; fi`,
-                ]
-              : []),
-            `${sudoPrefix}"$git_bin" -C ${qDir} checkout --detach "$resolved_sha"`,
-            ...requireAndRunInstaller,
-            `head_sha=$("$git_bin" -C ${qDir} rev-parse HEAD 2>/dev/null || echo unknown)`,
-            'echo "TOOLKIT_ACTION=install"',
-            'echo "TOOLKIT_HEAD=$head_sha"',
-            'echo "TOOLKIT_PINNED=true"',
-            `echo ${posixQuote(`TOOLKIT_PINNED_REF=${pinnedRef}`)}`,
-            'set +f',
-          ].join('\n');
-          return {
-            commandLabel: 'toolkit:manage:install',
-            command,
-            preview,
-            boundedBytes,
-          };
+        if (!concreteSha) {
+          throw new Error(
+            'TOOLKIT_SHA_REQUIRED: toolkit_manage action="install" requires a concrete 40-character resolvedSha or pinned commit SHA.',
+          );
         }
-
-        const preview = `${sudoPrefix}git clone --depth 1 ${HESTIACP_TOOLKIT_REPO_URL} ${HESTIACP_TOOLKIT_INSTALL_DIR} && bash ${HESTIACP_TOOLKIT_INSTALL_DIR}/install.sh${installArgs}`;
+        const preview = `${sudoPrefix}mktemp -d /var/tmp/hestiacp-toolkit-stage.* && git clone --no-checkout ${HESTIACP_TOOLKIT_REPO_URL} && git checkout --detach ${concreteSha} && bash $STAGE/install.sh${installArgs} && mv $STAGE ${HESTIACP_TOOLKIT_INSTALL_DIR}${installSideEffects}`;
         const command = [
           'set -euo pipefail',
           'set -f',
           'git_bin=$(command -v git 2>/dev/null || true)',
           'if [ -z "$git_bin" ]; then echo \'GIT_REQUIRED\' >&2; exit 127; fi',
           `if [ -L ${qDir} ]; then echo 'TOOLKIT_SYMLINK_REFUSED' >&2; exit 1; fi`,
-          `if [ -d ${qDir}/.git ]; then echo 'TOOLKIT_ALREADY_INSTALLED' >&2; exit 1; fi`,
-          `${sudoPrefix}"$git_bin" clone --depth 1 ${qRepo} ${qDir}`,
-          `origin_url=$("$git_bin" -C ${qDir} remote get-url origin 2>/dev/null || true)`,
-          `if [ "$origin_url" != ${qRepo} ]; then echo 'TOOLKIT_ORIGIN_MISMATCH' >&2; exit 1; fi`,
-          ...requireAndRunInstaller,
-          `head_sha=$("$git_bin" -C ${qDir} rev-parse HEAD 2>/dev/null || echo unknown)`,
+          `if [ -d ${qDir}/.git ] || [ -L ${qDir}/.git ] || [ -e ${qDir} ]; then echo 'TOOLKIT_ALREADY_INSTALLED' >&2; exit 1; fi`,
+          ...acquireToolkitLock,
+          ...stageSetupLines(concreteSha).filter((line) => !line.startsWith('git_parent=')),
+          `mv -- "$stage_dir" ${qDir}`,
+          `head_sha=$("$git_bin" -c "safe.directory=${HESTIACP_TOOLKIT_INSTALL_DIR}" -C ${qDir} rev-parse HEAD 2>/dev/null || echo unknown)`,
           'echo "TOOLKIT_ACTION=install"',
           'echo "TOOLKIT_HEAD=$head_sha"',
-          'echo "TOOLKIT_PINNED=false"',
+          `echo "TOOLKIT_PINNED=${pinnedRef !== undefined ? 'true' : 'false'}"`,
+          ...(pinnedRef !== undefined ? [`echo ${posixQuote(`TOOLKIT_PINNED_REF=${pinnedRef}`)}`] : []),
           'set +f',
         ].join('\n');
         return {
@@ -1663,60 +1746,33 @@ export function buildHostMutationCommand(
       }
 
       if (request.action === 'update') {
-        if (pinnedRef !== undefined) {
-          const qRef = posixQuote(pinnedRef);
-          const isExactSha = /^[0-9a-f]{40}$/i.test(pinnedRef);
-          const preview = `${sudoPrefix}git -C ${HESTIACP_TOOLKIT_INSTALL_DIR} fetch origin ${pinnedRef} && git -C ${HESTIACP_TOOLKIT_INSTALL_DIR} checkout --detach ${pinnedRef} (pinned ref=${pinnedRef}, ${HESTIACP_TOOLKIT_REPO_URL}) && bash ${HESTIACP_TOOLKIT_INSTALL_DIR}/install.sh${installArgs}`;
-          const command = [
-            'set -euo pipefail',
-            'set -f',
-            'git_bin=$(command -v git 2>/dev/null || true)',
-            'if [ -z "$git_bin" ]; then echo \'GIT_REQUIRED\' >&2; exit 127; fi',
-            `if [ -L ${qDir} ]; then echo 'TOOLKIT_SYMLINK_REFUSED' >&2; exit 1; fi`,
-            `if [ ! -d ${qDir}/.git ]; then echo 'TOOLKIT_NOT_INSTALLED' >&2; exit 1; fi`,
-            `origin_url=$("$git_bin" -C ${qDir} remote get-url origin 2>/dev/null || true)`,
-            `if [ "$origin_url" != ${qRepo} ]; then echo 'TOOLKIT_ORIGIN_MISMATCH' >&2; exit 1; fi`,
-            `(${sudoPrefix}"$git_bin" -C ${qDir} fetch --depth 1 origin ${qRef} || ${sudoPrefix}"$git_bin" -C ${qDir} fetch origin ${qRef})`,
-            `resolved_sha=$("$git_bin" -C ${qDir} rev-parse FETCH_HEAD)`,
-            ...(isExactSha
-              ? [
-                  `if [ "$resolved_sha" != ${posixQuote(pinnedRef.toLowerCase())} ]; then echo 'TOOLKIT_REF_MISMATCH' >&2; exit 1; fi`,
-                ]
-              : []),
-            `${sudoPrefix}"$git_bin" -C ${qDir} checkout --detach "$resolved_sha"`,
-            ...requireAndRunInstaller,
-            `head_sha=$("$git_bin" -C ${qDir} rev-parse HEAD 2>/dev/null || echo unknown)`,
-            'echo "TOOLKIT_ACTION=update"',
-            'echo "TOOLKIT_HEAD=$head_sha"',
-            'echo "TOOLKIT_PINNED=true"',
-            `echo ${posixQuote(`TOOLKIT_PINNED_REF=${pinnedRef}`)}`,
-            'set +f',
-          ].join('\n');
-          return {
-            commandLabel: 'toolkit:manage:update',
-            command,
-            preview,
-            boundedBytes,
-          };
+        if (!concreteSha) {
+          throw new Error(
+            'TOOLKIT_SHA_REQUIRED: toolkit_manage action="update" requires a concrete 40-character resolvedSha or pinned commit SHA.',
+          );
         }
-
-        const preview = `${sudoPrefix}git -C ${HESTIACP_TOOLKIT_INSTALL_DIR} pull --ff-only (${HESTIACP_TOOLKIT_REPO_URL}) && bash ${HESTIACP_TOOLKIT_INSTALL_DIR}/install.sh${installArgs}`;
+        const preview = `${sudoPrefix}mktemp -d /var/tmp/hestiacp-toolkit-stage.* && git clone --no-checkout ${HESTIACP_TOOLKIT_REPO_URL} && git checkout --detach ${concreteSha} && bash $STAGE/install.sh${installArgs} && atomic-swap ${HESTIACP_TOOLKIT_INSTALL_DIR}${installSideEffects}`;
         const command = [
           'set -euo pipefail',
           'set -f',
           'git_bin=$(command -v git 2>/dev/null || true)',
           'if [ -z "$git_bin" ]; then echo \'GIT_REQUIRED\' >&2; exit 127; fi',
-          `if [ -L ${qDir} ]; then echo 'TOOLKIT_SYMLINK_REFUSED' >&2; exit 1; fi`,
+          `if [ -L ${qDir} ] || [ -L ${qDir}/.git ]; then echo 'TOOLKIT_SYMLINK_REFUSED' >&2; exit 1; fi`,
           `if [ ! -d ${qDir}/.git ]; then echo 'TOOLKIT_NOT_INSTALLED' >&2; exit 1; fi`,
-          `origin_url=$("$git_bin" -C ${qDir} remote get-url origin 2>/dev/null || true)`,
+          ...acquireToolkitLock,
+          `origin_url=$(GIT_OPTIONAL_LOCKS=0 "$git_bin" -c "safe.directory=${HESTIACP_TOOLKIT_INSTALL_DIR}" -C ${qDir} remote get-url origin 2>/dev/null || true)`,
           `if [ "$origin_url" != ${qRepo} ]; then echo 'TOOLKIT_ORIGIN_MISMATCH' >&2; exit 1; fi`,
-          `${sudoPrefix}"$git_bin" -C ${qDir} fetch --depth 1 origin`,
-          `${sudoPrefix}"$git_bin" -C ${qDir} pull --ff-only`,
-          ...requireAndRunInstaller,
-          `head_sha=$("$git_bin" -C ${qDir} rev-parse HEAD 2>/dev/null || echo unknown)`,
+          ...stageSetupLines(concreteSha).filter((line) => !line.startsWith('git_parent=')),
+          `prev_dir=$(mktemp -u ${qDir}.prev.XXXXXX)`,
+          `mv -- ${qDir} "$prev_dir"`,
+          `if ! mv -- "$stage_dir" ${qDir}; then mv -- "$prev_dir" ${qDir} 2>/dev/null || true; exit 1; fi`,
+          'rm -rf -- "$prev_dir" 2>/dev/null || true',
+          'prev_dir=""',
+          `head_sha=$("$git_bin" -c "safe.directory=${HESTIACP_TOOLKIT_INSTALL_DIR}" -C ${qDir} rev-parse HEAD 2>/dev/null || echo unknown)`,
           'echo "TOOLKIT_ACTION=update"',
           'echo "TOOLKIT_HEAD=$head_sha"',
-          'echo "TOOLKIT_PINNED=false"',
+          `echo "TOOLKIT_PINNED=${pinnedRef !== undefined ? 'true' : 'false'}"`,
+          ...(pinnedRef !== undefined ? [`echo ${posixQuote(`TOOLKIT_PINNED_REF=${pinnedRef}`)}`] : []),
           'set +f',
         ].join('\n');
         return {
@@ -1728,40 +1784,102 @@ export function buildHostMutationCommand(
       }
 
       const preview = `bash -euo pipefail verify_integrity: git -C ${HESTIACP_TOOLKIT_INSTALL_DIR} rev-parse HEAD, status --porcelain, fsck, origin check (${HESTIACP_TOOLKIT_REPO_URL}), and sha256sum comparison/inventory`;
+      const manifestParserAwk =
+        '\'BEGIN{RS="}"}function gf(r,k,p,s,i,v){p="\\""k"\\"";i=index(r,p);if(!i)return "";s=substr(r,i+length(p));if(!sub(/^[ \\t\\r\\n]*:[ \\t\\r\\n]*"/,"",s))return "__BAD__";i=index(s,"\\"");if(!i)return "__BAD__";v=substr(s,1,i-1);if(v==""||v~/[\\r\\n|]/||index(v,"\\\\")>0)return "__BAD__";return v}function gb(r,k,d,p,s,i){p="\\""k"\\"";i=index(r,p);if(!i)return d;s=substr(r,i+length(p));if(!sub(/^[ \\t\\r\\n]*:[ \\t\\r\\n]*/,"",s))return "__BAD__";if(s~/^true([ \\t\\r\\n,}]|$)/)return "true";if(s~/^false([ \\t\\r\\n,}]|$)/)return "false";return "__BAD__"}{if($0~/"schemaVersion"[ \\t\\r\\n]*:/){if($0~/"schemaVersion"[ \\t\\r\\n]*:[ \\t\\r\\n]*1([ \\t\\r\\n,}]|$)/)ok=1;else bad=1}src=gf($0,"source");dst=gf($0,"destRelativeToHestia");sha=gf($0,"sha256");ex=gb($0,"executable","__BAD__");op=gb($0,"optional","false");if(src!=""||dst!=""||sha!=""||index($0,"\\"executable\\"")>0||index($0,"\\"optional\\"")>0){if(src==""||src=="__BAD__"||dst==""||dst=="__BAD__"||sha==""||sha=="__BAD__"||ex=="__BAD__"||op=="__BAD__")printf "INVALID|b|b|b|false|false\\n";else if(seen[dst]++)printf "DUP_DEST|%s|%s|%s|%s|%s\\n",src,dst,tolower(sha),op,ex;else printf "ENTRY|%s|%s|%s|%s|%s\\n",src,dst,tolower(sha),op,ex}}END{if(ok!=1||bad==1)printf "INVALID|s|s|s|false|false\\n"}\'';
+      const manifestLoopBody = [
+        '[ "$m_kind" != "DUP_DEST" ] || die "TOOLKIT_MANIFEST_DUPLICATE_DEST=$m_dest"',
+        '[ -z "${m_extra:-}" ] && [ "$m_kind" = "ENTRY" ] || die TOOLKIT_MANIFEST_INVALID_ENTRY',
+        'chk_rel "$m_src" && case "$m_src" in scripts/*) ;; *) false ;; esac || die "TOOLKIT_MANIFEST_INVALID_ENTRY=$m_src"',
+        'chk_rel "$m_dest" && case "$m_dest" in bin/*|web/*) ;; *) false ;; esac || die "TOOLKIT_MANIFEST_INVALID_ENTRY=$m_dest"',
+        'case "$m_sha" in *[!0-9a-f]*) false ;; *) [ "${#m_sha}" -eq 64 ] ;; esac || die "TOOLKIT_MANIFEST_INVALID_ENTRY=$m_src"',
+        'case "$m_opt" in true|false) ;; *) die "TOOLKIT_MANIFEST_INVALID_ENTRY=$m_src" ;; esac',
+        'case "$m_exe" in true|false) ;; *) die "TOOLKIT_MANIFEST_INVALID_ENTRY=$m_src" ;; esac',
+        'rf="$tk_dir/$m_src"; no_sym "$rf"',
+        'if [ -L "$rf" ] || [ ! -f "$rf" ]; then printf \'MISSING_REPO %s\\n\' "$rf"; mismatch=1; continue; fi',
+        'chk_real "$rf"',
+        'repo_sum=$("$sha_bin" -- "$rf" | awk \'{print $1}\')',
+        '[ "$repo_sum" = "$m_sha" ] || { printf \'MISMATCH repo=%s manifest=%s %s\\n\' "$repo_sum" "$m_sha" "$rf"; mismatch=1; }',
+        'inst="$hestia_root/$m_dest"; no_sym "$inst"',
+        'if [ ! -e "$inst" ]; then if [ "$m_opt" = "true" ]; then printf \'OPTIONAL_MISSING %s %s\\n\' "$rf" "$inst"; else printf \'MISSING_INSTALLED %s %s\\n\' "$rf" "$inst"; missing=1; fi; continue; fi',
+        '[ -f "$inst" ] || { printf \'NOT_REGULAR_FILE %s %s\\n\' "$rf" "$inst"; mismatch=1; continue; }',
+        'chk_real "$inst"',
+        'if [ "$m_exe" = "true" ]; then [ -x "$inst" ] || { printf \'NOT_EXECUTABLE %s\\n\' "$inst"; mismatch=1; }; elif [ -x "$inst" ]; then printf \'UNEXPECTED_EXECUTABLE %s\\n\' "$inst"; mismatch=1; fi',
+        'compared=$((compared + 1))',
+        'inst_sum=$("$sha_bin" -- "$inst" | awk \'{print $1}\')',
+        '[ "$inst_sum" = "$repo_sum" ] && [ "$inst_sum" = "$m_sha" ] && printf \'MATCH %s %s\\n\' "$inst_sum" "$inst" || { printf \'MISMATCH installed=%s repo=%s manifest=%s %s\\n\' "$inst_sum" "$repo_sum" "$m_sha" "$inst"; mismatch=1; }',
+      ].join('; ');
+      const manifestBranch = [
+        `LC_ALL=C awk ${manifestParserAwk} "$manifest_file" > "$tmp_list"`,
+        `while IFS='|' read -r m_kind m_src m_dest m_sha m_opt m_exe m_extra; do ${manifestLoopBody}; done < "$tmp_list"`,
+      ].join('; ');
+      const fallbackBranch = [
+        'rc=0; find "$hestia_bin" -maxdepth 1 -type f -name \'v-*\' -print0 > "$tmp_list" || rc=$?; [ "$rc" -eq 0 ] || die TOOLKIT_FIND_FAILED "$rc"',
+        'while IFS= read -r -d \'\' f; do [ -n "$f" ] || continue; no_sym "$f"; b=$(basename -- "$f"); inst_sum=$("$sha_bin" -- "$f" | awk \'{print $1}\'); rf=""; for c in "$tk_dir/bin/$b" "$tk_dir/scripts/$b" "$tk_dir/$b"; do [ -f "$c" ] && [ ! -L "$c" ] && { rf="$c"; break; }; done; if [ -z "$rf" ] && [ -d "$tk_dir/scripts" ]; then rf=$(find "$tk_dir/scripts" -maxdepth 3 -type f -name "$b" 2>/dev/null | head -n 1 || true); [ ! -L "$rf" ] || rf=""; fi; if [ -n "$rf" ]; then no_sym "$rf"; compared=$((compared+1)); rs=$("$sha_bin" -- "$rf" | awk \'{print $1}\'); [ "$inst_sum" = "$rs" ] && printf \'MATCH %s %s\\n\' "$inst_sum" "$f" || { printf \'MISMATCH installed=%s repo=%s %s\\n\' "$inst_sum" "$rs" "$f"; mismatch=1; }; else printf \'HOST_SCRIPT %s %s\\n\' "$inst_sum" "$f"; fi; done < "$tmp_list"',
+        'for rs in "$tk_dir/bin:1" "$tk_dir/scripts:3" "$tk_dir:1"; do sub="${rs%:*}"; dep="${rs#*:}"; [ -d "$sub" ] || continue; : > "$tmp_list"; rc=0; find "$sub" -maxdepth "$dep" -type f -name \'v-*\' -print0 > "$tmp_list" || rc=$?; [ "$rc" -eq 0 ] || die TOOLKIT_FIND_FAILED "$rc"; while IFS= read -r -d \'\' rf; do [ -n "$rf" ] || continue; no_sym "$rf"; it="$hestia_bin/$(basename -- "$rf")"; no_sym "$it"; [ -f "$it" ] && [ ! -L "$it" ] || { printf \'MISSING_INSTALLED %s %s\\n\' "$rf" "$it"; missing=1; }; done < "$tmp_list"; done',
+      ].join('; ');
+      const ownershipCheck =
+        execMode === 'sudo'
+          ? '[ "$dir_uid" = "0" ] || die TOOLKIT_OWNERSHIP_UNSAFE'
+          : '[ -n "$dir_uid" ] && { [ "$dir_uid" = "0" ] || [ "$dir_uid" = "$cur_uid" ]; } || die TOOLKIT_OWNERSHIP_UNSAFE';
+      const headPinChecks =
+        pinnedRef !== undefined
+          ? /^[0-9a-f]{40}$/i.test(pinnedRef)
+            ? [
+                `[ "$head_sha" = ${posixQuote(pinnedRef.toLowerCase())} ] || die "TOOLKIT_HEAD_PIN_MISMATCH expected=${pinnedRef.toLowerCase()} actual=$head_sha"`,
+              ]
+            : [
+                `pin_sha=$(tk_git rev-parse --verify ${posixQuote(`${pinnedRef}^{commit}`)} 2>/dev/null || true)`,
+                `[ -n "$pin_sha" ] && [ "$head_sha" = "$pin_sha" ] || die "TOOLKIT_HEAD_PIN_MISMATCH ref=${pinnedRef} expected=\${pin_sha:-missing} actual=$head_sha"`,
+              ]
+          : [];
       const verifyScript = [
+        'export LC_ALL=C',
         'set -f',
-        'git_bin=$(command -v git 2>/dev/null || true)',
-        'if [ -z "$git_bin" ]; then echo \'GIT_REQUIRED\' >&2; exit 127; fi',
-        'sha_bin=$(command -v sha256sum 2>/dev/null || true)',
-        'if [ -z "$sha_bin" ]; then echo \'SHA256SUM_REQUIRED\' >&2; exit 127; fi',
-        `if [ -L ${qDir} ]; then echo 'TOOLKIT_SYMLINK_REFUSED' >&2; exit 1; fi`,
-        `if [ ! -d ${qDir}/.git ]; then echo 'TOOLKIT_NOT_INSTALLED' >&2; exit 1; fi`,
-        `origin_url=$("$git_bin" -C ${qDir} remote get-url origin 2>/dev/null || true)`,
-        `if [ "$origin_url" != ${qRepo} ]; then echo 'TOOLKIT_ORIGIN_MISMATCH' >&2; exit 1; fi`,
+        'die() { printf \'%s\\n\' "$1" >&2; exit "${2:-1}"; }',
+        'no_sym() { _p="$1"; while [ "$_p" != "/" ] && [ -n "$_p" ]; do [ ! -L "$_p" ] || die "TOOLKIT_SYMLINK_REFUSED=$_p"; _p=${_p%/*}; [ -n "$_p" ] || _p="/"; done; }',
+        'chk_rel() { case "$1" in ""|/*|*/|./*|*//*|*/./*|*/.|*..*|*[!a-zA-Z0-9._/-]*) return 1 ;; esac; }',
+        'chk_real() { _r=$(realpath -e -- "$1" 2>/dev/null || readlink -f -- "$1" 2>/dev/null || true); [ -z "$_r" ] || [ "$_r" = "$1" ] || die "TOOLKIT_SYMLINK_REFUSED=$1"; }',
+        'tk_git() { GIT_OPTIONAL_LOCKS=0 "$git_bin" -c "safe.directory=$tk_dir" -C "$tk_dir" "$@"; }',
+        'git_bin=$(command -v git 2>/dev/null || true); [ -n "$git_bin" ] || die GIT_REQUIRED 127',
+        'sha_bin=$(command -v sha256sum 2>/dev/null || true); [ -n "$sha_bin" ] || die SHA256SUM_REQUIRED 127',
+        `tk_dir=${qDir}`,
+        'no_sym "$tk_dir"',
+        '[ ! -L "$tk_dir" ] && [ ! -L "$tk_dir/.git" ] || die TOOLKIT_SYMLINK_REFUSED',
+        '[ -d "$tk_dir/.git" ] || die TOOLKIT_NOT_INSTALLED',
+        'dir_uid=$(stat -c \'%u\' -- "$tk_dir" 2>/dev/null || true)',
+        'cur_uid=$(id -u 2>/dev/null || true)',
+        'dir_mode=$(stat -c \'%a\' -- "$tk_dir" 2>/dev/null || true)',
+        ownershipCheck,
+        'case "$dir_mode" in ""|*[2367]?|*[2367]) die TOOLKIT_PERMISSIONS_UNSAFE ;; esac',
+        'origin_url=$(tk_git remote get-url origin 2>/dev/null || true)',
+        `[ "$origin_url" = ${qRepo} ] || die TOOLKIT_ORIGIN_MISMATCH`,
+        `default_hestia_bin=${posixQuote(normalizedBinDir)}`,
+        'if [ -n "${HESTIA:-}" ]; then hestia_root="$HESTIA"; hestia_bin=""; else hestia_bin="$default_hestia_bin"; hestia_root="${hestia_bin%/bin}"; fi',
+        'while [ "${hestia_root%/}" != "$hestia_root" ] && [ "$hestia_root" != "/" ]; do hestia_root="${hestia_root%/}"; done',
+        'case "$hestia_root" in ""|"/"|*[!a-zA-Z0-9._/-]*|*//*|*/./*|*/.|./*|*..*) die TOOLKIT_INVALID_HESTIA_ROOT ;; esac',
+        'case "$hestia_root" in /*) ;; *) die TOOLKIT_INVALID_HESTIA_ROOT ;; esac',
+        '[ -n "$hestia_bin" ] || hestia_bin="$hestia_root/bin"',
+        'no_sym "$hestia_root"',
+        'no_sym "$hestia_bin"',
         'echo "TOOLKIT_ACTION=verify_integrity"',
         'echo "TOOLKIT_ORIGIN=$origin_url"',
-        `head_sha=$("$git_bin" -C ${qDir} rev-parse HEAD)`,
+        'head_sha=$(tk_git rev-parse HEAD)',
         'echo "TOOLKIT_HEAD=$head_sha"',
+        ...headPinChecks,
         'echo "---GIT_STATUS---"',
-        `dirty_out=$("$git_bin" -C ${qDir} status --porcelain)`,
-        'if [ -n "$dirty_out" ]; then printf \'%s\\n\' "$dirty_out"; echo \'TOOLKIT_DIRTY_WORKTREE\' >&2; exit 1; fi',
+        'dirty_out=$(tk_git status --porcelain)',
+        '[ -z "$dirty_out" ] || { printf \'%s\\n\' "$dirty_out"; die TOOLKIT_DIRTY_WORKTREE; }',
         'echo "---GIT_FSCK---"',
-        `"$git_bin" -C ${qDir} fsck --no-progress`,
+        'tk_git fsck --no-progress',
         'echo "---INSTALLED_SHA256---"',
-        'tmp_list=$(mktemp)',
-        'cleanup_verify() { rm -f -- "$tmp_list"; }',
-        'trap cleanup_verify EXIT',
-        'mismatch=0',
-        'compared=0',
-        'missing=0',
-        'find_rc=0',
-        'find /usr/local/hestia/bin -maxdepth 1 -type f -name \'v-*\' -print0 > "$tmp_list" || find_rc=$?',
-        'if [ "$find_rc" -ne 0 ]; then echo \'TOOLKIT_FIND_FAILED\' >&2; exit "$find_rc"; fi',
-        `while IFS= read -r -d '' f; do [ -n "$f" ] || continue; b=$(basename -- "$f"); inst_sum=$("$sha_bin" -- "$f" | awk '{print $1}'); repo_f=""; for cand in ${qDir}/bin/"$b" ${qDir}/scripts/"$b" ${qDir}/"$b"; do if [ -f "$cand" ] && [ ! -L "$cand" ]; then repo_f="$cand"; break; fi; done; if [ -n "$repo_f" ]; then compared=$((compared + 1)); repo_sum=$("$sha_bin" -- "$repo_f" | awk '{print $1}'); if [ "$inst_sum" = "$repo_sum" ]; then printf 'MATCH %s %s\\n' "$inst_sum" "$f"; else printf 'MISMATCH installed=%s repo=%s %s\\n' "$inst_sum" "$repo_sum" "$f"; mismatch=1; fi; else printf 'HOST_SCRIPT %s %s\\n' "$inst_sum" "$f"; fi; done < "$tmp_list"`,
-        `for repo_sub in ${qDir}/bin ${qDir}/scripts; do [ -d "$repo_sub" ] || continue; : > "$tmp_list"; find_rc=0; find "$repo_sub" -maxdepth 1 -type f -name 'v-*' -print0 > "$tmp_list" || find_rc=$?; if [ "$find_rc" -ne 0 ]; then echo 'TOOLKIT_FIND_FAILED' >&2; exit "$find_rc"; fi; while IFS= read -r -d '' rf; do [ -n "$rf" ] || continue; rb=$(basename -- "$rf"); inst_target="/usr/local/hestia/bin/$rb"; if [ ! -f "$inst_target" ] || [ -L "$inst_target" ]; then printf 'MISSING_INSTALLED %s %s\\n' "$rf" "$inst_target"; missing=1; fi; done < "$tmp_list"; done`,
-        'if [ "$mismatch" -ne 0 ]; then echo \'TOOLKIT_CHECKSUM_MISMATCH\' >&2; exit 1; fi',
-        'if [ "$missing" -ne 0 ]; then echo \'TOOLKIT_MISSING_INSTALLED_SCRIPT\' >&2; exit 1; fi',
-        'if [ "$compared" -eq 0 ]; then echo \'TOOLKIT_ZERO_FILES_VERIFIED\' >&2; exit 1; fi',
+        'tmp_list=$(mktemp); trap \'rm -f -- "$tmp_list"\' EXIT',
+        'mismatch=0; compared=0; missing=0',
+        'manifest_file="$tk_dir/toolkit-manifest.json"',
+        '[ ! -L "$manifest_file" ] || die TOOLKIT_SYMLINK_REFUSED',
+        `if [ -f "$manifest_file" ]; then ${manifestBranch}; else ${fallbackBranch}; fi`,
+        '[ "$mismatch" -eq 0 ] || die TOOLKIT_CHECKSUM_MISMATCH',
+        '[ "$missing" -eq 0 ] || die TOOLKIT_MISSING_INSTALLED_SCRIPT',
+        '[ "$compared" -gt 0 ] || die TOOLKIT_ZERO_FILES_VERIFIED',
         'echo "TOOLKIT_VERIFIED_COUNT=$compared"',
         'set +f',
       ].join('; ');
@@ -1779,15 +1897,34 @@ export function buildHostMutationCommand(
       if (!APT_UPGRADE_MODE_SET.has(request.mode)) {
         throw new Error(`Invalid APT upgrade mode: ${String(request.mode)}`);
       }
-      const sudoApt = withSudo(execMode, aptGetBin);
-      const sudoUnattended = execMode === 'sudo' ? 'sudo -n unattended-upgrade' : 'unattended-upgrade';
+      if (execMode === 'sudo') {
+        throw new Error(
+          'DIRECT_REQUIRED (SUDO_LITERAL_UNSUPPORTED): apt_security_upgrade requires SSH direct mode because sudo env_reset and literal sudoers cannot run apt-get upgrade or unattended-upgrade safely.',
+        );
+      }
       const dpkgOpts = '-y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold';
+      const originPolicyAwk =
+        '\'BEGIN { count = 0; bad = 0 } /::[[:space:]]*"/ { p = index($0, "\\""); if (!p) { bad = 1; next } s = substr($0, p + 1); q = index(s, "\\""); if (!q || substr(s, q + 1) !~ /^[[:space:]]*;[[:space:]]*$/) { bad = 1; next } v = tolower(substr($0, p + 1, q - 1)); count++; has_vendor = (v ~ /(debian|ubuntu|\\$\\{distro_id\\}|\\$distro_id)/); has_sec = (v ~ /-security|debian-security/); has_extra = (v ~ /(updates|backports|proposed|ppa|testing|unstable|experimental)/); if (!has_vendor || !has_sec || has_extra) bad = 1 } END { if (bad || count == 0) exit 1 }\'';
+      const unattendedPrecheck =
+        request.mode === 'security_only'
+          ? [
+              'unattended_bin=""',
+              'if [ -x /usr/bin/unattended-upgrade ]; then unattended_bin="/usr/bin/unattended-upgrade"; elif command -v unattended-upgrade >/dev/null 2>&1; then unattended_bin=$(command -v unattended-upgrade); fi',
+              'if [ -z "$unattended_bin" ]; then echo \'UNATTENDED_UPGRADE_REQUIRED\' >&2; exit 2; fi',
+              'apt_cfg_dump=$(apt-config dump Unattended-Upgrade::Allowed-Origins Unattended-Upgrade::Origins-Pattern 2>/dev/null || true)',
+              `if ! printf '%s\\n' "$apt_cfg_dump" | LC_ALL=C awk ${originPolicyAwk}; then echo 'APT_SECURITY_POLICY_UNSUPPORTED' >&2; exit 2; fi`,
+            ]
+          : [];
       const upgradeExpr =
         request.mode === 'security_only'
-          ? `if command -v unattended-upgrade >/dev/null 2>&1; then DEBIAN_FRONTEND=noninteractive APT_LISTCHANGES_FRONTEND=none ${sudoUnattended} </dev/null; else DEBIAN_FRONTEND=noninteractive APT_LISTCHANGES_FRONTEND=none ${sudoApt} ${dpkgOpts} --only-upgrade upgrade </dev/null; fi`
-          : `DEBIAN_FRONTEND=noninteractive APT_LISTCHANGES_FRONTEND=none ${sudoApt} ${dpkgOpts} upgrade </dev/null`;
+          ? 'DEBIAN_FRONTEND=noninteractive APT_LISTCHANGES_FRONTEND=none "$unattended_bin" -o Unattended-Upgrade::Automatic-Reboot=false -o Unattended-Upgrade::Automatic-Reboot-WithUsers=false </dev/null'
+          : `DEBIAN_FRONTEND=noninteractive APT_LISTCHANGES_FRONTEND=none ${aptGetBin} ${dpkgOpts} upgrade </dev/null`;
 
-      const preview = `dpkg --audit && ${sudoApt} update && DEBIAN_FRONTEND=noninteractive ${sudoApt} ${dpkgOpts} ${request.mode === 'security_only' ? '--only-upgrade upgrade (or unattended-upgrade)' : 'upgrade'} && dpkg --audit && ${systemctlBin} is-active ...`;
+      const preview = `dpkg --audit && ${aptGetBin} update && ${
+        request.mode === 'security_only'
+          ? '/usr/bin/unattended-upgrade -o Unattended-Upgrade::Automatic-Reboot=false -o Unattended-Upgrade::Automatic-Reboot-WithUsers=false (security-only origin check)'
+          : `DEBIAN_FRONTEND=noninteractive ${aptGetBin} ${dpkgOpts} upgrade`
+      } && dpkg --audit && ${systemctlBin} is-active ...`;
       const command = [
         'set -euo pipefail',
         'dpkg_bin=$(command -v dpkg 2>/dev/null || echo /usr/bin/dpkg)',
@@ -1795,8 +1932,16 @@ export function buildHostMutationCommand(
         'pre_audit=$("$dpkg_bin" --audit 2>&1 || true)',
         'if [ -n "$pre_audit" ]; then echo \'DPKG_AUDIT_FAILED\' >&2; printf \'%s\\n\' "$pre_audit" >&2; exit 2; fi',
         'echo "DPKG_AUDIT=clean"',
+        ...unattendedPrecheck,
+        'echo "---PRE_SERVICE_HEALTH---"',
+        'pre_active_svcs=""',
+        'for svc in nginx apache2 mariadb mysql exim4 dovecot hestia fail2ban ssh; do',
+        `  st=$(${systemctlBin} is-active "$svc" 2>/dev/null || true)`,
+        '  if [ -n "$st" ]; then echo "$svc=$st"; fi',
+        '  if [ "$st" = "active" ]; then pre_active_svcs="$pre_active_svcs $svc"; fi',
+        'done',
         'echo "---APT_UPDATE---"',
-        `${sudoApt} update </dev/null`,
+        `${aptGetBin} update </dev/null`,
         'echo "---APT_UPGRADE---"',
         upgradeExpr,
         'echo "---POST_DPKG_AUDIT---"',
@@ -1804,11 +1949,21 @@ export function buildHostMutationCommand(
         'if [ -n "$post_audit" ]; then echo \'POST_DPKG_AUDIT_FAILED\' >&2; printf \'%s\\n\' "$post_audit" >&2; exit 3; fi',
         'echo "POST_DPKG_AUDIT=clean"',
         'echo "---SERVICE_HEALTH---"',
+        'degraded_svcs=0',
         'for svc in nginx apache2 mariadb mysql exim4 dovecot hestia fail2ban ssh; do',
         `  st=$(${systemctlBin} is-active "$svc" 2>/dev/null || true)`,
-        '  [ -n "$st" ] && echo "$svc=$st"',
+        '  if [ -n "$st" ]; then echo "$svc=$st"; fi',
+        '  case " $pre_active_svcs " in',
+        '    *" $svc "*)',
+        '      if [ "$st" != "active" ]; then',
+        '        echo "DEGRADED_SERVICE=$svc:${st:-unknown}"',
+        '        degraded_svcs=1',
+        '      fi',
+        '      ;;',
+        '  esac',
         'done',
-        '[ -f /var/run/reboot-required ] && echo \'REBOOT_REQUIRED=yes\' || echo \'REBOOT_REQUIRED=no\'',
+        'if [ -f /var/run/reboot-required ]; then echo \'REBOOT_REQUIRED=yes\'; echo \'---REBOOT_REQUIRED_PKGS---\'; head -n 30 -- /var/run/reboot-required.pkgs 2>/dev/null || true; else echo \'REBOOT_REQUIRED=no\'; fi',
+        'if [ "$degraded_svcs" -ne 0 ]; then echo \'POST_UPGRADE_SERVICE_DEGRADED\' >&2; exit 4; fi',
       ].join('\n');
 
       return {
@@ -1820,6 +1975,11 @@ export function buildHostMutationCommand(
     }
 
     case 'ultra_bulk_cleanup': {
+      if (execMode === 'sudo') {
+        throw new Error(
+          'SUDO_LITERAL_UNSUPPORTED: ultra_bulk_cleanup requires SSH direct mode because sudoers, env_reset, and unprivileged tenant cleanup cannot safely execute in sudo mode.',
+        );
+      }
       let targetUser: string | undefined;
       if (request.user !== undefined) {
         const u = ARG_VALIDATORS.user.safeParse(request.user);

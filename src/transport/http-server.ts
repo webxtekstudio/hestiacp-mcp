@@ -174,6 +174,7 @@ function sendJsonRpcError(
   code: number,
   message: string,
   extraHeaders?: Readonly<Record<string, string>>,
+  id: string | number | null = null,
 ): void {
   sendJsonResponse(
     res,
@@ -181,7 +182,7 @@ function sendJsonRpcError(
     {
       jsonrpc: '2.0',
       error: { code, message },
-      id: null,
+      id,
     },
     extraHeaders,
   );
@@ -506,7 +507,12 @@ function buildCorsHeaders(originHeader: string | undefined): Record<string, stri
   };
 }
 
-function normalizeIpAddress(rawIp: string | undefined): string {
+/**
+ * Canonicalizes IPv4 and IPv6 addresses (stripping IPv4-mapped ::ffff: prefixes,
+ * safely ignoring IPv6 zone suffixes, and normalizing IPv6 compression/casing)
+ * so equivalent client IP representations share a single rate-limit key.
+ */
+export function canonicalizeIpAddress(rawIp: string | undefined): string {
   if (typeof rawIp !== 'string') {
     return 'unknown';
   }
@@ -514,13 +520,112 @@ function normalizeIpAddress(rawIp: string | undefined): string {
   if (trimmed.length === 0) {
     return 'unknown';
   }
-  if (trimmed.toLowerCase().startsWith('::ffff:')) {
-    const mappedV4 = trimmed.slice(7);
-    if (isIP(mappedV4) === 4) {
-      return mappedV4;
+
+  const candidate =
+    trimmed.startsWith('[') && trimmed.endsWith(']') && isIP(trimmed.slice(1, -1)) === 6
+      ? trimmed.slice(1, -1)
+      : trimmed;
+
+  const version = isIP(candidate);
+  if (version === 4) {
+    return candidate;
+  }
+  if (version === 6) {
+    const zoneIndex = candidate.indexOf('%');
+    const ipWithoutZone = zoneIndex >= 0 ? candidate.slice(0, zoneIndex) : candidate;
+    if (zoneIndex >= 0 && isIP(ipWithoutZone) !== 6) {
+      return candidate.toLowerCase();
+    }
+
+    if (ipWithoutZone.toLowerCase().startsWith('::ffff:')) {
+      const mappedV4 = ipWithoutZone.slice(7);
+      if (isIP(mappedV4) === 4) {
+        return mappedV4;
+      }
+    }
+
+    try {
+      const hostname = new URL(`http://[${ipWithoutZone}]/`).hostname;
+      const canonical =
+        hostname.startsWith('[') && hostname.endsWith(']') ? hostname.slice(1, -1) : hostname;
+      const mappedHexMatch = canonical.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i);
+      if (mappedHexMatch) {
+        const hi = Number.parseInt(mappedHexMatch[1]!, 16);
+        const lo = Number.parseInt(mappedHexMatch[2]!, 16);
+        const ipv4 = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+        if (isIP(ipv4) === 4) {
+          return ipv4;
+        }
+      }
+      return canonical;
+    } catch {
+      return ipWithoutZone.toLowerCase();
     }
   }
-  return trimmed;
+
+  return candidate;
+}
+
+function normalizeIpAddress(rawIp: string | undefined): string {
+  return canonicalizeIpAddress(rawIp);
+}
+
+function extractValidJsonRpcId(item: Record<string, unknown>): string | number | null {
+  if (!Object.hasOwn(item, 'id')) {
+    return null;
+  }
+  const rawId = item['id'];
+  if (typeof rawId === 'string') {
+    return rawId;
+  }
+  if (typeof rawId === 'number' && Number.isFinite(rawId)) {
+    return rawId;
+  }
+  return null;
+}
+
+function isJsonRpcMethodCall(item: unknown, targetMethod: string): boolean {
+  return (
+    item !== null &&
+    typeof item === 'object' &&
+    !Array.isArray(item) &&
+    Object.hasOwn(item, 'method') &&
+    (item as Record<string, unknown>)['method'] === targetMethod
+  );
+}
+
+function matchJsonRpcMethod(
+  bodyBytes: Uint8Array,
+  targetMethod: string,
+): { readonly matched: boolean; readonly id: string | number | null } {
+  const bodyText = Buffer.from(bodyBytes).toString('utf8').trim();
+  if (bodyText.length === 0) {
+    return { matched: false, id: null };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(bodyText);
+  } catch {
+    return { matched: false, id: null };
+  }
+  if (Array.isArray(parsed)) {
+    const matchedItem = parsed.find((item) => isJsonRpcMethodCall(item, targetMethod));
+    if (!matchedItem) {
+      return { matched: false, id: null };
+    }
+    const id =
+      parsed.length === 1
+        ? extractValidJsonRpcId(matchedItem as Record<string, unknown>)
+        : null;
+    return { matched: true, id };
+  }
+  if (isJsonRpcMethodCall(parsed, targetMethod)) {
+    return {
+      matched: true,
+      id: extractValidJsonRpcId(parsed as Record<string, unknown>),
+    };
+  }
+  return { matched: false, id: null };
 }
 
 export function buildTrustedProxyBlockList(
@@ -733,9 +838,16 @@ export async function startHttpMcpServer(
       return;
     }
 
-    const hostResult = validateHostHeader(req.headers.host, allowedHostnames);
+    const rawHostHeader = req.headers.host;
+    const hostResult = validateHostHeader(rawHostHeader, allowedHostnames);
     if (!hostResult.ok) {
       logSafe(`Rejected request with invalid Host header (${hostResult.errorCode}).`);
+      sendJsonRpcError(res, 403, -32000, 'Forbidden: invalid Host header');
+      return;
+    }
+    // eslint-disable-next-line no-control-regex
+    if (typeof rawHostHeader === 'string' && /[\x00-\x1f\x7f@/?#\s]/.test(rawHostHeader)) {
+      logSafe('Rejected request with malformed or credentialed Host header.');
       sendJsonRpcError(res, 403, -32000, 'Forbidden: invalid Host header');
       return;
     }
@@ -884,6 +996,19 @@ export async function startHttpMcpServer(
         return;
       }
 
+      const subscriptionListenMatch = matchJsonRpcMethod(bodyResult.body, 'subscriptions/listen');
+      if (subscriptionListenMatch.matched) {
+        sendJsonRpcError(
+          res,
+          404,
+          -32601,
+          'Method "subscriptions/listen" is not supported on stateless HTTP.',
+          corsHeaders,
+          subscriptionListenMatch.id,
+        );
+        return;
+      }
+
       const fallbackHost = `${formatHostForUrl(host)}:${boundPort}`;
       const ac = new AbortController();
       let timedOut = false;
@@ -902,15 +1027,15 @@ export async function startHttpMcpServer(
       timeoutTimer.unref?.();
 
       activeControllers.add(ac);
-      const webRequest = buildWebRequest(
-        req,
-        `${parsedUrl.pathname}${parsedUrl.search}`,
-        fallbackHost,
-        bodyResult.body,
-        ac.signal,
-      );
 
       try {
+        const webRequest = buildWebRequest(
+          req,
+          `${parsedUrl.pathname}${parsedUrl.search}`,
+          fallbackHost,
+          bodyResult.body,
+          ac.signal,
+        );
         const webResponse = await mcpHandler.fetch(webRequest);
         if (timedOut && !res.headersSent) {
           await webResponse.body?.cancel().catch(() => {});

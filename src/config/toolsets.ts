@@ -15,12 +15,13 @@ export const TOOLSET_NAMES = [
 export type ToolsetName = (typeof TOOLSET_NAMES)[number];
 
 export const TOOLSET_PRESETS: Readonly<
-  Record<'all' | 'minimal' | 'ops' | 'dynamic', readonly ToolsetName[]>
+  Record<'all' | 'minimal' | 'ops' | 'dynamic' | 'compact', readonly ToolsetName[]>
 > = {
   all: TOOLSET_NAMES,
   minimal: ['core', 'knowledge'],
   ops: ['core', 'diagnostics', 'forensics', 'serverops', 'host', 'upgrade', 'knowledge'],
   dynamic: ['core', 'knowledge'],
+  compact: [],
 };
 
 export interface ParsedToolsetConfig {
@@ -42,7 +43,7 @@ export function isDynamicToolsetMode(raw?: string, envDynamic?: boolean): boolea
 
 /**
  * Parses HESTIACP_TOOLSETS into a deduplicated set of enabled toolset names.
- * Supports presets ('all', 'minimal', 'ops', 'dynamic') or a comma-separated list of toolset names.
+ * Supports presets ('all', 'minimal', 'ops', 'dynamic', 'compact') or a comma-separated list of toolset names.
  */
 export function parseToolsets(raw?: string): ReadonlySet<ToolsetName> {
   if (raw === undefined || raw.trim().length === 0) {
@@ -62,6 +63,9 @@ export function parseToolsets(raw?: string): ReadonlySet<ToolsetName> {
   if (normalized === 'dynamic') {
     return new Set<ToolsetName>(TOOLSET_PRESETS.dynamic);
   }
+  if (normalized === 'compact') {
+    return new Set<ToolsetName>(TOOLSET_PRESETS.compact);
+  }
 
   const parts = normalized.split(',').map((part) => part.trim());
   const selected = new Set<ToolsetName>();
@@ -69,12 +73,12 @@ export function parseToolsets(raw?: string): ReadonlySet<ToolsetName> {
   for (const part of parts) {
     if (part.length === 0) {
       throw new Error(
-        `Invalid empty entry in HESTIACP_TOOLSETS ("${raw}"). Valid toolsets: ${TOOLSET_NAMES.join(', ')} (or presets: all, minimal, ops, dynamic).`,
+        `Invalid empty entry in HESTIACP_TOOLSETS ("${raw}"). Valid toolsets: ${TOOLSET_NAMES.join(', ')} (or presets: all, minimal, ops, dynamic, compact).`,
       );
     }
     if (!VALID_TOOLSET_SET.has(part)) {
       throw new Error(
-        `Unknown toolset "${part}" in HESTIACP_TOOLSETS. Valid toolsets: ${TOOLSET_NAMES.join(', ')} (or presets: all, minimal, ops, dynamic).`,
+        `Unknown toolset "${part}" in HESTIACP_TOOLSETS. Valid toolsets: ${TOOLSET_NAMES.join(', ')} (or presets: all, minimal, ops, dynamic, compact).`,
       );
     }
     selected.add(part as ToolsetName);
