@@ -2,6 +2,17 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.3.2] - 2026-12-07
+
+### Added
+- **`compact` Toolset Preset & Batched Read Execution (`src/config/toolsets.ts`, `src/tools/meta-tools.ts`, `src/protocol/output-schemas.ts`):**
+  - Added `HESTIACP_TOOLSETS=compact` (5 Layer 2 meta-tools in static mode / 6 in dynamic mode, >95% context reduction vs full surface while preserving `all`, `dynamic`, `ops`, and `minimal` presets).
+  - Added `hestia_run_batch_read` (1 to 10 read-classified catalog commands in one MCP turn with upfront fail-closed `precheckCatalogRisk(cmd, 'read')`, `stopOnError`, `[UNTRUSTED DATA]` framing, and `TOOL_OUTPUT_SCHEMAS` coverage: `35` -> `36`).
+  - Updated SVG diagrams (`docs/assets/architecture-flow.svg`, `modes-flow.svg`, `security-flow.svg`) and `tests/docs-version-parity.test.ts` (`basic` `47/106`, `medium` `160`, `pro` `203`, `ultra` `229`).
+
+### Security & Fixes
+- **Host, Toolkit & Transport Hardening (`src/tools/`, `src/security/`, `src/transport/`):** Expanded toolkit/host/RBAC scoping, audit log durability, disk-usage breakdown, tuning advisor, pro/ultra host operations, SSH/HTTP transport resilience, and added `tests/v132-toolkit-host.test.ts` + `tests/compact-and-batch-read.test.ts` coverage.
+
 ## [1.3.1] - 2026-12-05
 
 ### Security & RBAC Hardening
