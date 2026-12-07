@@ -171,17 +171,35 @@ v-harden-server --unban <IP>      # Unban an IP across CrowdSec, HestiaCP firewa
 
 ---
 
-## v-github-mirror (Zero-Trust Pull-Only Architecture)
+## v-github-mirror and v-github-mirror-ctl (Zero-Trust Pull-Only Architecture)
 
-Clones or updates configured Git repositories into user `/home/<user>/git/<repo>` directories (or `web/<domain>/private/`) so HestiaCP user backups (`v-backup-users` / Restic) include up-to-date repository snapshots without granting any HestiaCP user access to GitHub credentials or network Git remotes.
+Clones or updates configured Git repositories into private user directories (`/home/<user>/git/<repo>` or `/home/<user>/web/<domain>/private/<repo>`) so HestiaCP user backups (`v-backup-users` / Restic) include up-to-date source code snapshots without granting HestiaCP users access to GitHub credentials or network Git remotes. Includes a standalone **Backups -> GitHub Mirrors** Web UI (`/list/backup/github/`) with no HestiaCP core file patches, an AES-256-CBC + HMAC-SHA256 encrypted credential vault, live GitHub repository search/picking, per-repo schedules (`daily`, `12h`, `6h`, `weekly`, `manual`, `cron:<m>_<h>_<d>_<mo>_<w>`), streaming `.tar.gz` mirror archive downloads (`v-github-mirror-ctl export`), inline `i` info popovers, and hybrid Admin + User self-service isolation (`Admin Managed` mirrors are strictly read-only to non-admin users).
 
 | Component | Path | Description |
 | :--- | :--- | :--- |
-| **Script** | `/usr/local/hestia/bin/v-github-mirror` | Installed CLI binary (`0755 root:root`) |
-| **Config** | `/etc/hestiacp-github-mirror.conf` | Mirror definitions (`0600 root:root`) |
-| **Read-Only Token** | `/etc/hestiacp-github-mirror.token` | Fine-Grained Read-Only PAT (`0400`/`0600 root:root`) |
-| **Staging Dir** | `/var/lib/hestiacp-github-mirror` | Temporary `root`-owned bare staging directory (`0711`) |
-| **Log File** | `/var/log/hestia/github-mirror.log` | Execution log (`0640`) |
+| **Sync Engine** | `/usr/local/hestia/bin/v-github-mirror` | Installed CLI binary (`0755 root:root`) |
+| **Control Plane** | `/usr/local/hestia/bin/v-github-mirror-ctl` | Hybrid RBAC, CRUD, live GitHub catalog, vault & logs CLI (`0755 root:root`) |
+| **Vault Library** | `/usr/local/hestia/bin/v-github-mirror.d/vault.py` | Root-only AES-256-CBC + HMAC-SHA256 credential store (`0600 root:root`) |
+| **Admin Config** | `/etc/hestiacp-github-mirror.conf` | Admin-managed mirror definitions (`0600 root:root`, 7th field `SCHEDULE`) |
+| **User Configs** | `/etc/hestiacp-github-mirror.d/users/<user>.conf` | User self-service mirror definitions (`0600 root:root`) |
+| **Encrypted Vault** | `/etc/hestiacp-github-mirror.d/vault/*.enc` | Encrypted Admin/User PATs and Admin SSH deploy key (`0400 root:root`) |
+| **Runtime State** | `/var/lib/hestiacp-github-mirror/state.json` | Atomic JSON status, commit SHA/date, size, errors, and drift warnings (`0640`) |
+| **Web UI** | `/usr/local/hestia/web/list/backup/github/` | Standalone Backups -> GitHub Mirrors panel page & custom script hook |
+| **Log File** | `/var/log/hestia/github-mirror.log` | Execution log (`0640`, tagged with `[user=...][scope=...][id=...]`) |
+
+### Usage & Drift Audit
+
+```bash
+v-github-mirror                      # Sync all configured repos + run API drift audit (exits 1 on sync failure)
+v-github-mirror --scheduled          # Sync only due mirrors based on state.json and schedule
+v-github-mirror --audit              # Read-only GitHub API drift & PAT expiry audit (exits 0 clean, 2 warnings)
+v-github-mirror --test-email         # Send test HTML report (OK/WARN/FAIL sections) to admin
+v-github-mirror --force-notification # Sync and send HTML report even when status is SUCCESS
+v-github-mirror-ctl list --json      # Structured JSON status for panel UI and automation
+v-github-mirror-ctl export --id ID   # Stream .tar.gz archive (including .git history) to stdout
+```
+
+When `GITHUB_API_AUDIT="true"` in `/etc/hestiacp-github-mirror.settings` (with an encrypted vault PAT or legacy `/etc/hestiacp-github-mirror.token` and `python3` available), `v-github-mirror` warns on renamed/transferred URLs, archived/disabled repos, unmirrored active non-fork organization repos (`AUDIT_UNMIRRORED_ORG_REPOS`, excluding `AUDIT_IGNORE_REPOS`), and PATs expiring within `TOKEN_EXPIRY_WARN_DAYS` (default `14`), emailing a `WARNING` report when `NOTIFY_ON_WARNINGS="true"`. Failure alerts include concise sanitized Git error summaries.
 
 ### Security Model
 

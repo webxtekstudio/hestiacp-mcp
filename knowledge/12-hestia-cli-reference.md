@@ -304,7 +304,8 @@ This list is synchronized against all 526 core HestiaCP 1.10.10 binaries in `/us
 - `v-get-sys-timezones`: List zones.
 - `v-get-user-salt`: Get salt.
 - `v-get-user-value`: Read user val.
-- `v-github-mirror`: **CUSTOM:** Zero-Trust root-staged Git pull mirror tool.
+- `v-github-mirror`: **CUSTOM:** Zero-Trust root-staged Git pull mirror engine (`--scheduled`, `--audit`, `--mirror-id`, `--scope`, `--force-notification`, `--test-email`).
+- `v-github-mirror-ctl`: **CUSTOM:** Hybrid Admin + User control plane CLI (`list`, `repos`, `add`, `edit`, `delete`, `sync`, `export`, `audit`, `logs`, `token-*`, `vault-migrate`, `settings-*`).
 - `v-harden-server`: **CUSTOM:** 6-pillar server hardening, IPv6 firewall guard, and CrowdSec IPS manager.
 
 ### I-L

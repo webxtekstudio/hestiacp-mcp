@@ -3537,8 +3537,13 @@ describe('v1.3.2 integration suite: Toolkit <-> MCP, edge-case hardening, and De
           .replace(' > "$tmp_list"', '');
         const awkRes = spawnSync(bashExe, ['-euo', 'pipefail', '-c', awkCmd], { encoding: 'utf8' });
         expect(awkRes.status).toBe(0);
+        const siblingManifestObj = JSON.parse(readFileSync(siblingManifest, 'utf8')) as {
+          files: unknown[];
+        };
+        const expectedFileCount = siblingManifestObj.files.length;
+        expect(expectedFileCount).toBeGreaterThanOrEqual(61);
         const parsedRows = awkRes.stdout.trim().split('\n').filter(Boolean);
-        expect(parsedRows.length).toBe(56);
+        expect(parsedRows.length).toBe(expectedFileCount);
         const seenDests = new Set<string>();
         for (const row of parsedRows) {
           const cols = row.split('|');
@@ -3546,7 +3551,7 @@ describe('v1.3.2 integration suite: Toolkit <-> MCP, edge-case hardening, and De
           expect(cols[2]).toBeTruthy();
           seenDests.add(cols[2]!);
         }
-        expect(seenDests.size).toBe(56);
+        expect(seenDests.size).toBe(expectedFileCount);
       }
     }, 15_000);
 

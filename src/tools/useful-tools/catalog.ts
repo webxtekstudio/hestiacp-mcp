@@ -7,6 +7,7 @@ export const KNOWN_TOOLKIT_SCRIPTS = [
   'v-clean-garbage',
   'v-fix-web-permissions',
   'v-github-mirror',
+  'v-github-mirror-ctl',
   'v-harden-server',
   'v-mail-forward-policy',
   'v-optimize-fail2ban',

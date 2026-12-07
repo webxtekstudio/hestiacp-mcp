@@ -134,9 +134,13 @@ This reference document maps the verified system paths for HestiaCP running on D
 | **Mail Forward Helper PHP** | `/usr/local/hestia/web/inc/mail_forward_policy.php` | Web & API policy validator invoked by patched `add/mail`, `edit/mail`, and `api` entrypoints |
 | **Mail Forward UI Hint PHP** | `/usr/local/hestia/web/js/custom_scripts/mail-forward-policy-ui.php` | Non-admin panel notice rendered under `Forward to` and `Catch-All Email` inputs |
 | **Mail Forward APT Hook** | `/etc/apt/apt.conf.d/99hestia-mail-forward-policy` | Standalone `DPkg::Post-Invoke` hook when `mail-forward-policy` is installed without `99hestia-custom-patches` |
-| **GitHub Mirror** | `/usr/local/hestia/bin/v-github-mirror` | Zero-Trust root-staged Git sync script |
-| **GitHub Config** | `/etc/hestiacp-github-mirror.conf` | Git mirror configuration (`0600 root:root`) |
-| **GitHub Token** | `/etc/hestiacp-github-mirror.token` | Optional Fine-Grained Read-Only PAT (`0400`/`0600 root:root`) for HTTPS pull-only sync |
+| **GitHub Mirror** | `/usr/local/hestia/bin/v-github-mirror` | Zero-Trust root-staged Git sync engine |
+| **GitHub Mirror Ctl** | `/usr/local/hestia/bin/v-github-mirror-ctl` | Hybrid Admin + User RBAC, CRUD, live GitHub picker, vault, and `.tar.gz` export CLI |
+| **GitHub Config** | `/etc/hestiacp-github-mirror.conf` | Admin-managed mirror configuration (`0600 root:root`) + per-user configs in `/etc/hestiacp-github-mirror.d/users/` |
+| **GitHub Vault** | `/etc/hestiacp-github-mirror.d/vault/` | AES-256-CBC + HMAC-SHA256 encrypted credential vault (`0400 root:root`) |
+| **GitHub Token (Legacy)** | `/etc/hestiacp-github-mirror.token` | Optional Fine-Grained Read-Only PAT (`0400`/`0600 root:root`), migratable into encrypted vault |
+| **GitHub State** | `/var/lib/hestiacp-github-mirror/state.json` | Atomic JSON runtime state (status, last run, commit SHA/date, size, drift warnings) |
+| **GitHub Web UI** | `/usr/local/hestia/web/list/backup/github/` | Native HestiaCP Backups -> GitHub Mirrors page & custom toolbar script hook |
 | **GitHub Log** | `/var/log/hestia/github-mirror.log` | Execution logs |
 | **Server Hardening** | `/usr/local/hestia/bin/v-harden-server` | 6-pillar server hardener, IPv6 firewall guard & CrowdSec IPS manager |
 | **Security Audit** | `/usr/local/hestia/bin/v-security-audit` | Security scanning suite (4 layers) |

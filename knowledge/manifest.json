@@ -9,7 +9,7 @@
       "scope": "core",
       "verifiedHestia": "1.10.10",
       "requiredScripts": [],
-      "sha256": "46877901cf889faec3ff4eee9e6e4de1b06b9ebe1199b595b48641de3e5e4754"
+      "sha256": "d0b508507a31290d8ad19572f748b6c2a68cb24219140a127fc1e76dd94816a8"
     },
     {
       "topic": "02-hestia-troubleshooting-logs",
@@ -108,7 +108,7 @@
       "scope": "core",
       "verifiedHestia": "1.10.10",
       "requiredScripts": [],
-      "sha256": "7d6404d7e3274c53452358531f0106b48a21ead8e1b4e27235109b887316f19d"
+      "sha256": "d6f3d8f8feec65245d74e55a3a6886345f4b12e906691a04053f066295becd63"
     },
     {
       "topic": "13-hestia-common-issues",
@@ -151,6 +151,7 @@
         "v-backup-users-retention-hook",
         "v-fix-web-permissions",
         "v-github-mirror",
+        "v-github-mirror-ctl",
         "v-harden-server",
         "v-mail-forward-policy",
         "v-optimize-fail2ban",
@@ -161,7 +162,7 @@
         "v-security-audit",
         "v-verify-backups"
       ],
-      "sha256": "5cd93c384f6b027138d0c5af01386ec4d917e8a5608552496cf7026b6118a1af"
+      "sha256": "7e11f07d81b0c0026eb9409d1ce567cec118ca2559cb8e05ddc693d84e94c097"
     }
   ]
 }
