@@ -173,7 +173,7 @@ v-harden-server --unban <IP>      # Unban an IP across CrowdSec, HestiaCP firewa
 
 ## v-github-mirror and v-github-mirror-ctl (Zero-Trust Pull-Only Architecture)
 
-Clones or updates configured Git repositories into private user directories (`/home/<user>/git/<repo>` or `/home/<user>/web/<domain>/private/<repo>`) so HestiaCP user backups (`v-backup-users` / Restic) include up-to-date source code snapshots without granting HestiaCP users access to GitHub credentials or network Git remotes. Includes a standalone **Backups -> GitHub Mirrors** Web UI (`/list/backup/github/`) with no HestiaCP core file patches, an AES-256-CBC + HMAC-SHA256 encrypted credential vault, live GitHub repository search/picking, per-repo schedules (`daily`, `12h`, `6h`, `weekly`, `manual`, `cron:<m>_<h>_<d>_<mo>_<w>`), streaming `.tar.gz` mirror archive downloads (`v-github-mirror-ctl export`), inline `i` info popovers, and hybrid Admin + User self-service isolation (`Admin Managed` mirrors are strictly read-only to non-admin users).
+Clones or updates configured Git repositories into the exclusive private per-account directory (`/home/<user>/git/<repo>`, outside `web/` and PHP-FPM `open_basedir`) so HestiaCP user backups (`v-backup-users` / Restic) include up-to-date source code snapshots without granting HestiaCP users access to GitHub credentials or network Git remotes. Includes a standalone **Backups -> GitHub Mirrors** Web UI (`/list/backup/github/`) with no HestiaCP core file patches, an AES-256-CBC + HMAC-SHA256 encrypted credential vault, live GitHub repository search/picking, per-repo schedules (`daily`, `12h`, `6h`, `weekly`, `manual`, `cron:<m>_<h>_<d>_<mo>_<w>`), streaming `.tar.gz` mirror archive downloads (`v-github-mirror-ctl export`), inline `i` info popovers, and hybrid Admin + User self-service isolation (`Admin Managed` mirrors are strictly read-only to non-admin users).
 
 | Component | Path | Description |
 | :--- | :--- | :--- |
@@ -204,8 +204,8 @@ When `GITHUB_API_AUDIT="true"` in `/etc/hestiacp-github-mirror.settings` (with a
 ### Security Model
 
 1. **Pull-Only Root Staging:** Network `git ls-remote` / `git fetch` / `git clone --bare` runs exclusively as `root` inside `/var/lib/hestiacp-github-mirror` using `/etc/hestiacp-github-mirror.token` (`Contents: Read-only` Fine-Grained PAT injected via transient `GIT_CONFIG_VALUE_0` HTTP header, never written to `.git/config` or command-line URLs).
-2. **Offline Tenant Repositories:** Local fetches/resets inside `/home/<user>/...` run as the unprivileged HestiaCP user with `protocol.allow=never`, `GIT_SSH_COMMAND=/bin/false`, and `core.hooksPath=/dev/null`.
-3. **Sanitized `.git/config` (`0700`):** Before and after each sync, `_sanitize_user_git_repo` atomically overwrites the tenant's `.git/config` (removing all `remote "origin"` URLs, hooks, filters, and `fsmonitor` directives) and locks the mirror directory to `0700 <user>:<user>`.
+2. **Offline Tenant Repositories:** Local fetches/resets inside `/home/<user>/git/<repo>` run as the unprivileged HestiaCP user with `protocol.allow=never`, `GIT_SSH_COMMAND=/bin/false`, `core.hooksPath=/dev/null`, `core.symlinks=false`, and `core.fileMode=false`.
+3. **Sanitized `.git/config` & Non-Executable Working Tree (`0700`):** Before and after each sync, `_sanitize_user_git_repo` atomically overwrites `.git/config` (`symlinks = false`, `filemode = false`, stripping remote URLs, hooks, filters, and `fsmonitor`) and locks the mirror directory to `0700 <user>:<user>`. After every clone or hard reset, `_harden_mirror_working_tree` uses descriptor-pinned `O_NOFOLLOW` traversal to strip execute and special mode bits (`& ~0o7111`) from regular files inside the mirror directory without following symlinks or touching parent directories.
 
 ## v-restic-manager and v-verify-backups
 
