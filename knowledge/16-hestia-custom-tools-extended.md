@@ -213,7 +213,7 @@ When `GITHUB_API_AUDIT="true"` in `/etc/hestiacp-github-mirror.settings` (with a
 
 `v-verify-backups` publishes presence/size/freshness metadata atomically. It does not read every backup block or prove application recovery. Failed or malformed Restic listings must not replace a previously known snapshot count with zero.
 
-See [backup operations and the recovery drill](11-hestia-backups.md), and the [module installation guide](../../scripts/backup-core-patches/README.md), for current flags, provider permissions and verification limits.
+See [backup operations and the recovery drill](11-hestia-backups.md), and the [module installation guide](https://github.com/webxtekstudio/hestiacp-toolkit/blob/main/scripts/backup-core-patches/README.md), for current flags, provider permissions and verification limits.
 
 ---
 
