@@ -32,9 +32,9 @@ function readPackageVersion(): string {
   try {
     const pkgPath = new URL('../package.json', import.meta.url);
     const parsed = JSON.parse(readFileSync(pkgPath, 'utf8')) as { version?: unknown };
-    return typeof parsed.version === 'string' && parsed.version.length > 0 ? parsed.version : '1.3.2';
+    return typeof parsed.version === 'string' && parsed.version.length > 0 ? parsed.version : '1.3.3';
   } catch {
-    return '1.3.2';
+    return '1.3.3';
   }
 }
 

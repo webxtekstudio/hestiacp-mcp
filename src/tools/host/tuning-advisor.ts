@@ -42,7 +42,7 @@ export interface PhpVersionTuningSummary {
 }
 
 export interface TuningRecommendation {
-  readonly area: 'php_fpm' | 'mariadb' | 'swap' | 'oom' | 'ntp';
+  readonly area: 'php_fpm' | 'mariadb' | 'swap' | 'oom' | 'ntp' | 'dovecot';
   readonly severity: 'info' | 'low' | 'medium' | 'high';
   readonly current: string;
   readonly recommended: string;
@@ -82,6 +82,10 @@ export interface ParsedTuningAdvisor {
     readonly ntpProvider: string | null;
     readonly ntpSource: string | null;
     readonly clockOffsetMs: number | null;
+  };
+  readonly dovecot: {
+    readonly imapMaxUseripConnections: number | null;
+    readonly useripExceededHits: number;
   };
   readonly recommendations: readonly TuningRecommendation[];
 }
@@ -511,6 +515,24 @@ export function parseTuningAdvisorOutput(
   // NTP sync
   const timeSync = parseTimeSyncSection(sections['TIME'] ?? []);
 
+  // Dovecot IMAP per-user-IP concurrency
+  let imapMaxUseripConnections: number | null = null;
+  let useripExceededHits = 0;
+  for (const raw of sections['DOVECOT'] ?? []) {
+    const line = raw.trim();
+    const limitMatch = line.match(/^mail_max_userip_connections\s*=\s*(\d+)/i);
+    if (limitMatch?.[1]) {
+      const val = Number.parseInt(limitMatch[1], 10);
+      if (Number.isFinite(val)) imapMaxUseripConnections = val;
+      continue;
+    }
+    const hitsMatch = line.match(/^USERIP_EXCEEDED_HITS=(\d+)$/);
+    if (hitsMatch?.[1]) {
+      const val = Number.parseInt(hitsMatch[1], 10);
+      if (Number.isFinite(val)) useripExceededHits = val;
+    }
+  }
+
   // Concrete recommendations
   const recommendations: TuningRecommendation[] = [];
 
@@ -652,6 +674,20 @@ export function parseTuningAdvisorOutput(
     });
   }
 
+  if (useripExceededHits > 0) {
+    const currentLimit = imapMaxUseripConnections ?? 10;
+    const recommendedLimit = Math.min(100, Math.max(30, currentLimit + 20));
+    recommendations.push({
+      area: 'dovecot',
+      severity: currentLimit <= 10 ? 'high' : 'medium',
+      current: `mail_max_userip_connections=${imapMaxUseripConnections ?? 'unknown'} (${useripExceededHits} rejection(s) in recent dovecot.log)`,
+      recommended: `mail_max_userip_connections = ${recommendedLimit} in /etc/dovecot/conf.d/99-hestiacp-imap-limits.conf`,
+      confidence: 'high',
+      rationale: `Dovecot rejected ${useripExceededHits} IMAP login(s) because multi-device clients behind the same NAT IP exceeded mail_max_userip_connections=${currentLimit}.`,
+      guidance: `Create an upgrade-safe drop-in /etc/dovecot/conf.d/99-hestiacp-imap-limits.conf with protocol imap { mail_max_userip_connections = ${recommendedLimit} }, validate with doveconf -n, and run systemctl reload dovecot.`,
+    });
+  }
+
   return {
     memory,
     phpFpm,
@@ -671,6 +707,10 @@ export function parseTuningAdvisorOutput(
       recentEvents: oomEvents.slice(0, 10),
     },
     timeSync,
+    dovecot: {
+      imapMaxUseripConnections,
+      useripExceededHits,
+    },
     recommendations,
   };
 }
@@ -687,7 +727,7 @@ export function registerHostTuningAdvisorTool(
     {
       title: 'Advise Host PHP-FPM, MariaDB & Swap Tuning',
       description:
-        'Analyze live PHP-FPM worker RSS and pm.max_children exhaustion, MariaDB InnoDB buffer pool vs dataset size, swap and vm.swappiness, kernel OOM kills, and NTP clock sync over SSH to return concrete numeric tuning recommendations.',
+        'Analyze live PHP-FPM worker RSS and pm.max_children exhaustion, MariaDB InnoDB buffer pool vs dataset size, swap and vm.swappiness, kernel OOM kills, NTP clock sync, and Dovecot IMAP mail_max_userip_connections over SSH to return concrete numeric tuning recommendations.',
       inputSchema: z.object({
         targetId: targetIdField,
       }),
@@ -733,8 +773,12 @@ export function registerHostTuningAdvisorTool(
         ]
           .filter(Boolean)
           .join(', ');
+        const dovecotNote =
+          parsed.dovecot.imapMaxUseripConnections !== null || parsed.dovecot.useripExceededHits > 0
+            ? `, dovecotImapLimit=${parsed.dovecot.imapMaxUseripConnections ?? 'unknown'} (useripHits=${parsed.dovecot.useripExceededHits})`
+            : '';
         textLines.push(
-          `Host Tuning Advisor (${target.id}): ram=${parsed.memory.totalMb ?? 'unknown'}MB (avail=${parsed.memory.availableMb ?? 'unknown'}MB, swap=${parsed.memory.swapTotalMb ?? 'unknown'}MB, swappiness=${parsed.memory.swappiness ?? 'unknown'}), phpVersions=${parsed.phpFpm.length}, sharedPhpBudget=${parsed.sharedPhpBudgetMb}MB, configuredPhpRam=${parsed.totalConfiguredPhpRamMb}MB, phpOvercommitted=${String(parsed.phpMemoryOvercommitted)}, oom24h=${parsed.oom.recentEventsCount}, ntpSync=${String(parsed.timeSync.ntpSynchronized)}${timeExtra ? ` (${timeExtra})` : ''}, recommendations=${parsed.recommendations.length}.`,
+          `Host Tuning Advisor (${target.id}): ram=${parsed.memory.totalMb ?? 'unknown'}MB (avail=${parsed.memory.availableMb ?? 'unknown'}MB, swap=${parsed.memory.swapTotalMb ?? 'unknown'}MB, swappiness=${parsed.memory.swappiness ?? 'unknown'}), phpVersions=${parsed.phpFpm.length}, sharedPhpBudget=${parsed.sharedPhpBudgetMb}MB, configuredPhpRam=${parsed.totalConfiguredPhpRamMb}MB, phpOvercommitted=${String(parsed.phpMemoryOvercommitted)}, oom24h=${parsed.oom.recentEventsCount}, ntpSync=${String(parsed.timeSync.ntpSynchronized)}${timeExtra ? ` (${timeExtra})` : ''}${dovecotNote}, recommendations=${parsed.recommendations.length}.`,
         );
         if (parsed.recommendations.length > 0) {
           const recText = parsed.recommendations

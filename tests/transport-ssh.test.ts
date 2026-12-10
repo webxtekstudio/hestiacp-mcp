@@ -524,7 +524,7 @@ describe('transport/ssh-transport', () => {
     expect(noMatchRes.ok).toBe(true);
     expect(noMatchRes.stdout).toBe('');
     expect(executedCommands[2]).toBe(
-      "sudo -n /usr/bin/grep -F -i -- 'no-matches-pattern' '/usr/local/hestia/log/error.log' | tail -n 100 | head -c 4096",
+      "(if [ -r '/usr/local/hestia/log/error.log' ]; then /usr/bin/grep -F -i -- 'no-matches-pattern' '/usr/local/hestia/log/error.log'; else sudo -n /usr/bin/tail -n 500 -- '/usr/local/hestia/log/error.log' | /usr/bin/grep -F -i -- 'no-matches-pattern'; fi) | /usr/bin/tail -n 100 | head -c 4096",
     );
 
     await expect(

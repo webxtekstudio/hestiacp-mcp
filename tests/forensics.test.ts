@@ -243,6 +243,34 @@ describe('forensics read-only tools', () => {
     );
   });
 
+  it('hestia_search_logs in sudo mode avoids sudo grep and uses literal sudo tail -n 500 fallback for dovecot', async () => {
+    const { client, executed } = await setupSshForensics((cmd) => {
+      if (cmd.includes('/var/log/dovecot.log')) {
+        return {
+          exitCode: 0,
+          stdout:
+            'Dec 10 22:48:00 imap-login: Info: Disconnected: Maximum number of connections from user+IP exceeded (mail_max_userip_connections=10): user=<user@example.com>, rip=192.0.2.10\n',
+          stderr: '',
+        };
+      }
+      return { exitCode: 0, stdout: '', stderr: '' };
+    });
+
+    const res = await client.callTool({
+      name: 'hestia_search_logs',
+      arguments: {
+        query: 'mail_max_userip_connections',
+        logIds: ['dovecot'],
+        maxMatchesPerLog: 25,
+      },
+    });
+    expect(res.isError).not.toBe(true);
+    const searchCmd = executed.find((c) => c.includes('/var/log/dovecot.log')) ?? '';
+    expect(searchCmd).not.toContain('sudo -n /usr/bin/grep');
+    expect(searchCmd).toContain("sudo -n /usr/bin/tail -n 500 -- '/var/log/dovecot.log'");
+    expect(searchCmd).toContain("/usr/bin/grep -F -i -- 'mail_max_userip_connections'");
+  });
+
   it('hestia_cross_log_correlate requires criteria and correlates logs, firewall bans, CrowdSec, and Fail2Ban', async () => {
     const { client } = await setupSshForensics((cmd) => {
       if (cmd.includes('/var/log/fail2ban.log')) {

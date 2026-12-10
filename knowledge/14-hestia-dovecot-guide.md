@@ -109,6 +109,35 @@ Users see "Certificate mismatch" or "Untrusted certificate" when connecting.
     sudo -n doveconf -n | grep ssl_cert
     ```
 
+### E. "Maximum number of connections from user+IP exceeded" (IMAP Concurrency Limit)
+Mail clients such as Apple Mail, Outlook, or Thunderbird often open 3 to 5 parallel IMAP `IDLE` connections per device to keep multiple folders synchronized. Behind a shared home or office NAT IP, just 2 or 3 devices on one mailbox can exceed Dovecot's default limit (`mail_max_userip_connections = 10`). Note that Dovecot counts this limit per `user+IP` (each mailbox and public IP pair separately, not across different mailboxes).
+
+1.  **Check Active Limit & Live Sessions:**
+    ```bash
+    # Show effective IMAP per-user-IP connection limit
+    sudo -n doveconf -f protocol=imap mail_max_userip_connections
+
+    # List active IMAP/POP3 sessions for a specific mailbox
+    sudo -n doveadm who -1 user@example.com
+
+    # Inspect recent rejections in Dovecot logs
+    sudo -n grep -F 'Maximum number of connections from user+IP exceeded' /var/log/dovecot.log | tail -n 20
+    ```
+
+2.  **Increase the Limit Safely (Upgrade-Proof Drop-In):**
+    Do not edit `/etc/dovecot/conf.d/20-imap.conf` directly, as package or panel updates may reset defaults. Because `/etc/dovecot/dovecot.conf` includes `conf.d/*.conf`, place overrides in a `99-*.conf` drop-in file (or run `bash install.sh --dovecot-imap-limit 30` from `hestiacp-toolkit`):
+    ```bash
+    cat << 'EOF' | sudo tee /etc/dovecot/conf.d/99-hestiacp-imap-limits.conf >/dev/null
+    protocol imap {
+      mail_max_userip_connections = 30
+    }
+    EOF
+    sudo chmod 0644 /etc/dovecot/conf.d/99-hestiacp-imap-limits.conf
+    sudo doveconf -n >/dev/null
+    sudo systemctl reload dovecot
+    ```
+    *Note:* Each active `dovecot/imap` worker uses roughly 5 to 6 MB of RSS, so raising the limit from `10` to `30` (or `20`-`40`) has minimal memory impact while preventing false lockouts.
+
 ## 4. Advanced Diagnostics
 
 ### A. Connection Debugging

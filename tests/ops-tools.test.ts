@@ -467,8 +467,52 @@ describe('Operational intelligence tools', () => {
     expect(res.structuredContent).toMatchObject({
       ok: true,
       timeSync: { ntpSynchronized: true, timezone: 'UTC' },
+      dovecot: { imapMaxUseripConnections: null, useripExceededHits: 0 },
       recommendations: [],
     });
+
+    const doveExceeded = parseTuningAdvisorOutput([
+      '---MEM---',
+      'Mem: 4096 1200 1000 10 1896 2400',
+      'Swap: 2048 0 2048',
+      '---SWAPPINESS---',
+      '10',
+      '---TIME---',
+      'NTPSynchronized=yes',
+      'Timezone=UTC',
+      '---DOVECOT---',
+      'mail_max_userip_connections = 10',
+      'USERIP_EXCEEDED_HITS=42',
+    ].join('\n'));
+    expect(doveExceeded.dovecot).toEqual({
+      imapMaxUseripConnections: 10,
+      useripExceededHits: 42,
+    });
+    expect(doveExceeded.recommendations).toHaveLength(1);
+    expect(doveExceeded.recommendations[0]).toMatchObject({
+      area: 'dovecot',
+      severity: 'high',
+      confidence: 'high',
+    });
+
+    const doveHealthy = parseTuningAdvisorOutput([
+      '---MEM---',
+      'Mem: 4096 1200 1000 10 1896 2400',
+      'Swap: 2048 0 2048',
+      '---SWAPPINESS---',
+      '10',
+      '---TIME---',
+      'NTPSynchronized=yes',
+      'Timezone=UTC',
+      '---DOVECOT---',
+      'mail_max_userip_connections = 30',
+      'USERIP_EXCEEDED_HITS=0',
+    ].join('\n'));
+    expect(doveHealthy.dovecot).toEqual({
+      imapMaxUseripConnections: 30,
+      useripExceededHits: 0,
+    });
+    expect(doveHealthy.recommendations).toEqual([]);
   });
 
   it('hestia_backup_freshness parses GNU/uutils df -Pm, classifies local vs off-host, flags zero backups, and forecasts days until full', async () => {

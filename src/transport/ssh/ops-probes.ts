@@ -271,6 +271,7 @@ function buildTuningAdvisorCommand(
   const timedatectlBin = resolveProbeBinary(profile, 'timedatectl');
   const mariadbAdminBin = resolveProbeBinary(profile, 'mariadb-admin');
   const mysqlAdminBin = resolveProbeBinary(profile, 'mysqladmin');
+  const doveconfBin = resolveProbeBinary(profile, 'doveconf');
 
   const mariadbAdminCmd = formatProbePrivilegeCommand(context.execMode, mariadbAdminBin);
   const mysqlAdminCmd = formatProbePrivilegeCommand(context.execMode, mysqlAdminBin);
@@ -296,6 +297,13 @@ function buildTuningAdvisorCommand(
     context.execMode === 'direct'
       ? `(mariadb -NBe "SHOW GLOBAL VARIABLES WHERE Variable_name IN ('innodb_buffer_pool_size','max_connections'); SHOW GLOBAL STATUS WHERE Variable_name IN ('Innodb_buffer_pool_read_requests','Innodb_buffer_pool_reads','Threads_connected','Max_used_connections');" 2>/dev/null || mysql -NBe "SHOW GLOBAL VARIABLES WHERE Variable_name IN ('innodb_buffer_pool_size','max_connections'); SHOW GLOBAL STATUS WHERE Variable_name IN ('Innodb_buffer_pool_read_requests','Innodb_buffer_pool_reads','Threads_connected','Max_used_connections');" 2>/dev/null || true)`
       : `((${mariadbAdminCmd} extended-status 2>/dev/null || ${mysqlAdminCmd} extended-status 2>/dev/null || true) | ${grepBin} -E 'Innodb_buffer_pool_read_requests|Innodb_buffer_pool_reads|Threads_connected|Max_used_connections' || true)`;
+
+  const dovecotLog = '/var/log/dovecot.log';
+  const dovecotTailCmd = formatProbePrivilegeCommand(
+    context.execMode,
+    `${tailBin} -n 500 -- ${posixQuote(dovecotLog)}`,
+  );
+  const dovecotExceededExpr = `if [ -e ${posixQuote(dovecotLog)} ]; then c=$(${dovecotTailCmd} 2>/dev/null | ${grepBin} -c 'Maximum number of connections from user+IP exceeded' || true); printf 'USERIP_EXCEEDED_HITS=%s\\n' "\${c:-0}"; fi`;
 
   return [
     "echo '---MEM---'",
@@ -327,6 +335,9 @@ function buildTuningAdvisorCommand(
     `(chronyc tracking 2>/dev/null | ${headBin} -n 20 || true)`,
     "echo '__TIMESYNC_STATUS__'",
     `(${timedatectlBin} timesync-status 2>/dev/null | ${headBin} -n 20 || true)`,
+    "echo '---DOVECOT---'",
+    `(if [ -x ${posixQuote(doveconfBin)} ] || command -v doveconf >/dev/null 2>&1; then ${doveconfBin} -f protocol=imap mail_max_userip_connections 2>/dev/null || true; fi)`,
+    dovecotExceededExpr,
   ].join('; ');
 }
 

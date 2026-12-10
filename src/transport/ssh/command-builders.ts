@@ -733,16 +733,25 @@ export function buildDiagnosticLogSearchCommand(
     MAX_DIAGNOSTIC_LOG_BYTES,
   );
   const grepCmd = privCmd(execMode, 'grep', profile);
+  const unprivGrep = execMode === 'sudo' ? resolvePlatformBinary('grep', profile) : grepCmd;
+  const unprivTail = execMode === 'sudo' ? resolvePlatformBinary('tail', profile) : 'tail';
+  const privTail500 = `${privCmd(execMode, 'tail', profile)} -n 500 --`;
   const quotedQuery = posixQuote(request.query);
 
   let command: string;
   if (target.kind === 'domain-pair') {
     const apacheTail = target.allowMissing
-      ? `${grepCmd} -F -i -- ${quotedQuery} ${target.apacheQuoted} 2>/dev/null || true`
-      : `${grepCmd} -F -i -- ${quotedQuery} ${target.apacheQuoted}`;
-    command = `(${grepCmd} -F -i -- ${quotedQuery} ${target.nginxQuoted} 2>/dev/null; rc=$?; if [ "$rc" -eq 2 ]; then ${apacheTail}; fi) | tail -n ${tailBucket} | head -c ${boundedBytes}`;
+      ? `${unprivGrep} -F -i -- ${quotedQuery} ${target.apacheQuoted} 2>/dev/null || true`
+      : `${unprivGrep} -F -i -- ${quotedQuery} ${target.apacheQuoted}`;
+    command = `(${unprivGrep} -F -i -- ${quotedQuery} ${target.nginxQuoted} 2>/dev/null; rc=$?; if [ "$rc" -eq 2 ]; then ${apacheTail}; fi) | ${unprivTail} -n ${tailBucket} | head -c ${boundedBytes}`;
   } else if (target.kind === 'php-fpm-latest') {
-    command = `log_file=$(ls -1t /var/log/php*-fpm.log 2>/dev/null | head -n 1); if [ -n "$log_file" ]; then ${grepCmd} -F -i -- ${quotedQuery} "$log_file" | tail -n ${tailBucket} | head -c ${boundedBytes}; else printf 'No PHP-FPM log file found under /var/log/php*-fpm.log.\\n' >&2; exit 1; fi`;
+    const searchPhp =
+      execMode === 'sudo'
+        ? `(if [ -r "$log_file" ]; then ${unprivGrep} -F -i -- ${quotedQuery} "$log_file"; else ${privTail500} "$log_file" | ${unprivGrep} -F -i -- ${quotedQuery}; fi)`
+        : `${grepCmd} -F -i -- ${quotedQuery} "$log_file"`;
+    command = `log_file=$(ls -1t /var/log/php*-fpm.log 2>/dev/null | head -n 1); if [ -n "$log_file" ]; then ${searchPhp} | ${unprivTail} -n ${tailBucket} | head -c ${boundedBytes}; else printf 'No PHP-FPM log file found under /var/log/php*-fpm.log.\\n' >&2; exit 1; fi`;
+  } else if (execMode === 'sudo') {
+    command = `(if [ -r ${target.quotedPath} ]; then ${unprivGrep} -F -i -- ${quotedQuery} ${target.quotedPath}; else ${privTail500} ${target.quotedPath} | ${unprivGrep} -F -i -- ${quotedQuery}; fi) | ${unprivTail} -n ${tailBucket} | head -c ${boundedBytes}`;
   } else {
     command = `${grepCmd} -F -i -- ${quotedQuery} ${target.quotedPath} | tail -n ${tailBucket} | head -c ${boundedBytes}`;
   }

@@ -255,12 +255,12 @@ Configures Exim4 attachment size enforcement and header `From:` / HELO anti-spoo
 
 | Component | Path | Description |
 | :--- | :--- | :--- |
-| **CLI Script** | `/usr/local/hestia/bin/v-add-exim-limit` | Applies/updates `acl_check_data:` rules and repairs upstream `#5798` brace bug |
+| **CLI Script** | `/usr/local/hestia/bin/v-add-exim-limit` | Applies/updates `acl_smtp_dkim` (`acl_check_dkim`) + `acl_check_data:` rules and repairs upstream `#5798` brace bug |
 | **Monitor Helper** | `/usr/local/hestia/bin/monitor_large_emails.py` | Tails `/var/log/exim4/mainlog` hourly and emails admin on rejections (`--test` supported) |
-| **Config** | `/etc/hestiacp-exim-limit.conf` | `MAX_MESSAGE_SIZE_MB` (default `25`), `LIMIT_OUTGOING_ONLY` (`TRUE`), `BLOCK_HEADER_FROM_SPOOF` (`TRUE`) |
+| **Config** | `/etc/hestiacp-exim-limit.conf` | `MAX_MESSAGE_SIZE_MB` (default `25`), `LIMIT_OUTGOING_ONLY` (`TRUE`), `BLOCK_HEADER_FROM_SPOOF` (`TRUE`), `ALLOW_DKIM_ALIGNED_LOCAL_FROM` (`TRUE`) |
 | **Cron** | `/etc/cron.d/exim-large-monitor` | Hourly root cron running `monitor_large_emails.py` |
 
-Re-run `v-add-exim-limit` after editing `/etc/hestiacp-exim-limit.conf`. Outbound IPs of legitimate external ESPs sending into local mailboxes with a local `From:` domain should be listed in `/etc/exim4/white-blocks.conf`.
+Re-run `v-add-exim-limit` after editing `/etc/hestiacp-exim-limit.conf`. With `ALLOW_DKIM_ALIGNED_LOCAL_FROM="TRUE"`, legitimate external ESPs (Resend, SES, Postmark, SendGrid, Mailgun, Brevo) delivering into local mailboxes with a local `From:` domain are permitted automatically when a single `From:` header matches a passing `d=<From-domain>` DKIM signature; unsigned/unaligned external senders require `/etc/exim4/white-blocks.conf`.
 
 ---
 

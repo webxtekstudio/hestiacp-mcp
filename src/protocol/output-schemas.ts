@@ -169,6 +169,7 @@ export const TOOL_OUTPUT_SCHEMAS = {
     mariadb: z.record(z.string(), z.unknown()).optional(),
     oom: z.record(z.string(), z.unknown()).optional(),
     timeSync: z.record(z.string(), z.unknown()).optional(),
+    dovecot: z.record(z.string(), z.unknown()).optional(),
     recommendations: z.array(z.record(z.string(), z.unknown())).optional(),
   }),
 

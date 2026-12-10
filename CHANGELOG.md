@@ -2,6 +2,17 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.3.3] - 2026-12-10
+
+### Added
+- **Dovecot IMAP Concurrency Telemetry in `hestia_host_tuning_advisor` (`src/transport/ssh/ops-probes.ts`, `src/tools/host/tuning-advisor.ts`, `src/protocol/output-schemas.ts`):**
+  - Inspects active `mail_max_userip_connections` via `doveconf -f protocol=imap` and recent `Maximum number of connections from user+IP exceeded` rejections in `/var/log/dovecot.log`.
+  - Emits upgrade-safe `/etc/dovecot/conf.d/99-hestiacp-imap-limits.conf` tuning recommendations (`area: 'dovecot'`) when multi-device NAT clients exceed the default limit.
+- **Synced Dovecot Knowledge Guide (`knowledge/14-hestia-dovecot-guide.md`, `knowledge/16-hestia-custom-tools-extended.md`):** Updated bundled manuals via `npm run sync:knowledge` with Dovecot `mail_max_userip_connections` diagnostics and drop-in remediation.
+
+### Fixed
+- **Least-Privilege `sudo` Log Search (`src/transport/ssh/command-builders.ts`):** Updated `buildDiagnosticLogSearchCommand` (`hestia_search_logs`) in `sudo` mode to run unprivileged `grep -F -i` when the log is directly readable or fall back to literal `sudo -n /usr/bin/tail -n 500 -- <log> | /usr/bin/grep -F -i` (avoiding `sudo -n /usr/bin/grep` password prompts on restricted logs such as `/var/log/dovecot.log` without adding sudoers wildcards).
+
 ## [1.3.2] - 2026-12-07
 
 ### Added

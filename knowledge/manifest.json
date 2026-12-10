@@ -126,7 +126,7 @@
       "scope": "core",
       "verifiedHestia": "1.10.10",
       "requiredScripts": [],
-      "sha256": "7c4b1c7b96972b8d1811aa1db213d15fd6bc7062fbef46117696e587a0ff06c5"
+      "sha256": "e7a9e489cfd311fb64d963339d57a553b484ce33fbb8963eaa325291df610d4e"
     },
     {
       "topic": "15-exim-forensics",
@@ -162,7 +162,7 @@
         "v-security-audit",
         "v-verify-backups"
       ],
-      "sha256": "af28563bba2887d04f5b5a3d3a7d5dd552c18544fb2b6d19d3fe0ef68f133825"
+      "sha256": "5d4546ac9a0fcfba0c1c4337b731beeecbb766879f8bc3d835d7f4442dc8f3b1"
     }
   ]
 }
