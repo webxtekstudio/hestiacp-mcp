@@ -550,7 +550,7 @@ describe('forensics read-only tools', () => {
 
   it('hestia_wordpress_audit evaluates WP metadata security checklist without reading file contents', async () => {
     const { client, executed } = await setupSshForensics((cmd) => {
-      if (cmd.includes('hardened.example.com')) {
+      if (cmd.split(/[\s/'"]+/).some((token) => token === 'hardened.example.com')) {
         return {
           exitCode: 0,
           stdout: [

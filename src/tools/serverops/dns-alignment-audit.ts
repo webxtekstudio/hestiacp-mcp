@@ -623,7 +623,7 @@ export function classifyDomainAlignment(options: {
   }
 
   if (letsEncryptEnabled) {
-    if (caaIssuers.length > 0 && !caaIssuers.includes('letsencrypt.org')) {
+    if (caaIssuers.length > 0 && !caaIssuers.some((issuer) => issuer === 'letsencrypt.org')) {
       issues.push(
         `Restrictive CAA issue records (${caaIssuers.join(', ')}) omit letsencrypt.org while Let's Encrypt is enabled.`,
       );
@@ -631,7 +631,7 @@ export function classifyDomainAlignment(options: {
     if (
       hasWildcardAlias &&
       caaIssueWildIssuers.length > 0 &&
-      !caaIssueWildIssuers.includes('letsencrypt.org')
+      !caaIssueWildIssuers.some((issuer) => issuer === 'letsencrypt.org')
     ) {
       issues.push(
         `Restrictive CAA issuewild records (${caaIssueWildIssuers.join(', ')}) omit letsencrypt.org for wildcard alias(es) while Let's Encrypt is enabled.`,
