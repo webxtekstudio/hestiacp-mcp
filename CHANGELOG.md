@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.3.4] - 2026-12-13
+
+### Changed & Hardened
+- **MCP SDK Upgrade (`@modelcontextprotocol/server@^2.5.0`, `package.json`, `package-lock.json`):** Upgraded `@modelcontextprotocol/server`, `@modelcontextprotocol/client`, and `@modelcontextprotocol/core` to `^2.5.0` (keeping opt-in `openTelemetry` disabled by default; zero `npm audit` vulnerabilities).
+- **Redacted `stderr`-Only `SdkLogger` Wiring (`src/protocol/logging.ts`, `src/server.ts`, `src/transport/http-server.ts`, `src/index.ts`):** Added `formatSdkLogArgs` and `createStderrSdkLogger` and wired `logger` into both `McpServer` and `createMcpHandler` so SDK warnings are secret-redacted, newline-normalized, and routed strictly to `stderr` (or the configured HTTP logger) while SDK `debug` diagnostics are omitted by default instead of falling back to `console.debug` (`stdout`) in `stdio` transport mode.
+
 ## [1.3.3] - 2026-12-10
 
 ### Added
