@@ -7,6 +7,7 @@ import {
   validateOriginHeader,
   type McpServer,
 } from '@modelcontextprotocol/server';
+import { createStderrSdkLogger } from '../protocol/logging.js';
 import { redactError, redactText } from '../security/redact.js';
 
 export const DEFAULT_HTTP_HOST = '127.0.0.1';
@@ -798,6 +799,13 @@ export async function startHttpMcpServer(
     options.logger?.(redactText(line, [authToken]));
   };
 
+  const sdkLogger = createStderrSdkLogger({
+    extraSecrets: [authToken],
+    write: (line) => {
+      logSafe(line);
+    },
+  });
+
   const mcpHandler = createMcpHandler(
     () => {
       const mcpServer = options.createServer();
@@ -810,6 +818,7 @@ export async function startHttpMcpServer(
       onerror: (err) => {
         logSafe(`HTTP MCP handler error: ${redactError(err, [authToken])}`);
       },
+      logger: sdkLogger,
     },
   );
 

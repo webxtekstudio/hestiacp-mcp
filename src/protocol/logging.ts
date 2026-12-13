@@ -1,8 +1,10 @@
+import { inspect } from 'node:util';
 import {
   type LoggingLevel,
   type McpServer,
   ProtocolError,
   ProtocolErrorCode,
+  type SdkLogger,
 } from '@modelcontextprotocol/server';
 import type { TargetRegistry } from '../config/target-registry.js';
 import {
@@ -55,6 +57,78 @@ export function collectAllSecrets(
     }
   }
   return [...collected];
+}
+
+/**
+ * Formats arbitrary SDK diagnostic arguments into a single secret-redacted line.
+ */
+export function formatSdkLogArgs(
+  args: readonly unknown[],
+  secrets: readonly string[] = [],
+): string {
+  const parts: string[] = [];
+  for (const arg of args) {
+    let text: string;
+    if (typeof arg === 'string') {
+      text = redactText(arg, secrets);
+    } else if (arg instanceof Error) {
+      text = redactError(arg, secrets);
+    } else {
+      text = redactText(inspect(arg, { depth: 3, breakLength: Infinity }), secrets);
+    }
+    const normalized = text.replace(/[\r\n]+/g, ' ').trim();
+    if (normalized.length > 0) {
+      parts.push(normalized);
+    }
+  }
+  return parts.join(' ');
+}
+
+export interface CreateStderrSdkLoggerOptions {
+  readonly registry?: TargetRegistry;
+  readonly extraSecrets?: readonly string[];
+  readonly write?: (line: string) => void;
+  readonly includeDebug?: boolean;
+}
+
+/**
+ * Builds an `@modelcontextprotocol/server` `SdkLogger` that routes redacted warnings
+ * to stderr (or a caller-supplied sink) and discards debug output by default so SDK
+ * diagnostics never write non-JSON-RPC bytes to stdout in stdio transport mode.
+ */
+export function createStderrSdkLogger(
+  options: CreateStderrSdkLoggerOptions = {},
+): SdkLogger {
+  const write =
+    options.write ??
+    ((line: string) => {
+      process.stderr.write(`[hestiacp-mcp] ${line}\n`);
+    });
+
+  const emit = (prefix: string, args: unknown[]) => {
+    const secrets = collectAllSecrets(options.registry, options.extraSecrets);
+    const formatted = formatSdkLogArgs(args, secrets);
+    if (formatted.length > 0) {
+      write(`${prefix} ${formatted}`);
+    }
+  };
+
+  if (options.includeDebug === true) {
+    return {
+      warn: (...args: unknown[]) => {
+        emit('[mcp-sdk]', args);
+      },
+      debug: (...args: unknown[]) => {
+        emit('[mcp-sdk:debug]', args);
+      },
+    };
+  }
+
+  return {
+    warn: (...args: unknown[]) => {
+      emit('[mcp-sdk]', args);
+    },
+  };
 }
 
 function redactLogValue(

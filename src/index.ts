@@ -10,6 +10,7 @@ import { runDoctorCli } from './cli/doctor.js';
 import { runInitCliAsync } from './cli/init.js';
 import { formatStartupConfigError } from './config/env.js';
 import { TargetRegistry } from './config/target-registry.js';
+import { createStderrSdkLogger } from './protocol/logging.js';
 import {
   validateAuditLogPath,
   verifyAuditLogSegments,
@@ -358,6 +359,11 @@ async function main(): Promise<void> {
 
     const sharedExecutor = createHestiaExecutor({ registry });
     const sharedToolsetState = new Set(registry.getEnabledToolsets());
+    const sharedSdkLogger = createStderrSdkLogger({
+      registry,
+      extraSecrets: [authToken],
+      write: logStderr,
+    });
 
     const httpServer = await startHttpMcpServer({
       host: httpConfig?.host ?? DEFAULT_HTTP_HOST,
@@ -372,6 +378,7 @@ async function main(): Promise<void> {
           sharedExecutor,
           sharedToolsetState,
           closeExecutorOnServerClose: false,
+          sdkLogger: sharedSdkLogger,
         }),
       logger: logStderr,
     });

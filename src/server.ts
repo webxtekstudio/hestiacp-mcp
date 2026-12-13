@@ -1,10 +1,10 @@
-import { McpServer } from '@modelcontextprotocol/server';
+import { McpServer, type SdkLogger } from '@modelcontextprotocol/server';
 import { registerHostHardeningAdvisorTool } from './advisor/engine.js';
 import type { TargetRegistry } from './config/target-registry.js';
 import type { ToolsetName } from './config/toolsets.js';
 import { KnowledgeRepository } from './knowledge/loader.js';
 import { registerPrompts } from './prompts/register-prompts.js';
-import { McpLogBridge } from './protocol/logging.js';
+import { createStderrSdkLogger, McpLogBridge } from './protocol/logging.js';
 import { McpTaskManager } from './protocol/tasks.js';
 import { DynamicToolsetManager } from './protocol/toolset-manager.js';
 import { registerResources } from './resources/register-resources.js';
@@ -54,6 +54,7 @@ export interface CreateHestiaMcpServerOptions {
   readonly sharedExecutor?: HestiaExecutor;
   readonly sharedToolsetState?: Set<ToolsetName>;
   readonly closeExecutorOnServerClose?: boolean;
+  readonly sdkLogger?: SdkLogger;
 }
 
 /**
@@ -67,6 +68,8 @@ export function createHestiaMcpServer(options: CreateHestiaMcpServerOptions): Mc
   const knowledge = new KnowledgeRepository(options.registry.getOverlay(), options.knowledgeDir);
   const enableTasks = options.enableTasks !== false;
   const maxToolInputElements = options.maxToolInputElements ?? 32_768;
+  const sdkLogger =
+    options.sdkLogger ?? createStderrSdkLogger({ registry: options.registry });
 
   const server = new McpServer(
     {
@@ -75,6 +78,7 @@ export function createHestiaMcpServer(options: CreateHestiaMcpServerOptions): Mc
     },
     {
       maxToolInputElements,
+      logger: sdkLogger,
       capabilities: {
         tools: {
           listChanged: true,

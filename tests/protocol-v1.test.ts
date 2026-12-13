@@ -9,7 +9,7 @@ import {
   ListTasksResultSchema,
 } from '@modelcontextprotocol/core';
 import { type CallToolResult, McpServer } from '@modelcontextprotocol/server';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { getCommand } from '../src/catalog/query.js';
 import { getHestiaExitCode } from '../src/catalog/exit-codes.js';
@@ -22,7 +22,12 @@ import {
   TOOLSET_NAMES,
   TOOLSET_PRESETS,
 } from '../src/config/toolsets.js';
-import { collectAllSecrets, McpLogBridge, RFC5424_LOG_LEVELS } from '../src/protocol/logging.js';
+import {
+  collectAllSecrets,
+  createStderrSdkLogger,
+  McpLogBridge,
+  RFC5424_LOG_LEVELS,
+} from '../src/protocol/logging.js';
 import {
   getToolOutputSchema,
   TOOL_OUTPUT_SCHEMAS,
@@ -379,6 +384,95 @@ describe('protocol-v1: dynamic toolsets, logging, tasks, and output schemas', ()
       await client.setLoggingLevel('critical');
       expect(await logBridge.error('suppressed error')).toBe(false);
       expect(await logBridge.critical('delivered critical')).toBe(true);
+    });
+  });
+
+  describe('SdkLogger & stdio stdout hygiene', () => {
+    it('redacts secrets, collapses newlines, omits debug by default, and never writes to stdout', () => {
+      const target = makeApiTarget();
+      const registry = TargetRegistry.fromTargets(makePolicy(), [target]);
+      const stdoutSpy = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+      const consoleDebugSpy = vi.spyOn(console, 'debug').mockImplementation(() => {});
+      const lines: string[] = [];
+
+      try {
+        const defaultLogger = createStderrSdkLogger({
+          registry,
+          extraSecrets: ['http-bearer-secret-token-value'],
+          write: (line) => lines.push(line),
+        });
+
+        expect(defaultLogger.debug).toBeUndefined();
+        defaultLogger.warn?.(
+          `SDK warning line 1\nline 2 with ${target.secretKey} and Bearer http-bearer-secret-token-value`,
+          new Error(`Failed with ${target.accessKey}`),
+        );
+
+        expect(lines).toHaveLength(1);
+        expect(lines[0]).toMatch(/^\[mcp-sdk\] /);
+        expect(lines[0]).not.toContain('\n');
+        expect(lines[0]).not.toContain('\r');
+        expect(lines[0]).not.toContain(target.secretKey);
+        expect(lines[0]).not.toContain(target.accessKey);
+        expect(lines[0]).not.toContain('http-bearer-secret-token-value');
+        expect(lines[0]).toContain(REDACTED_MARKER);
+
+        const debugLogger = createStderrSdkLogger({
+          registry,
+          includeDebug: true,
+          write: (line) => lines.push(line),
+        });
+        expect(typeof debugLogger.debug).toBe('function');
+        debugLogger.debug?.(`debug trace for ${target.accessKey}`);
+        expect(lines).toHaveLength(2);
+        expect(lines[1]).toMatch(/^\[mcp-sdk:debug\] /);
+        expect(lines[1]).not.toContain(target.accessKey);
+
+        expect(stdoutSpy).not.toHaveBeenCalled();
+        expect(consoleDebugSpy).not.toHaveBeenCalled();
+      } finally {
+        stdoutSpy.mockRestore();
+        consoleDebugSpy.mockRestore();
+      }
+    });
+
+    it('routes McpServer SDK warnings through stderr/sdkLogger with zero stdout writes', async () => {
+      const target = makeApiTarget();
+      const registry = TargetRegistry.fromTargets(makePolicy(), [target]);
+      const stdoutSpy = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+      const stderrChunks: string[] = [];
+      const stderrSpy = vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
+        stderrChunks.push(String(chunk));
+        return true;
+      });
+
+      try {
+        const server = createHestiaMcpServer({
+          registry,
+          serverVersion: 'logger-test',
+        });
+        cleanups.push(async () => {
+          await server.close();
+        });
+
+        // Register a non-conforming tool name to trigger SDK validateAndWarnToolName()
+        server.registerTool(
+          'invalid tool name',
+          {
+            description: 'Triggers SDK tool name warning',
+            inputSchema: z.object({}),
+          },
+          async () => ({ content: [{ type: 'text', text: 'ok' }] }),
+        );
+
+        expect(stdoutSpy).not.toHaveBeenCalled();
+        const combinedStderr = stderrChunks.join('');
+        expect(combinedStderr).toContain('[hestiacp-mcp] [mcp-sdk]');
+        expect(combinedStderr).toContain('invalid tool name');
+      } finally {
+        stdoutSpy.mockRestore();
+        stderrSpy.mockRestore();
+      }
     });
   });
 
