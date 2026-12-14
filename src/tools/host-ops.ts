@@ -50,6 +50,7 @@ import {
   type HostReadRequest,
 } from '../transport/types.js';
 import type { HestiaExecutor } from './executor.js';
+import { enforceDomainLogScope } from './diagnostics.js';
 import { buildExecutorMcpContext, reportToolProgress } from './mcp-context.js';
 import {
   executeCatalogRead,
@@ -1341,6 +1342,19 @@ export function registerHostReadTools(server: McpServer, executor: HestiaExecuto
         | undefined;
 
       try {
+        if (domain !== undefined) {
+          const scopeDenied = await runWithAbortSignal(effectiveSignal, () =>
+            enforceDomainLogScope({
+              target,
+              transport,
+              domain,
+              logContextLabel: 'hestia_host_tls_audit',
+            }),
+          );
+          if (scopeDenied) {
+            return scopeDenied;
+          }
+        }
         await reportToolProgress(
           ctx,
           0,

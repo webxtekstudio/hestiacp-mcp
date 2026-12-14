@@ -584,6 +584,55 @@ describe('security hardening regressions', () => {
     expect(validateArgValue('ip', 'fe80::1%eth0').ok).toBe(false);
     expect(validateArgValue('ip', 'fe80::1%eth0/64').ok).toBe(false);
     expect(validateArgValue('ip', 'fe80::1').ok).toBe(true);
+
+    // Cloud metadata and zoned IPv6 API URLs must be rejected while LAN IPs remain allowed
+    for (const blockedUrl of [
+      'https://169.254.169.254:8083',
+      'https://100.100.100.200:8083',
+      'https://[fd00:ec2::254]:8083',
+      'https://[fe80::1]:8083',
+      'https://[fe80::1%25eth0]:8083',
+      'https://[::ffff:169.254.169.254]:8083',
+    ]) {
+      expect(
+        () =>
+          new ApiHestiaTransport({
+            id: 'blocked-meta',
+            transport: 'api',
+            apiUrl: blockedUrl,
+            accessKey: 'ak',
+            secretKey: 'sk',
+            expectedVersion: '1.10.10',
+            policy: makePolicy(),
+          }),
+        `${blockedUrl} should be rejected`,
+      ).toThrow(/metadata|link-local|zone ID/i);
+    }
+
+    for (const allowedLanUrl of ['https://10.0.0.5:8083', 'https://192.168.1.10:8083']) {
+      expect(
+        () =>
+          new ApiHestiaTransport({
+            id: 'lan-panel',
+            transport: 'api',
+            apiUrl: allowedLanUrl,
+            accessKey: 'ak',
+            secretKey: 'sk',
+            expectedVersion: '1.10.10',
+            policy: makePolicy(),
+          }),
+        `${allowedLanUrl} should be allowed`,
+      ).not.toThrow();
+    }
+
+    // Timeout escalation terminates child processes cleanly even when SIGTERM is ignored
+    await expect(
+      defaultSshCommandRunner(
+        process.execPath,
+        ['-e', "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000);"],
+        { timeoutMs: 250, maxOutputBytes: 4096 },
+      ),
+    ).rejects.toThrow(/timed out/i);
   });
 
   it('rejects prototype-polluted manifest.json and escaping filenames in KnowledgeRepository', () => {

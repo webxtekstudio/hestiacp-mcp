@@ -209,14 +209,37 @@ function isLoopbackHostname(hostname: string): boolean {
   );
 }
 
+function getBlockedApiHostReason(rawApiUrl: string, hostname: string): string | undefined {
+  if (/^[a-z][a-z0-9+.-]*:\/\/(?:[^/?#@]*@)?\[[^\]]*%[^\]]*\]/i.test(rawApiUrl) || hostname.includes('%')) {
+    return 'IPv6 zone IDs are not permitted in HestiaCP API URL.';
+  }
+  const clean = hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+  if (
+    /^169\.254\.\d{1,3}\.\d{1,3}$/.test(clean) ||
+    clean === '100.100.100.200' ||
+    /^::ffff:(?:169\.254\.\d{1,3}\.\d{1,3}|a9fe:[0-9a-f]{1,4})$/i.test(clean) ||
+    clean === 'fd00:ec2::254' ||
+    /^fe[89ab][0-9a-f]:/i.test(clean)
+  ) {
+    return `HestiaCP API URL host "${clean}" is a blocked cloud metadata or link-local address.`;
+  }
+  return undefined;
+}
+
 /**
  * Validates a HestiaCP API URL (HTTPS or loopback-only HTTP when opted in,
- * no embedded credentials, no query string or fragment).
+ * no embedded credentials, no query string or fragment, no cloud metadata or zoned IPv6 hosts).
  */
 export function validateHestiaApiUrl(apiUrl: string, allowInsecureHttp: boolean): string {
+  const rawTrimmed = String(apiUrl ?? '').trim();
+  const preBlocked = getBlockedApiHostReason(rawTrimmed, '');
+  if (preBlocked) {
+    throw new Error(preBlocked);
+  }
+
   let parsed: URL;
   try {
-    parsed = new URL(apiUrl);
+    parsed = new URL(rawTrimmed);
   } catch {
     throw new Error('Invalid HestiaCP API URL.');
   }
@@ -227,6 +250,11 @@ export function validateHestiaApiUrl(apiUrl: string, allowInsecureHttp: boolean)
 
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
     throw new Error(`Unsupported HestiaCP API URL protocol: ${parsed.protocol}`);
+  }
+
+  const hostBlocked = getBlockedApiHostReason(rawTrimmed, parsed.hostname);
+  if (hostBlocked) {
+    throw new Error(hostBlocked);
   }
 
   if (parsed.protocol === 'http:') {

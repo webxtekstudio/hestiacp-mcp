@@ -362,9 +362,12 @@ describe('wordpress optional addon toolset', () => {
       },
     });
     expect(xmlrpcExec.isError).not.toBe(true);
-    expect(executedCmds.some((c) => c.includes('nginx.ssl.conf_xmlrpc') && c.includes('return 444;'))).toBe(
-      true,
-    );
+    const xmlrpcCmd = executedCmds.find((c) => c.includes('nginx.ssl.conf_xmlrpc') && c.includes('return 444;'));
+    expect(xmlrpcCmd).toBeDefined();
+    expect(xmlrpcCmd).toContain('assert_no_symlink_ancestors');
+    expect(xmlrpcCmd).toContain('CONF_DIR_SYMLINK_REFUSED');
+    expect(xmlrpcCmd).toContain('realpath -e');
+    expect(xmlrpcCmd).toContain('umask 077 && mktemp -d /tmp/hestia-xmlrpc.XXXXXX');
 
     // System-tier salt rotation must require confirmationToken before execution
     const confirmPrompt = await directMutationSetup.client.callTool({

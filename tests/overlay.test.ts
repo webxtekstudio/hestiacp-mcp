@@ -258,4 +258,63 @@ describe('HESTIACP_OVERLAY_DIR custom admin overlay', () => {
       );
     }
   });
+
+  it('denies hestia_read_overlay_status with SCOPE_DENIED when user or domain scope is active', async () => {
+    const dir = makeTempOverlay();
+    writeFileSync(
+      path.join(dir, 'status-files.json'),
+      JSON.stringify([
+        {
+          name: 'backup-verify-status',
+          path: '/var/log/hestia/backup-verify.status',
+          description: 'Host-wide backup verification status',
+          maxBytes: 4096,
+        },
+      ]),
+      'utf8',
+    );
+    const overlay = loadOverlayDir(dir, { skipPosixPermissionCheck: true });
+
+    for (const scopeOverride of [
+      { allowedUsers: ['alice'] },
+      { deniedUsers: ['root'] },
+      { allowedDomains: ['alice.example.com'] },
+    ]) {
+      const executed: string[] = [];
+      const baseTarget = makeSshTarget(false);
+      const target: SshTargetConfig = {
+        ...baseTarget,
+        policy: { ...baseTarget.policy, ...scopeOverride },
+      };
+      const registry = new TargetRegistry(target.policy, [target], { overlay });
+      const server = createHestiaMcpServer({
+        registry,
+        transportFactory: (cfg) =>
+          new SshHestiaTransport(cfg as SshTargetConfig, async (_f, argv) => {
+            const cmd = argv[argv.length - 1] ?? '';
+            executed.push(cmd);
+            if (cmd.includes('hestia.conf') || cmd.includes('v-list-sys-info')) {
+              return { exitCode: 0, stdout: "VERSION='1.10.10'\n", stderr: '' };
+            }
+            return { exitCode: 0, stdout: 'SECRET_HOST_STATUS', stderr: '' };
+          }),
+      });
+      const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+      const client = new Client({ name: 'overlay-scope-test', version: '1.0.0' });
+      await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+
+      try {
+        const res = await client.callTool({
+          name: 'hestia_read_overlay_status',
+          arguments: { name: 'backup-verify-status' },
+        });
+        expect(res.isError).toBe(true);
+        expect((res.structuredContent as { reasonCode: string }).reasonCode).toBe('SCOPE_DENIED');
+        expect(executed.some((c) => c.includes('backup-verify.status'))).toBe(false);
+      } finally {
+        await client.close();
+        await server.close();
+      }
+    }
+  });
 });

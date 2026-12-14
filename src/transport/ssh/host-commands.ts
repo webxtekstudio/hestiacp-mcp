@@ -1358,6 +1358,7 @@ export function buildHostMutationCommand(
       }
 
       const reload = request.reloadNginx !== false;
+      const statBin = bin('stat', profile);
       const nginxBin = bin('nginx', profile);
       const qUser = posixQuote(userCheck.data);
       const domainsLiteral = targetDomains.map((d) => posixQuote(d)).join(' ');
@@ -1384,16 +1385,23 @@ export function buildHostMutationCommand(
       const command = [
         'set -euo pipefail',
         'set -f',
+        ...buildSymlinkAndPrivDropHelpers(statBin),
         `u=${qUser}`,
+        `assert_no_symlink_ancestors ${qPrimaryDir}`,
         `if [ -L ${qPrimaryDir} ] || [ ! -d ${qPrimaryDir} ]; then echo 'CONF_DIR_MISSING' >&2; exit 1; fi`,
+        `real_primary=$(realpath -e -- ${qPrimaryDir} 2>/dev/null || readlink -f -- ${qPrimaryDir} 2>/dev/null || true)`,
+        `if [ -n "$real_primary" ] && [ "$real_primary" != ${qPrimaryDir} ]; then echo 'CONF_DIR_SYMLINK_REFUSED' >&2; exit 1; fi`,
         'written_files=""',
-        'backup_dir=$(mktemp -d /tmp/hestia-xmlrpc.XXXXXX)',
+        'backup_dir=$(umask 077 && mktemp -d /tmp/hestia-xmlrpc.XXXXXX)',
         'rollback() { for wf in $written_files; do b="$backup_dir/$(echo "$wf" | tr \'/\' \'_\')"; if [ -f "$b" ]; then cp -p "$b" "$wf"; else rm -f "$wf"; fi; done; }',
         'cleanup() { rm -rf "$backup_dir"; }',
         'trap cleanup EXIT',
         `for d in ${domainsLiteral}; do`,
         '  cdir="/home/$u/conf/web/$d"',
+        '  if ! assert_no_symlink_ancestors "$cdir"; then rollback; exit 1; fi',
         '  if [ -L "$cdir" ] || [ ! -d "$cdir" ]; then echo "ALIAS_CONF_SKIPPED=$d"; continue; fi',
+        '  real_cdir=$(realpath -e -- "$cdir" 2>/dev/null || readlink -f -- "$cdir" 2>/dev/null || true)',
+        '  if [ -n "$real_cdir" ] && [ "$real_cdir" != "$cdir" ]; then echo "SYMLINK_REFUSED=$cdir" >&2; rollback; exit 1; fi',
         '  for fname in nginx.ssl.conf_xmlrpc nginx.conf_xmlrpc; do',
         '    fpath="$cdir/$fname"',
         '    if [ -L "$fpath" ]; then echo "SYMLINK_REFUSED=$fpath" >&2; rollback; exit 1; fi',

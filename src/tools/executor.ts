@@ -1748,6 +1748,37 @@ export function createHestiaExecutor(options: CreateHestiaExecutorOptions): Hest
 
       const { target, transport, detectedVersion, versionDriftWarning, secrets } = resolved;
       const redactedStatusArgs = statusArgs.map((arg) => redactText(arg, secrets));
+      if (hasActiveUserScope(target.policy) || hasActiveDomainScope(target.policy)) {
+        const reason = `Overlay status file "${input.definition.name}" denied on target "${target.id}": overlay status files lack declared user or domain subjects and are blocked when target scope restrictions are active.`;
+        recordAuditEventSafe(
+          {
+            targetId: target.id,
+            tool: toolLabel,
+            command: commandLabel,
+            risk: 'read',
+            decision: 'deny',
+            reasonCode: 'SCOPE_DENIED',
+            argsHash,
+            redactedArgs: redactedStatusArgs,
+            ok: false,
+            durationMs: Date.now() - startedAt,
+          },
+          { secrets, reason },
+        );
+        return {
+          content: [{ type: 'text', text: reason }],
+          structuredContent: {
+            ok: false,
+            targetId: target.id,
+            reasonCode: 'SCOPE_DENIED',
+            reason,
+            detectedVersion,
+            ...(versionDriftWarning ? { versionDriftWarning } : {}),
+          },
+          isError: true,
+        };
+      }
+
       if (!transport.readOverlayStatusFile) {
         const reason = `Reading overlay status file "${input.definition.name}" requires an SSH target transport.`;
         recordAuditEventSafe({

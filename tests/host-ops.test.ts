@@ -555,6 +555,45 @@ describe('host-ops control plane (read + system mutations)', () => {
     expect(executed.some((c) => c.includes("-connect '[2001:db8::10]:443'"))).toBe(true);
   });
 
+  it('enforces allowedDomains and domain-owner user scope in hestia_host_tls_audit before probing', async () => {
+    const executedDomainScoped: string[] = [];
+    const domainScoped = await setupHostSurface({
+      policy: { allowedDomains: ['allowed.example.com'] },
+      handler: (cmd) => {
+        executedDomainScoped.push(cmd);
+        return { exitCode: 0, stdout: '', stderr: '' };
+      },
+    });
+
+    const deniedDomainRes = await domainScoped.client.callTool({
+      name: 'hestia_host_tls_audit',
+      arguments: { domain: 'forbidden.example.com', ports: [] },
+    });
+    expect(deniedDomainRes.isError).toBe(true);
+    expect((deniedDomainRes.structuredContent as { reasonCode: string }).reasonCode).toBe('SCOPE_DENIED');
+    expect(executedDomainScoped.some((c) => c.includes('openssl'))).toBe(false);
+
+    const executedUserScoped: string[] = [];
+    const userScoped = await setupHostSurface({
+      policy: { allowedUsers: ['alice'] },
+      handler: (cmd) => {
+        executedUserScoped.push(cmd);
+        if (cmd.includes('v-search-domain-owner')) {
+          return { exitCode: 0, stdout: 'bob\n', stderr: '' };
+        }
+        return { exitCode: 0, stdout: '', stderr: '' };
+      },
+    });
+
+    const deniedOwnerRes = await userScoped.client.callTool({
+      name: 'hestia_host_tls_audit',
+      arguments: { domain: 'bob.example.com', ports: [] },
+    });
+    expect(deniedOwnerRes.isError).toBe(true);
+    expect((deniedOwnerRes.structuredContent as { reasonCode: string }).reasonCode).toBe('SCOPE_DENIED');
+    expect(executedUserScoped.some((c) => c.includes('openssl'))).toBe(false);
+  });
+
   it('rejects invalid schema inputs and API targets across read and mutation host tools', async () => {
     const apiTarget = makeApiTarget('api-only', { allowSystem: true });
     const { client } = await setupHostSurface({
