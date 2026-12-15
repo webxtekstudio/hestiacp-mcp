@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.3.5] - 2026-12-15
+
+### Security & Fixes
+- **RBAC Scope Enforcement (`src/tools/executor.ts`, `src/tools/host-ops.ts`):** Denied `hestia_read_overlay_status` with `SCOPE_DENIED` when target user or domain scope restrictions are active, and enforced `enforceDomainLogScope` on `hestia_host_tls_audit` when a `domain` argument is supplied.
+- **WordPress `xmlrpc` Symlink Hardening (`src/transport/ssh/host-commands.ts`):** Added ancestor and target symlink checks (`assert_no_symlink_ancestors`, `realpath -e`, `umask 077 && mktemp -d`) before writing Nginx `xmlrpc` drop-in files.
+- **API URL Cloud Metadata & Zoned IPv6 Rejection (`src/transport/api-transport.ts`):** Rejected cloud metadata, link-local, IPv4-mapped metadata, and `%`-zoned IPv6 hosts (`169.254.0.0/16`, `100.100.100.200`, `fd00:ec2::254`, `fe80::/10`) in `validateHestiaApiUrl` while preserving LAN panel addresses.
+- **POSIX SSH `SIGTERM -> SIGKILL` Escalation (`src/transport/ssh/semaphore.ts`):** Added `SIGKILL` escalation after `SIGKILL_ESCALATION_GRACE_MS` on timeout and abort in `defaultSshCommandRunner`, checking actual child exit state (`exitCode`/`signalCode`) instead of `childRef.killed` so POSIX child processes ignoring `SIGTERM` are terminated reliably.
+
 ## [1.3.4] - 2026-12-13
 
 ### Changed & Hardened
