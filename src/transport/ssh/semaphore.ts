@@ -369,7 +369,7 @@ function sanitizeExecFileError(
   if (execErr?.name === 'AbortError' || execErr?.code === 'ABORT_ERR') {
     return createAbortError('SSH command aborted.');
   }
-  if (execErr?.killed && execErr?.signal === 'SIGTERM') {
+  if (execErr?.killed && (execErr?.signal === 'SIGTERM' || execErr?.signal === 'SIGKILL')) {
     return new Error(`SSH command timed out after ${timeoutMs}ms.`);
   }
   const codePart = execErr?.code !== undefined ? ` (${String(execErr.code)})` : '';
@@ -407,8 +407,18 @@ export const defaultSshCommandRunner: SshCommandRunner = (
     let abortKillTimer: ReturnType<typeof setTimeout> | undefined;
     let childRef: ReturnType<typeof execFile> | undefined;
 
+    const hasChildExited = () =>
+      childExited || !childRef || childRef.exitCode !== null || childRef.signalCode !== null;
+
+    const clearAbortKillTimer = () => {
+      if (abortKillTimer !== undefined) {
+        clearTimeout(abortKillTimer);
+        abortKillTimer = undefined;
+      }
+    };
+
     const forceKillChild = () => {
-      if (childExited || !childRef || childRef.killed) {
+      if (hasChildExited() || !childRef) {
         return;
       }
       try {
@@ -418,28 +428,33 @@ export const defaultSshCommandRunner: SshCommandRunner = (
       }
     };
 
+    const scheduleAbortForceKill = () => {
+      if (hasChildExited() || abortKillTimer !== undefined) {
+        return;
+      }
+      abortKillTimer = setTimeout(forceKillChild, SIGKILL_ESCALATION_GRACE_MS);
+      abortKillTimer.unref?.();
+    };
+
     const onAbort = effectiveSignal
       ? () => {
-          if (childExited || !childRef) return;
+          if (hasChildExited() || !childRef) return;
           try {
             childRef.kill('SIGTERM');
           } catch {
             // Ignore kill race.
           }
-          abortKillTimer = setTimeout(forceKillChild, SIGKILL_ESCALATION_GRACE_MS);
-          abortKillTimer.unref?.();
+          scheduleAbortForceKill();
         }
       : undefined;
 
     const cleanupTimers = () => {
-      childExited = true;
       if (timeoutKillTimer !== undefined) {
         clearTimeout(timeoutKillTimer);
         timeoutKillTimer = undefined;
       }
-      if (abortKillTimer !== undefined) {
-        clearTimeout(abortKillTimer);
-        abortKillTimer = undefined;
+      if (hasChildExited()) {
+        clearAbortKillTimer();
       }
       if (effectiveSignal && onAbort) {
         effectiveSignal.removeEventListener('abort', onAbort);
@@ -485,6 +500,7 @@ export const defaultSshCommandRunner: SshCommandRunner = (
             execErr.name === 'AbortError' ||
             execErr.code === 'ABORT_ERR'
           ) {
+            scheduleAbortForceKill();
             reject(createAbortError('SSH command aborted.'));
             return;
           }
@@ -526,6 +542,7 @@ export const defaultSshCommandRunner: SshCommandRunner = (
 
       childRef.once('exit', () => {
         childExited = true;
+        clearAbortKillTimer();
       });
 
       if (effectiveSignal && onAbort) {
@@ -540,6 +557,7 @@ export const defaultSshCommandRunner: SshCommandRunner = (
         timeoutKillTimer.unref?.();
       }
     } catch (syncError) {
+      childExited = true;
       cleanupTimers();
       reject(
         sanitizeExecFileError(syncError, file, options.timeoutMs, Boolean(effectiveSignal?.aborted)),

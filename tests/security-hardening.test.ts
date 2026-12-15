@@ -624,8 +624,9 @@ describe('security hardening regressions', () => {
         `${allowedLanUrl} should be allowed`,
       ).not.toThrow();
     }
+  });
 
-    // Timeout escalation terminates child processes cleanly even when SIGTERM is ignored
+  it('escalates to SIGKILL when a timed-out SSH child process ignores SIGTERM', async () => {
     await expect(
       defaultSshCommandRunner(
         process.execPath,
@@ -633,7 +634,7 @@ describe('security hardening regressions', () => {
         { timeoutMs: 250, maxOutputBytes: 4096 },
       ),
     ).rejects.toThrow(/timed out/i);
-  });
+  }, 10_000);
 
   it('rejects prototype-polluted manifest.json and escaping filenames in KnowledgeRepository', () => {
     const dir = makeTempDir('hestia-know-');
