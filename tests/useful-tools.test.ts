@@ -265,6 +265,8 @@ describe('hestiacp-toolkit integration & upgrade assistant', () => {
       binaries: [
         'v-list-users',
         'v-new-upstream-cmd',
+        'v-custom.sh',
+        'v-helper_1',
         'v-backup-user.original',
         'v-github-mirror.d',
         'v-harden-server',
@@ -286,7 +288,11 @@ describe('hestiacp-toolkit integration & upgrade assistant', () => {
     expect(checkData.versionMatch).toBe(false);
     expect(checkData.toolkitHoldState.held).toBe(true);
     expect(checkData.toolkitHoldState.heldVersion).toBe('1.10.12');
-    expect(checkData.catalogDiff.addedRemoteCommands).toEqual(['v-new-upstream-cmd']);
+    expect(checkData.catalogDiff.addedRemoteCommands).toEqual([
+      'v-new-upstream-cmd',
+      'v-custom.sh',
+      'v-helper_1',
+    ]);
     expect(checkData.recommendedOperatorActions.length).toBeGreaterThan(0);
 
     const verifyPost = await client.callTool({

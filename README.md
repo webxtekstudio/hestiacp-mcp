@@ -13,7 +13,7 @@
 [![Node.js >= 22](https://img.shields.io/badge/node-%3E%3D22-54ff8a?style=flat-square&labelColor=080c09&logo=node.js&logoColor=54ff8a)](https://nodejs.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-ffd24a?style=flat-square&labelColor=080c09)](https://github.com/webxtekstudio/hestiacp-mcp/blob/main/LICENSE)
 
-Clean-room TypeScript MCP (Model Context Protocol) server (`v1.3.6`) for **HestiaCP** (`1.10.11`) and **Linux host administration** over `stdio` (plus optional stateless Streamable HTTP via `--http`).
+Clean-room TypeScript MCP (Model Context Protocol) server (`v1.3.7`) for **HestiaCP** (`1.10.11`) and **Linux host administration** over `stdio` (plus optional stateless Streamable HTTP via `--http`).
 
 Fail-closed and read-only (`basic` mode) by default: zero shell interpolation, strict Zod validation, automatic secret redaction, human-in-the-loop confirmation for system/destructive actions, and multi-distro host intelligence across Debian and Ubuntu.
 

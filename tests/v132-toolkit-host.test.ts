@@ -1760,6 +1760,10 @@ describe('v1.3.2 integration suite: Toolkit <-> MCP, edge-case hardening, and De
         ['v-search-object', ['foo']],
         ['v-search-user-object', ['alice', 'foo']],
         ['v-list-users-stats', ['json']],
+        ['v-list-sys-inventory', ['json']],
+        ['v-list-sys-mail-queue', ['json']],
+        ['v-list-sys-users', ['json']],
+        ['v-list-web-domain-backendtpl-all', ['json']],
         ['v-update-user-counters', []],
       ] as const) {
         const spec = getCommand(cmdName);
@@ -1775,6 +1779,37 @@ describe('v1.3.2 integration suite: Toolkit <-> MCP, edge-case hardening, and De
           expect(decision.decision.reasonCode).toBe('SCOPE_DENIED');
         }
       }
+
+      // Single-arg arity on v-delete-sys-mail-queue vs variadic v-add-fs-archive
+      const unscopedSystemTarget = makeSshTarget(
+        { id: 'unscoped-system' },
+        makePolicy({ allowWrite: true, allowSystem: true }),
+      );
+      const mailQueueZero = evaluateAndValidateInvocation({
+        target: unscopedSystemTarget,
+        commandName: 'v-delete-sys-mail-queue',
+        rawArgs: [],
+        detectedVersion: VERIFIED_HESTIA_VERSION,
+      });
+      expect(mailQueueZero.allowed).toBe(true);
+      const mailQueueOne = evaluateAndValidateInvocation({
+        target: unscopedSystemTarget,
+        commandName: 'v-delete-sys-mail-queue',
+        rawArgs: ['bounces'],
+        detectedVersion: VERIFIED_HESTIA_VERSION,
+      });
+      expect(mailQueueOne.allowed).toBe(true);
+      const mailQueueTwo = evaluateAndValidateInvocation({
+        target: unscopedSystemTarget,
+        commandName: 'v-delete-sys-mail-queue',
+        rawArgs: ['bounces', 'extra'],
+        detectedVersion: VERIFIED_HESTIA_VERSION,
+      });
+      expect(mailQueueTwo.allowed).toBe(false);
+      if (!mailQueueTwo.allowed) {
+        expect(mailQueueTwo.decision.reasonCode).toBe('INVALID_ARGUMENTS');
+      }
+      expect(getCommand('v-add-fs-archive')?.maxArgs).toBeNull();
 
       // 2. SSH hestia_ops_snapshot filters out-of-scope users & domains
       const sshSnapTarget = makeSshTarget(

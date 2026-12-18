@@ -73,12 +73,9 @@ export function parseOptionsString(
     const position = idx + 1;
     const isBracketed = token.startsWith('[') && token.endsWith(']');
     const required = !isBracketed;
-    const variadic = token.includes('...');
-    const cleanName = token
-      .replace(/^\[/, '')
-      .replace(/\]$/, '')
-      .replace(/\.\.\.$/, '')
-      .trim();
+    const unwrapped = token.replace(/^\[/, '').replace(/\]$/, '');
+    const variadic = unwrapped.endsWith('...');
+    const cleanName = unwrapped.replace(/\.\.\.$/, '').trim();
 
     const typeOverride =
       override?.argPositionTypeOverrides?.[position] ??

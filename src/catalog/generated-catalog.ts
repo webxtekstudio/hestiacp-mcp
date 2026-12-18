@@ -6,7 +6,7 @@ import type { CommandCatalog } from './types.js';
 export const GENERATED_CATALOG: CommandCatalog = {
   "metadata": {
     "verifiedHestiaVersion": "1.10.11",
-    "generatedAt": "2026-12-18T08:59:06.455Z",
+    "generatedAt": "2026-12-18T09:22:17.458Z",
     "commandCount": 528
   },
   "commands": [
@@ -6732,12 +6732,11 @@ export const GENERATED_CATALOG: CommandCatalog = {
           "name": "ID[,ID...]|bounces|all",
           "position": 1,
           "required": false,
-          "variadic": true,
           "type": "textSafe"
         }
       ],
       "minArgs": 0,
-      "maxArgs": null,
+      "maxArgs": 1,
       "supportsJson": false,
       "longRunning": false
     },

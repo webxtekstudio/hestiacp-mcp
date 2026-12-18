@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.3.7] - 2026-12-18
+
+### Security & Fixes
+- **RBAC Scope Enforcement on Global Read Commands (`src/security/policy.ts`):** Added `v-list-sys-inventory`, `v-list-sys-mail-queue`, `v-list-sys-users`, and `v-list-web-domain-backendtpl-all` to `GLOBAL_SCOPED_READ_DENY_COMMANDS` so targets with user or domain RBAC scope restrictions fail closed with `SCOPE_DENIED`.
+- **Narrower Remote Binary Drift Filter (`src/tools/useful-tools/detect.ts`):** Restricted exclusion in `/usr/local/hestia/bin` detection strictly to `*.original` backups and `*.d` helper directories so unexpected scripts (such as `v-*.sh` or `v-*_*`) remain visible in `hestia_upgrade_check`.
+- **Single-Argument Arity for `v-delete-sys-mail-queue` (`scripts/generate-catalog.ts`, `src/catalog/generated-catalog.ts`):** Only mark an option token variadic when the unwrapped token ends with `...`, fixing `v-delete-sys-mail-queue` (`[ID[,ID...]|bounces|all]`) to enforce `maxArgs: 1` while preserving genuinely variadic commands.
+
 ## [1.3.6] - 2026-12-18
 
 ### Added

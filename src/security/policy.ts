@@ -129,6 +129,10 @@ const OPTIONAL_USER_GLOBAL_MUTATION_COMMANDS = new Set<string>([
 const GLOBAL_SCOPED_READ_DENY_COMMANDS = new Set<string>([
   'v-search-object',
   'v-list-users-stats',
+  'v-list-sys-inventory',
+  'v-list-sys-mail-queue',
+  'v-list-sys-users',
+  'v-list-web-domain-backendtpl-all',
 ]);
 
 const DOMAIN_SCOPED_READ_DENY_COMMANDS = new Set<string>([
