@@ -1,4 +1,4 @@
-<!-- hestiacp-knowledge: scope=core verified_hestia=1.10.10 -->
+<!-- hestiacp-knowledge: scope=core verified_hestia=1.10.11 -->
 # HestiaCP & Debian 12 System Paths Map
 
 This reference document maps the verified system paths for HestiaCP running on Debian 12. It serves as the primary source of truth for all diagnostic and configuration tasks.
@@ -46,7 +46,7 @@ This reference document maps the verified system paths for HestiaCP running on D
 | **Nginx Error Log** | `/var/log/nginx/error.log` | Global Nginx errors (Requires Root) |
 | **Apache Config** | `/etc/apache2/apache2.conf` | Global Backend configuration |
 | **Apache Error Log** | `/var/log/apache2/error.log` | Global Apache errors |
-| **PHP-FPM Configs** | `/etc/php/[VER]/fpm/php-fpm.conf` | Service config (e.g., 8.2, 8.3, 8.4; HestiaCP 1.10.10 supports up to 8.6) |
+| **PHP-FPM Configs** | `/etc/php/[VER]/fpm/php-fpm.conf` | Service config (e.g., 8.2, 8.3, 8.4; HestiaCP 1.10.11 supports up to 8.6 with per-pool OPcache isolation) |
 | **PHP-FPM Pools** | `/etc/php/[VER]/fpm/pool.d/[DOMAIN].conf` | **CRITICAL:** Per-domain performance config (PM, Children) |
 | **PHP Templates** | `/usr/local/hestia/data/templates/web/php-fpm/` | Hestia templates for generating pools |
 | **PHP-FPM INI** | `/etc/php/[VER]/fpm/php.ini` | Web PHP configuration |

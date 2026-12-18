@@ -5,9 +5,9 @@ import type { CommandCatalog } from './types.js';
 
 export const GENERATED_CATALOG: CommandCatalog = {
   "metadata": {
-    "verifiedHestiaVersion": "1.10.10",
-    "generatedAt": "2026-12-03T00:54:40.649Z",
-    "commandCount": 526
+    "verifiedHestiaVersion": "1.10.11",
+    "generatedAt": "2026-12-18T08:59:06.455Z",
+    "commandCount": 528
   },
   "commands": [
     {
@@ -2280,17 +2280,23 @@ export const GENERATED_CATALOG: CommandCatalog = {
       "domain": "users",
       "risk": "write",
       "summary": "add wp-cli for a user",
-      "rawOptions": "USER",
+      "rawOptions": "USER [UPDATE]",
       "args": [
         {
           "name": "USER",
           "position": 1,
           "required": true,
           "type": "user"
+        },
+        {
+          "name": "UPDATE",
+          "position": 2,
+          "required": false,
+          "type": "textSafe"
         }
       ],
       "minArgs": 1,
-      "maxArgs": 1,
+      "maxArgs": 2,
       "supportsJson": false,
       "longRunning": true
     },
@@ -6720,10 +6726,18 @@ export const GENERATED_CATALOG: CommandCatalog = {
       "domain": "system",
       "risk": "system",
       "summary": "delete exim mail queue",
-      "rawOptions": "none",
-      "args": [],
+      "rawOptions": "[ID[,ID...]|bounces|all]",
+      "args": [
+        {
+          "name": "ID[,ID...]|bounces|all",
+          "position": 1,
+          "required": false,
+          "variadic": true,
+          "type": "textSafe"
+        }
+      ],
       "minArgs": 0,
-      "maxArgs": 0,
+      "maxArgs": null,
       "supportsJson": false,
       "longRunning": false
     },
@@ -9412,6 +9426,25 @@ export const GENERATED_CATALOG: CommandCatalog = {
       "longRunning": false
     },
     {
+      "name": "v-list-sys-inventory",
+      "domain": "system",
+      "risk": "read",
+      "summary": "list all users with their web, mail and dns domains and databases",
+      "rawOptions": "[FORMAT]",
+      "args": [
+        {
+          "name": "FORMAT",
+          "position": 1,
+          "required": false,
+          "type": "format"
+        }
+      ],
+      "minArgs": 0,
+      "maxArgs": 1,
+      "supportsJson": true,
+      "longRunning": false
+    },
+    {
       "name": "v-list-sys-ip",
       "domain": "system",
       "risk": "read",
@@ -9479,6 +9512,25 @@ export const GENERATED_CATALOG: CommandCatalog = {
       "domain": "system",
       "risk": "read",
       "summary": "list dnsbl config parameters",
+      "rawOptions": "[FORMAT]",
+      "args": [
+        {
+          "name": "FORMAT",
+          "position": 1,
+          "required": false,
+          "type": "format"
+        }
+      ],
+      "minArgs": 0,
+      "maxArgs": 1,
+      "supportsJson": true,
+      "longRunning": false
+    },
+    {
+      "name": "v-list-sys-mail-queue",
+      "domain": "system",
+      "risk": "read",
+      "summary": "list exim mail queue",
       "rawOptions": "[FORMAT]",
       "args": [
         {

@@ -12,15 +12,15 @@ import {
 } from '../src/catalog/query.js';
 import { COMMAND_DOMAINS, RISK_CLASSES } from '../src/catalog/types.js';
 
-describe('HestiaCP 1.10.10 command catalog', () => {
-  it('contains 526 unique commands verified against 1.10.10', () => {
+describe('HestiaCP 1.10.11 command catalog', () => {
+  it('contains 528 unique commands verified against 1.10.11', () => {
     const metadata = getCatalogMetadata();
-    expect(metadata.verifiedHestiaVersion).toBe('1.10.10');
-    expect(metadata.commandCount).toBe(526);
-    expect(GENERATED_CATALOG.commands).toHaveLength(526);
+    expect(metadata.verifiedHestiaVersion).toBe('1.10.11');
+    expect(metadata.commandCount).toBe(528);
+    expect(GENERATED_CATALOG.commands).toHaveLength(528);
 
     const uniqueNames = new Set(GENERATED_CATALOG.commands.map((cmd) => cmd.name));
-    expect(uniqueNames.size).toBe(526);
+    expect(uniqueNames.size).toBe(528);
   });
 
   it('covers all 13 domains and 5 risk classes with consistent stats', () => {
@@ -31,8 +31,8 @@ describe('HestiaCP 1.10.10 command catalog', () => {
     const domainTotal = Object.values(stats.byDomain).reduce((sum, count) => sum + count, 0);
     const riskTotal = Object.values(stats.byRisk).reduce((sum, count) => sum + count, 0);
 
-    expect(domainTotal).toBe(526);
-    expect(riskTotal).toBe(526);
+    expect(domainTotal).toBe(528);
+    expect(riskTotal).toBe(528);
     for (const domain of COMMAND_DOMAINS) {
       expect(stats.byDomain[domain]).toBeGreaterThan(0);
     }

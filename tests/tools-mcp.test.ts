@@ -336,8 +336,8 @@ describe('HestiaCP MCP server and tools', () => {
       catalog: { total: number; verifiedHestiaVersion: string };
       defaultPolicy: { allowWrite: boolean; allowDestructive: boolean; allowSystem: boolean };
     };
-    expect(capsData.catalog.total).toBe(526);
-    expect(capsData.catalog.verifiedHestiaVersion).toBe('1.10.10');
+    expect(capsData.catalog.total).toBe(528);
+    expect(capsData.catalog.verifiedHestiaVersion).toBe('1.10.11');
     expect(capsData.defaultPolicy.allowWrite).toBe(false);
     expect(capsData.defaultPolicy.allowDestructive).toBe(false);
     expect(capsData.defaultPolicy.allowSystem).toBe(false);

@@ -206,7 +206,7 @@ export function registerMetaTools(
     {
       title: 'Search HestiaCP Commands',
       description:
-        `Search the 526-command HestiaCP ${VERIFIED_HESTIA_VERSION} catalog by keyword, domain, or risk class to discover available operations and argument shapes.`,
+        `Search the 528-command HestiaCP ${VERIFIED_HESTIA_VERSION} catalog by keyword, domain, or risk class to discover available operations and argument shapes.`,
       inputSchema: SearchCommandsInputSchema,
       outputSchema: TOOL_OUTPUT_SCHEMAS.hestia_search_commands,
       annotations: META_READ_ANNOTATIONS,

@@ -28,6 +28,8 @@ const CORE_HESTIA_READ_COMMANDS: readonly {
   readonly argsMode: ReadCommandArgsMode;
 }[] = [
   { name: 'v-list-sys-info', argsMode: 'json' },
+  { name: 'v-list-sys-inventory', argsMode: 'json' },
+  { name: 'v-list-sys-mail-queue', argsMode: 'json' },
   { name: 'v-list-sys-services', argsMode: 'json' },
   { name: 'v-list-sys-config', argsMode: 'json' },
   { name: 'v-list-sys-ips', argsMode: 'json' },
@@ -420,6 +422,10 @@ export function generateLiteralSudoers(options: GenerateLiteralSudoersOptions = 
   for (const spec of READONLY_TOOLKIT_LITERALS) {
     lines.push(ruleLine(user, `${binDir}/${spec}`, !profile.toolkit.installed));
   }
+  lines.push(
+    ruleLine(user, `${headBin} -c 4096 -- /var/log/hestia/hestia-tools-version-hold.state`),
+    ruleLine(user, `${headBin} -c 8192 -- /var/log/hestia/backup-verify.status`),
+  );
 
   lines.push(
     '',

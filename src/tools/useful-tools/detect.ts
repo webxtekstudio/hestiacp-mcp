@@ -125,7 +125,7 @@ export async function detectToolkitCapabilities(options: {
       ? binResult.stdout
           .split(/\r?\n/)
           .map((line) => line.trim())
-          .filter((line) => line.startsWith('v-'))
+          .filter((line) => /^v-[a-z0-9-]+$/i.test(line))
       : [];
     const binSet = new Set(allRemoteBinaries);
 

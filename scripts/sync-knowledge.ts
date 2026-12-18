@@ -112,7 +112,7 @@ function runSync(sourceDir: string, targetDir: string): void {
     const metaMatch = lines[0]?.trim().match(METADATA_LINE_REGEX);
     const scope: 'core' | 'toolkit' =
       metaMatch?.[1] === 'toolkit' ? 'toolkit' : 'core';
-    const verifiedHestia = metaMatch?.[2] ?? '1.10.10';
+    const verifiedHestia = metaMatch?.[2] ?? '1.10.11';
 
     const topic = filename.replace(/\.md$/i, '').toLowerCase();
     const title = extractTitle(normalized, topic);
@@ -135,7 +135,7 @@ function runSync(sourceDir: string, targetDir: string): void {
 
   const manifest: KnowledgeManifest = {
     schemaVersion: 1,
-    verifiedHestiaVersion: '1.10.10',
+    verifiedHestiaVersion: '1.10.11',
     entries,
   };
 

@@ -413,10 +413,10 @@ async function runStubFixtureChecks(options) {
       "cat > /usr/local/hestia/bin/v-list-sys-config <<'EOF_SYS_CFG'",
       '#!/bin/sh',
       'if [ "${1:-}" = "json" ]; then',
-      '  printf \'%s\\n\' \'{"config":{"VERSION":"1.10.10","WEB_SYSTEM":"nginx","MAIL_SYSTEM":"exim4","DB_SYSTEM":"mysql"}}\'',
+      '  printf \'%s\\n\' \'{"config":{"VERSION":"1.10.11","WEB_SYSTEM":"nginx","MAIL_SYSTEM":"exim4","DB_SYSTEM":"mysql"}}\'',
       '  exit 0',
       'fi',
-      'printf \'%s\\n\' "VERSION=\'1.10.10\'"',
+      'printf \'%s\\n\' "VERSION=\'1.10.11\'"',
       'EOF_SYS_CFG',
       "cat > /usr/local/hestia/bin/v-list-users <<'EOF_USERS'",
       '#!/bin/sh',
@@ -483,7 +483,7 @@ async function runStubFixtureChecks(options) {
       sshExecMode: 'sudo',
       strictHostKeyChecking: 'yes',
       binDir: '/usr/local/hestia/bin',
-      expectedVersion: '1.10.10',
+      expectedVersion: '1.10.11',
       policy: {
         allowWrite: false,
         allowDestructive: false,
@@ -508,7 +508,7 @@ async function runStubFixtureChecks(options) {
     assert(sysCfgResult.ok === true, `stub-fixture: sudo v-list-sys-config failed: ${sysCfgResult.stderr}`);
     assert(sysCfgResult.exitCode === 0, `stub-fixture: expected exit 0, got ${sysCfgResult.exitCode}`);
     assert(
-      sysCfgResult.parsedJson?.config?.VERSION === '1.10.10',
+      sysCfgResult.parsedJson?.config?.VERSION === '1.10.11',
       'stub-fixture: v-list-sys-config parsedJson.config.VERSION mismatch',
     );
 

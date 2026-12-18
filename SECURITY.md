@@ -2,7 +2,7 @@
 
 ## Threat Model & Design Principles
 
-`hestiacp-mcp` (`v1.3.5`) is designed to mediate administrative access to HestiaCP servers from MCP clients over `stdio` (and optional authenticated local Streamable HTTP) without exposing unrestricted shell execution or secret material.
+`hestiacp-mcp` (`v1.3.6`) is designed to mediate administrative access to HestiaCP servers from MCP clients over `stdio` (and optional authenticated local Streamable HTTP) without exposing unrestricted shell execution or secret material.
 
 ### 1. Fail-Closed Execution Policy
 
@@ -15,7 +15,7 @@
 
 ### 2. Command, Argument, Overlay & Toolkit Hardening
 
-- **Catalog-bound dispatch:** Every core command must exist in the 526-command catalog verified against HestiaCP `1.10.10`.
+- **Catalog-bound dispatch:** Every core command must exist in the 528-command catalog verified against HestiaCP `1.10.11`.
 - **No shell interpolation:**
   - API transport issues direct `POST <apiUrl>/api/` requests via `fetch` with `redirect: 'error'` and an `AbortController` timeout.
   - SSH transport spawns `ssh` via `execFile` with `shell: false`, `--` option termination, `BatchMode=yes`, `StrictHostKeyChecking=yes` (default), optional `known_hosts` pinning (rejecting whitespace, quotes, and `%` tokens), and POSIX single-quoted arguments.
@@ -42,7 +42,7 @@
 
 ### 4. Version Drift Guard
 
-- Every execution pipeline tracks the expected HestiaCP version (`1.10.10` by default).
+- Every execution pipeline tracks the expected HestiaCP version (`1.10.11` by default).
 - When a detected panel version differs from the expected version, read operations attach a version drift warning banner, and non-read operations are blocked (`UNVERIFIED_VERSION`) unless `HESTIACP_ALLOW_UNVERIFIED_VERSION=true`. When version probing is unavailable (`null`), drift cannot be determined and operations fall back to configured policy flags.
 
 ### 5. Target Scope & RBAC Guardrails

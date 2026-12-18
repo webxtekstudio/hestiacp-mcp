@@ -10,7 +10,7 @@
       "knownHostsPath": "/etc/hestiacp-mcp/known_hosts",
       "sshExecMode": "sudo",
       "strictHostKeyChecking": "yes",
-      "expectedVersion": "1.10.10",
+      "expectedVersion": "1.10.11",
       "policy": {
         "mode": "basic",
         "allowWrite": false,
@@ -28,7 +28,7 @@
       "apiUrl": "https://panel.example.com:8083",
       "accessKeyEnv": "STAGING_HESTIA_ACCESS_KEY",
       "secretKeyEnv": "STAGING_HESTIA_SECRET_KEY",
-      "expectedVersion": "1.10.10",
+      "expectedVersion": "1.10.11",
       "policy": {
         "mode": "medium",
         "allowWrite": true,

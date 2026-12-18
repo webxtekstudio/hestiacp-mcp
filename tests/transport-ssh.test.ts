@@ -1510,5 +1510,14 @@ describe('transport/ssh-transport', () => {
     const ver = await transport.detectVersion();
     expect(ver).toBe('1.10.10');
     expect(seenCommands[0]).toContain("sudo -n '/usr/local/hestia/bin'/v-list-sys-info json");
+
+    const holdSudo = buildStaticHealthCheckCommand('toolkit_version_hold', 'sudo');
+    expect(holdSudo.command).toBe(
+      'sudo -n /usr/bin/head -c 4096 -- /var/log/hestia/hestia-tools-version-hold.state 2>/dev/null || true',
+    );
+    const bkpVerifySudo = buildStaticHealthCheckCommand('toolkit_backup_verify_status', 'sudo');
+    expect(bkpVerifySudo.command).toBe(
+      'sudo -n /usr/bin/head -c 8192 -- /var/log/hestia/backup-verify.status 2>/dev/null || true',
+    );
   });
 });

@@ -22,6 +22,8 @@
 
 # Core HestiaCP read-only CLI commands
 hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-sys-info json
+hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-sys-inventory json
+hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-sys-mail-queue json
 hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-sys-services json
 hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-sys-config json
 hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-sys-ips json
@@ -76,6 +78,8 @@ hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-list-user-backup-exclusi
 # hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-restic-manager --status
 # hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-harden-server --status
 # hestia-mcp ALL=(root) NOPASSWD: /usr/local/hestia/bin/v-prune-backups --dry-run
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/head -c 4096 -- /var/log/hestia/hestia-tools-version-hold.state
+hestia-mcp ALL=(root) NOPASSWD: /usr/bin/head -c 8192 -- /var/log/hestia/backup-verify.status
 
 # Read-only Exim queue inspection
 hestia-mcp ALL=(root) NOPASSWD: /usr/sbin/exim -bpc

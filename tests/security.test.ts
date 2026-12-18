@@ -517,7 +517,7 @@ describe('security/policy', () => {
     expect(empty.defaultPolicy.allowSystem).toBe(false);
     expect(empty.defaultPolicy.allowUnverifiedVersion).toBe(false);
     expect(empty.defaultPolicy.allowInsecureHttp).toBe(false);
-    expect(empty.expectedVersion).toBe('1.10.10');
+    expect(empty.expectedVersion).toBe('1.10.11');
 
     const sshLoaded = loadEnvConfig({
       HESTIACP_SSH_HOST: 'panel.example.test',

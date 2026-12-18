@@ -107,7 +107,7 @@ export interface RunDoctorCliOptions {
   readonly platform?: NodeJS.Platform;
 }
 
-const EXPECTED_CATALOG_COMMAND_COUNT = 526;
+const EXPECTED_CATALOG_COMMAND_COUNT = 528;
 const EXPECTED_BUNDLED_KNOWLEDGE_COUNT = 16;
 const POSIX_GROUP_WORLD_WRITE_MASK = 0o022;
 const POSIX_GROUP_WORLD_ANY_MASK = 0o077;
@@ -1120,7 +1120,7 @@ export async function runDoctorCli(options: RunDoctorCliOptions): Promise<number
       : `Node.js v${nodeVersion} is below required >=22.0.0.`,
   });
 
-  // 2. Bundled catalog check (526 commands)
+  // 2. Bundled catalog check (528 commands)
   let catalogOk = false;
   try {
     const catalogStats = getCatalogStats();

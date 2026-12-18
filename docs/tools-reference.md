@@ -33,7 +33,7 @@ Note: `overlay` registers up to `3` additional tools (`hestia_list_overlay_comma
 - **Backups (6):** `hestia_list_backups`, `hestia_list_restic_backups`, `hestia_list_restic_files`, `hestia_list_backup_exclusions`, `hestia_list_backup_hosts` (`v-list-backup-host`), `hestia_list_backup_hosts_restic` (`v-list-backup-host-restic`)
 
 **Catalog & Runtime Meta-Tools (`5` read always registered; `hestia_manage_toolsets` in dynamic mode; `3` mutation runners opt-in):**
-- `hestia_search_commands`: Search the 526-command HestiaCP catalog by keyword, domain, risk class, or blocked status.
+- `hestia_search_commands`: Search the 528-command HestiaCP catalog by keyword, domain, risk class, or blocked status.
 - `hestia_describe_command`: Inspect exact positional arguments, types, JSON support, long-running flag, risk class, and policy executability.
 - `hestia_run_read`: Execute any `read`-classified catalog command with strict argument validation and redaction.
 - `hestia_run_batch_read`: Execute up to `10` `read`-classified catalog commands sequentially in one MCP turn with fail-closed prechecks and redaction.
@@ -167,7 +167,7 @@ Registered **only** when `HESTIACP_OVERLAY_DIR` defines at least one custom comm
 
 ### Permanently Blocked Commands (`BLOCKED_COMMAND`)
 
-The following internal, authentication-probing, arbitrary-execution, and raw filesystem HestiaCP helpers (`14` classified `blocked` in the generated 526-command catalog, `15` enforced unconditionally in `BLOCKED_COMMANDS` at runtime) are permanently blocked and can never be executed through any curated or `hestia_run_*` tool:
+The following internal, authentication-probing, arbitrary-execution, and raw filesystem HestiaCP helpers (`14` classified `blocked` in the generated 528-command catalog, `15` enforced unconditionally in `BLOCKED_COMMANDS` at runtime) are permanently blocked and can never be executed through any curated or `hestia_run_*` tool:
 
 - `v-make-tmp-file`: Internal API temporary file helper
 - `v-get-user-salt`: Internal password salt lookup helper

@@ -21,7 +21,7 @@ npx @webxtekstudio/hestiacp-mcp doctor --probe --security
 
 ### `UNVERIFIED_VERSION`
 
-- **Cause:** A mutating command (`write`, `system`, or `destructive`) was blocked because the target's detected HestiaCP version could not be read or differs from `HESTIACP_EXPECTED_VERSION` (default `1.10.10`). Read-only operations still succeed.
+- **Cause:** A mutating command (`write`, `system`, or `destructive`) was blocked because the target's detected HestiaCP version could not be read or differs from `HESTIACP_EXPECTED_VERSION` (default `1.10.11`). Read-only operations still succeed.
 - **Resolution:**
   1. Run `hestiacp-mcp doctor --probe` to inspect `detectedVersion` vs `expectedVersion`.
   2. If your server runs another HestiaCP version, set `HESTIACP_EXPECTED_VERSION=<version>` (or per-target `expectedVersion` in `servers.json`).

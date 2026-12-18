@@ -55,7 +55,7 @@ function createMockTransport(options: {
     kind: target.transport,
     targetId: target.id,
     async detectVersion(): Promise<string | null> {
-      return options.detectedVersion === undefined ? '1.10.10' : options.detectedVersion;
+      return options.detectedVersion === undefined ? '1.10.11' : options.detectedVersion;
     },
     async getPlatformProfile() {
       const profile = createDefaultPlatformProfile();

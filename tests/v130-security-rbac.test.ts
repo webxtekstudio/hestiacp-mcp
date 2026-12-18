@@ -77,7 +77,7 @@ function makeSshTarget(overrides: Partial<SshTargetConfig> = {}): SshTargetConfi
     sshExecMode: 'sudo',
     strictHostKeyChecking: 'yes',
     binDir: '/usr/local/hestia/bin',
-    expectedVersion: '1.10.10',
+    expectedVersion: '1.10.11',
     policy: makePolicy(),
     ...overrides,
   };
@@ -160,7 +160,7 @@ describe('v1.3.0 security, RBAC scoping, resilience, and fuzz checks', () => {
         apiUrl: 'https://panel.example.test:8083',
         accessKey: 'AK_EXEC_SECRET_999',
         secretKey: 'SK_EXEC_SECRET_888',
-        expectedVersion: '1.10.10',
+        expectedVersion: '1.10.11',
         policy: makePolicy({ allowWrite: true }),
       };
       const registry = TargetRegistry.fromTargets(target.policy, [target]);
@@ -170,7 +170,7 @@ describe('v1.3.0 security, RBAC scoping, resilience, and fuzz checks', () => {
         kind: 'api',
         targetId: target.id,
         async detectVersion() {
-          return '1.10.10';
+          return '1.10.11';
         },
         async execute(req): Promise<ExecutionResult> {
           if (mode === 'throw') {
@@ -346,7 +346,7 @@ describe('v1.3.0 security, RBAC scoping, resilience, and fuzz checks', () => {
           target,
           commandName: 'v-list-web-domain',
           rawArgs: ['alice', 'example.com', 'json'],
-          detectedVersion: '1.10.10',
+          detectedVersion: '1.10.11',
         }).allowed,
       ).toBe(true);
 
@@ -356,7 +356,7 @@ describe('v1.3.0 security, RBAC scoping, resilience, and fuzz checks', () => {
           target,
           commandName: 'v-list-web-domain',
           rawArgs: ['alice', 'app.tenant.test', 'json'],
-          detectedVersion: '1.10.10',
+          detectedVersion: '1.10.11',
         }).allowed,
       ).toBe(true);
 
@@ -366,7 +366,7 @@ describe('v1.3.0 security, RBAC scoping, resilience, and fuzz checks', () => {
           target,
           commandName: 'v-add-mail-account',
           rawArgs: ['alice', 'example.com', 'support', 'MailPass!123'],
-          detectedVersion: '1.10.10',
+          detectedVersion: '1.10.11',
         }).allowed,
       ).toBe(true);
 
@@ -376,7 +376,7 @@ describe('v1.3.0 security, RBAC scoping, resilience, and fuzz checks', () => {
           target,
           commandName: 'v-change-web-domain-ip',
           rawArgs: ['alice', 'example.com', '203.0.113.10'],
-          detectedVersion: '1.10.10',
+          detectedVersion: '1.10.11',
         }).allowed,
       ).toBe(true);
 
@@ -385,7 +385,7 @@ describe('v1.3.0 security, RBAC scoping, resilience, and fuzz checks', () => {
         target,
         commandName: 'v-list-web-domains',
         rawArgs: ['dave', 'json'],
-        detectedVersion: '1.10.10',
+        detectedVersion: '1.10.11',
       });
       expect(badUser).toMatchObject({
         allowed: false,
@@ -397,7 +397,7 @@ describe('v1.3.0 security, RBAC scoping, resilience, and fuzz checks', () => {
         target,
         commandName: 'v-list-web-domains',
         rawArgs: ['charlie', 'json'],
-        detectedVersion: '1.10.10',
+        detectedVersion: '1.10.11',
       });
       expect(deniedUser).toMatchObject({
         allowed: false,
@@ -409,7 +409,7 @@ describe('v1.3.0 security, RBAC scoping, resilience, and fuzz checks', () => {
         target,
         commandName: 'v-list-web-domain',
         rawArgs: ['alice', 'other.example.org', 'json'],
-        detectedVersion: '1.10.10',
+        detectedVersion: '1.10.11',
       });
       expect(badDomain).toMatchObject({
         allowed: false,
@@ -422,7 +422,7 @@ describe('v1.3.0 security, RBAC scoping, resilience, and fuzz checks', () => {
           target,
           commandName: 'v-list-user',
           rawArgs: ['admin', 'json'],
-          detectedVersion: '1.10.10',
+          detectedVersion: '1.10.11',
         }).allowed,
       ).toBe(true);
 
@@ -430,7 +430,7 @@ describe('v1.3.0 security, RBAC scoping, resilience, and fuzz checks', () => {
         target,
         commandName: 'v-change-user-password',
         rawArgs: ['admin', 'NewAdminPass!99'],
-        detectedVersion: '1.10.10',
+        detectedVersion: '1.10.11',
       });
       expect(adminMutation).toMatchObject({
         allowed: false,
@@ -445,7 +445,7 @@ describe('v1.3.0 security, RBAC scoping, resilience, and fuzz checks', () => {
           kind: 'ssh',
           targetId: target.id,
           async detectVersion() {
-            return '1.10.10';
+            return '1.10.11';
           },
           async execute(): Promise<ExecutionResult> {
             throw new Error('should not execute');

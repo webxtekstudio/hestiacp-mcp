@@ -88,7 +88,7 @@
   <!-- Stage 3 -->
   <rect x="321" y="352" width="288" height="82" rx="4" fill="#0d160f" stroke="#1b4d54" stroke-width="1.25"/>
   <rect x="321" y="352" width="4" height="82" rx="2" fill="#5cf6ff"/>
-  <text x="335" y="374" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="bold" fill="#f2f7f3">3. 526-Cmd Catalog &amp; Intelligence</text>
+  <text x="335" y="374" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="bold" fill="#f2f7f3">3. 528-Cmd Catalog &amp; Intelligence</text>
   <text x="335" y="395" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#95a89a">5-distro host profile, Hardening HX-* advisor</text>
   <text x="335" y="415" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="10.5" fill="#5cf6ff">16 Guides + 3 sandboxed ui:// MCP Apps</text>
 
@@ -132,8 +132,8 @@
   <!-- Card 4A -->
   <rect x="934" y="148" width="202" height="82" rx="4" fill="#0b130d" stroke="#245c31" stroke-width="1.25"/>
   <text x="946" y="170" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="bold" fill="#f2f7f3">HestiaCP v-* CLI</text>
-  <text x="946" y="191" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#95a89a">526 commands / 13 domains</text>
-  <text x="946" y="211" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="10.5" fill="#54ff8a">HestiaCP 1.10.10</text>
+  <text x="946" y="191" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#95a89a">528 commands / 13 domains</text>
+  <text x="946" y="211" font-family="'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace" font-size="10.5" fill="#54ff8a">HestiaCP 1.10.11</text>
 
   <!-- Card 4B -->
   <rect x="934" y="250" width="202" height="82" rx="4" fill="#0b130d" stroke="#1b4d54" stroke-width="1.25"/>

@@ -1630,7 +1630,7 @@ describe('security hardening regressions', () => {
     walk(srcDir);
 
     const filesWithLiteralVersion = tsFiles
-      .filter((file) => readFileSync(file, 'utf8').includes('1.10.10'))
+      .filter((file) => readFileSync(file, 'utf8').includes('1.10.11'))
       .map((file) => path.relative(srcDir, file).replaceAll('\\', '/'));
 
     expect(filesWithLiteralVersion).toEqual(['catalog/generated-catalog.ts']);

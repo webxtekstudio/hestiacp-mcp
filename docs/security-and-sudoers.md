@@ -34,7 +34,7 @@
 
 Prefer `HESTIACP_SSH_EXEC_MODE=sudo` with a dedicated unprivileged OS account (`hestia-mcp`) instead of direct `root` SSH login.
 
-Ubuntu 22.04 ships `sudo 1.9.9` (no PCRE regex support) and Ubuntu 26.04 ships `sudo-rs` (rejects regexes, mid-argument wildcards, and `Defaults !requiretty`). To ensure portability across all 5 official HestiaCP 1.10.10 distributions, `hestiacp-mcp` uses **100% literal sudoers rules** (see [Platform Compatibility Matrix](./platform-compatibility.md)):
+Ubuntu 22.04 ships `sudo 1.9.9` (no PCRE regex support) and Ubuntu 26.04 ships `sudo-rs` (rejects regexes, mid-argument wildcards, and `Defaults !requiretty`). To ensure portability across all 5 official HestiaCP 1.10.11 distributions, `hestiacp-mcp` uses **100% literal sudoers rules** (see [Platform Compatibility Matrix](./platform-compatibility.md)):
 
 - **Generate per host and mode:** Run `hestiacp-mcp doctor --print-sudoers --probe --mode <basic|medium|pro|ultra>` (optionally `--target <id>`, `--user <name>`, `--include-mutations`, `--include-write`, `--include-toolkit-ops`, `--include-overlay`, or `--json`). `--mode basic` emits read-only rules, `--mode medium` enables `--include-write`, and `--mode pro` / `--mode ultra` enable `--include-write`, `--include-mutations`, and `--include-toolkit-ops`. The generator tailors rules to detected binaries, web/mail/DB/FTP stack, PHP-FPM versions, companion toolkit presence, and optional `HESTIACP_OVERLAY_DIR` entries.
 - **Reference drop-in:** [`examples/sudoers.hestiacp-mcp.example`](../examples/sudoers.hestiacp-mcp.example) is generated for a reference Debian 12 HestiaCP stack.

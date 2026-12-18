@@ -262,10 +262,17 @@ describe('hestiacp-toolkit integration & upgrade assistant', () => {
 
   it('detects upgrade hold state, uncataloged binaries, and runs post-upgrade checks', async () => {
     const { client } = await setupSsh({
-      binaries: ['v-list-users', 'v-new-upstream-cmd', 'v-harden-server', 'v-verify-backups'],
-      version: '1.10.11',
+      binaries: [
+        'v-list-users',
+        'v-new-upstream-cmd',
+        'v-backup-user.original',
+        'v-github-mirror.d',
+        'v-harden-server',
+        'v-verify-backups',
+      ],
+      version: '1.10.12',
       holdState:
-        'held_version=1.10.11\nsupported_version=1.10.10\nheld_at=2026-12-03T00:00:00Z\n',
+        'held_version=1.10.12\nsupported_version=1.10.11\nheld_at=2026-12-18T00:00:00Z\n',
     });
 
     const upgradeCheck = await client.callTool({ name: 'hestia_upgrade_check', arguments: {} });
@@ -278,7 +285,7 @@ describe('hestiacp-toolkit integration & upgrade assistant', () => {
     };
     expect(checkData.versionMatch).toBe(false);
     expect(checkData.toolkitHoldState.held).toBe(true);
-    expect(checkData.toolkitHoldState.heldVersion).toBe('1.10.11');
+    expect(checkData.toolkitHoldState.heldVersion).toBe('1.10.12');
     expect(checkData.catalogDiff.addedRemoteCommands).toEqual(['v-new-upstream-cmd']);
     expect(checkData.recommendedOperatorActions.length).toBeGreaterThan(0);
 

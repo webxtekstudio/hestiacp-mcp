@@ -25,7 +25,7 @@ function makePolicy(): TargetPolicy {
   };
 }
 
-function makeSshTarget(id = 'default', expectedVersion = '1.10.10'): SshTargetConfig {
+function makeSshTarget(id = 'default', expectedVersion = '1.10.11'): SshTargetConfig {
   return {
     id,
     transport: 'ssh',
@@ -40,7 +40,7 @@ function makeSshTarget(id = 'default', expectedVersion = '1.10.10'): SshTargetCo
   };
 }
 
-function makeApiTarget(id = 'default', expectedVersion = '1.10.10'): ApiTargetConfig {
+function makeApiTarget(id = 'default', expectedVersion = '1.10.11'): ApiTargetConfig {
   return {
     id,
     transport: 'api',
@@ -70,7 +70,7 @@ describe('serverops read-only tools', () => {
       const cmd = argv[argv.length - 1] ?? '';
       executed.push(cmd);
       if (cmd.includes('hestia.conf') && !cmd.includes('---')) {
-        return { exitCode: 0, stdout: "VERSION='1.10.10'\n", stderr: '' };
+        return { exitCode: 0, stdout: "VERSION='1.10.11'\n", stderr: '' };
       }
       return handler(cmd);
     };
@@ -111,7 +111,7 @@ describe('serverops read-only tools', () => {
           kind: 'api',
           targetId: target.id,
           async detectVersion() {
-            return '1.10.10';
+            return '1.10.11';
           },
           async execute(req: ExecutionRequest): Promise<ExecutionResult> {
             return {
@@ -513,9 +513,9 @@ describe('serverops read-only tools', () => {
   });
 
   it('hestia_fleet_health_matrix probes API and SSH targets concurrently, detects drift, and redacts errors', async () => {
-    const t1 = makeApiTarget('node-api-ok', '1.10.10');
-    const t2 = makeSshTarget('node-ssh-drift', '1.10.10');
-    const t3 = makeApiTarget('node-api-down', '1.10.10');
+    const t1 = makeApiTarget('node-api-ok', '1.10.11');
+    const t2 = makeSshTarget('node-ssh-drift', '1.10.11');
+    const t3 = makeApiTarget('node-api-down', '1.10.11');
     const registry = new TargetRegistry(t1.policy, [t1, t2, t3]);
 
     const executor = createHestiaExecutor({
@@ -526,7 +526,7 @@ describe('serverops read-only tools', () => {
         async detectVersion() {
           if (cfg.id === 'node-ssh-drift') return '1.9.4';
           if (cfg.id === 'node-api-down') return null;
-          return '1.10.10';
+          return '1.10.11';
         },
         async execute(req: ExecutionRequest): Promise<ExecutionResult> {
           if (cfg.id === 'node-api-down') {
@@ -708,7 +708,7 @@ describe('serverops read-only tools', () => {
     }
 
     // Fallback when mock transport only defines probeVhostHttp (no probeVhostHttpBatch)
-    const fallbackTarget = makeSshTarget('fallback-ssh', '1.10.10');
+    const fallbackTarget = makeSshTarget('fallback-ssh', '1.10.11');
     const fallbackRegistry = new TargetRegistry(fallbackTarget.policy, [fallbackTarget]);
     let singleProbeCalled = 0;
     const fallbackExecutor = createHestiaExecutor({
@@ -717,7 +717,7 @@ describe('serverops read-only tools', () => {
         kind: 'ssh',
         targetId: fallbackTarget.id,
         async detectVersion() {
-          return '1.10.10';
+          return '1.10.11';
         },
         async execute() {
           return {
@@ -781,7 +781,7 @@ describe('serverops read-only tools', () => {
   });
 
   it('hestia_fleet_health_matrix uses single batched probeFleetHostSummary on SSH targets and emits progress', async () => {
-    const sshTarget = makeSshTarget('ssh-batched', '1.10.10');
+    const sshTarget = makeSshTarget('ssh-batched', '1.10.11');
     const registry = new TargetRegistry(sshTarget.policy, [sshTarget]);
     const sshCommands: string[] = [];
     const runner: SshCommandRunner = async (_file, args) => {
@@ -794,7 +794,7 @@ describe('serverops read-only tools', () => {
           exitCode: 0,
           stdout: [
             `__FLEET_VER_${nonce}__`,
-            "VERSION='1.10.10'",
+            "VERSION='1.10.11'",
             `__FLEET_SVC_${nonce}__`,
             '{"nginx":{"STATE":"running"},"mariadb":{"STATE":"running"}}',
             `__FLEET_BAN_${nonce}__`,
@@ -805,7 +805,7 @@ describe('serverops read-only tools', () => {
         };
       }
       if (cmd.includes('hestia.conf') && !cmd.includes('---')) {
-        return { exitCode: 0, stdout: "VERSION='1.10.10'\n", stderr: '' };
+        return { exitCode: 0, stdout: "VERSION='1.10.11'\n", stderr: '' };
       }
       return { exitCode: 0, stdout: '{}', stderr: '' };
     };
@@ -855,7 +855,7 @@ describe('serverops read-only tools', () => {
           exitCode: 0,
           stdout: [
             '---VERSION---',
-            "VERSION='1.10.10'",
+            "VERSION='1.10.11'",
             '---RESOURCES---',
             '/dev/sda1 100000 96000 4000 96% /',
             '---MEMORY---',
@@ -949,7 +949,7 @@ describe('serverops read-only tools', () => {
           exitCode: 0,
           stdout: [
             '---VERSION---',
-            "VERSION='1.10.10'",
+            "VERSION='1.10.11'",
             '---SERVICES---',
             JSON.stringify({ nginx: { STATE: 'running' }, mariadb: { STATE: 'running' } }),
             '---SOCKETS---',
@@ -1001,7 +1001,7 @@ describe('serverops read-only tools', () => {
     expect(beforeSnap).toMatchObject({
       schemaVersion: 2,
       scope: 'ssh-full',
-      hestiaVersion: '1.10.10',
+      hestiaVersion: '1.10.11',
       services: { mariadb: 'running', nginx: 'running' },
       fail2banJails: { sshd: 4 },
       rebootRequired: false,
@@ -1212,7 +1212,7 @@ describe('serverops read-only tools', () => {
           exitCode: 0,
           stdout: [
             '---VERSION---',
-            "VERSION='1.10.10'",
+            "VERSION='1.10.11'",
             '---RESOURCES---',
             '/dev/sda1 100000 30000 70000 30% /',
             '---MEMORY---',
@@ -1276,7 +1276,7 @@ describe('serverops read-only tools', () => {
       capturedAt: '2026-12-03T00:00:00.000Z',
       targetId: 'default',
       scope: 'ssh-full',
-      hestiaVersion: '1.10.10',
+      hestiaVersion: '1.10.11',
       services: { nginx: 'running' },
       listeningSockets: [],
       sshd: { permitrootlogin: 'no' },
@@ -1353,7 +1353,7 @@ describe('serverops read-only tools', () => {
 
   it('hestia_host_scorecard respects target.advisor.acceptedChecks via shared Hardening Advisor engine', async () => {
     const target: SshTargetConfig = {
-      ...makeSshTarget('accepted-test', '1.10.10'),
+      ...makeSshTarget('accepted-test', '1.10.11'),
       advisor: {
         acceptedChecks: ['HX-SSH-002'],
       },
@@ -1361,14 +1361,14 @@ describe('serverops read-only tools', () => {
     const runner: SshCommandRunner = async (_file, argv) => {
       const cmd = argv[argv.length - 1] ?? '';
       if (cmd.includes('hestia.conf') && !cmd.includes('---')) {
-        return { exitCode: 0, stdout: "VERSION='1.10.10'\n", stderr: '' };
+        return { exitCode: 0, stdout: "VERSION='1.10.11'\n", stderr: '' };
       }
       if (cmd.includes('---RESOURCES---')) {
         return {
           exitCode: 0,
           stdout: [
             '---VERSION---',
-            "VERSION='1.10.10'",
+            "VERSION='1.10.11'",
             '---RESOURCES---',
             '/dev/sda1 100000 30000 70000 30% /',
             '---MEMORY---',

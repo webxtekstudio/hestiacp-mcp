@@ -2,6 +2,15 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.3.6] - 2026-12-18
+
+### Added
+- **HestiaCP `1.10.11` Catalog & Knowledge Sync (`src/catalog/generated-catalog.ts`, `knowledge/`):** Regenerated the deterministic command catalog to `528` commands verified against HestiaCP `1.10.11` (adding `v-list-sys-inventory` and `v-list-sys-mail-queue`, updating `v-delete-sys-mail-queue` options), added both new read commands to `CORE_HESTIA_READ_COMMANDS` in `src/cli/sudoers.ts`, and synced all 16 bundled `knowledge/*.md` manuals from `hestiacp-toolkit`.
+
+### Fixed
+- **Least-Privilege `sudo` Reads for Toolkit Hold & Backup Verify Status (`src/transport/ssh/command-builders.ts`, `src/cli/sudoers.ts`):** Updated `toolkit_version_hold` (`/var/log/hestia/hestia-tools-version-hold.state`) and `toolkit_backup_verify_status` (`/var/log/hestia/backup-verify.status`) to execute via literal `sudo -n /usr/bin/head -c ...` in SSH `sudo` mode (matching `0750 root:root` `/var/log/hestia` permissions so `hestia_upgrade_check` and `hestia_useful_tools_status` never falsely report `clear` while a version-gate hold is active).
+- **Accurate Remote Binary Drift Filtering (`src/tools/useful-tools/detect.ts`):** Filtered `/usr/local/hestia/bin` entries strictly to `/^v-[a-z0-9-]+$/i` so `*.original` backup snapshots and `*.d` helper directories are no longer reported as uncataloged remote binaries.
+
 ## [1.3.5] - 2026-12-15
 
 ### Security & Fixes

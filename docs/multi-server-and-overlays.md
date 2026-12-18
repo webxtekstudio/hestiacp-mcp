@@ -13,7 +13,7 @@
 | `HESTIACP_TOOLSETS` | `dynamic` (`basic`) / `all` (`medium`+) | Preset (`all`, `minimal`, `ops`, `dynamic`) or comma-separated toolset names |
 | `HESTIACP_DYNAMIC_TOOLSETS` | `false` | Enable runtime toolset toggling via `hestia_manage_toolsets` |
 | `HESTIACP_AUDIT_LOG` | Unset | Optional symlink-safe JSONL audit ledger path (`0600` on POSIX, 10 MiB rotation to `.1`, SHA-256 hash chain) |
-| `HESTIACP_EXPECTED_VERSION` | `1.10.10` | Expected HestiaCP version for drift checks |
+| `HESTIACP_EXPECTED_VERSION` | `1.10.11` | Expected HestiaCP version for drift checks |
 | `HESTIACP_ADVISOR_ACCEPTED_CHECKS` | Unset | Comma-separated accepted hardening check IDs (`HX-<AREA>-<NNN>`, max `100`) |
 | `HESTIACP_HTTP_ENABLED` | `false` | Enable optional Streamable HTTP transport (`--http`) |
 | `HESTIACP_HTTP_HOST` | `127.0.0.1` | Bind address for Streamable HTTP transport |

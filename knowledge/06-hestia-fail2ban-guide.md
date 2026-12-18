@@ -1,4 +1,4 @@
-<!-- hestiacp-knowledge: scope=core verified_hestia=1.10.10 -->
+<!-- hestiacp-knowledge: scope=core verified_hestia=1.10.11 -->
 # HestiaCP Fail2Ban & Firewall Guide
 
 ## 1. Verified System Paths (Consult `01-hestia-system-paths.md`)

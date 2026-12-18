@@ -1,8 +1,8 @@
 # Platform Compatibility Matrix
 
-`@webxtekstudio/hestiacp-mcp` targets the official **HestiaCP 1.10.10** supported Linux distribution matrix and probes each SSH target once per session (10-minute TTL cache, invalidated on SSH transport errors) to adapt binary paths (across 39 resolved system binaries), sudoers compatibility, stack detection (`hestiaStack.mail` / `hestiaStack.db`), and output parsers.
+`@webxtekstudio/hestiacp-mcp` targets the official **HestiaCP 1.10.11** supported Linux distribution matrix and probes each SSH target once per session (10-minute TTL cache, invalidated on SSH transport errors) to adapt binary paths (across 39 resolved system binaries), sudoers compatibility, stack detection (`hestiaStack.mail` / `hestiaStack.db`), and output parsers.
 
-## Official HestiaCP 1.10.10 Matrix
+## Official HestiaCP 1.10.11 Matrix
 
 | Distribution | Version / Codename | Sudo Flavour | PCRE Regex in Sudoers | Coreutils | Firewall Default | Compatibility |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |

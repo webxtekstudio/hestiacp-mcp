@@ -1,4 +1,4 @@
-<!-- hestiacp-knowledge: scope=core verified_hestia=1.10.10 -->
+<!-- hestiacp-knowledge: scope=core verified_hestia=1.10.11 -->
 # PHP-FPM Performance Tuning Guide
 
 ## 1. Verified System Paths (Consult `01-hestia-system-paths.md`)
@@ -74,7 +74,7 @@ If your logs say `server reached pm.max_children setting`, you need more workers
     *   **High Traffic:** 30-50 (Ensure you have RAM! ~60MB per worker)
     *   *Formula:* `(Total RAM - 2GB) / 60MB = Max Total Workers`
 4.  **Test Config and Restart PHP-FPM:**
-    HestiaCP 1.10.10 supports PHP versions up to `8.6` and runs a PHP-FPM configuration test (`php-fpm[VER] -t`) inside `v-restart-web-backend` before restarting so one broken pool does not take down all pools or block other PHP versions.
+    HestiaCP 1.10.11 supports PHP versions up to `8.6`, runs a PHP-FPM configuration test (`php-fpm[VER] -t`) inside `v-restart-web-backend` before restarting, isolates OPcache per pool (`/etc/php/[VER]/fpm/conf.d/99-hestia-opcache-isolation.ini`), sets pool socket ownership to `www-data`, restricts the shared `www` pool (phpMyAdmin/webmail, served via Nginx when present) with `open_basedir` and private `/var/lib/hestiamail/{tmp,sessions}`, requires Apache2 `>= 2.4.63` for `.htaccess` pool pinning, and adds `/etc/systemd/system/apache2.service.d/hestia.conf` (`ProtectHome=no`).
     ```bash
     sudo -n php-fpm[VER] -t && sudo -n systemctl restart php[VER]-fpm
     ```

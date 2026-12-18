@@ -1,4 +1,4 @@
-<!-- hestiacp-knowledge: scope=toolkit verified_hestia=1.10.10 -->
+<!-- hestiacp-knowledge: scope=toolkit verified_hestia=1.10.11 -->
 # HestiaCP Custom Tools - Extended Reference
 
 This document covers custom tools from `hestiacp-toolkit` (installed on some hosts under legacy checkout `/root/hestiacp-useful-tools`) that are deployed alongside HestiaCP (summarized in `01-hestia-system-paths.md` §9). These tools should be registered with `v-log-action` and installed as root-owned (`0755 root:root`) binaries in `/usr/local/hestia/bin/`.

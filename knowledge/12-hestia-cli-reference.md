@@ -1,4 +1,4 @@
-<!-- hestiacp-knowledge: scope=core verified_hestia=1.10.10 -->
+<!-- hestiacp-knowledge: scope=core verified_hestia=1.10.11 -->
 # HestiaCP CLI Commands Reference
 
 ## 1. Verified System Paths (Consult `01-hestia-system-paths.md`)
@@ -11,7 +11,7 @@ Many commands support a `json` argument at the end to output data in JSON format
 **Example:** `sudo -n /usr/local/hestia/bin/v-list-sys-services json`
 
 ## 2. Complete Command List
-This list is synchronized against all 526 core HestiaCP 1.10.10 binaries in `/usr/local/hestia/bin/` plus 18 toolkit commands and hooks marked `**CUSTOM:**`.
+This list is synchronized against all 528 core HestiaCP 1.10.11 binaries in `/usr/local/hestia/bin/` plus 18 toolkit commands and hooks marked `**CUSTOM:**`.
 
 ### A
 - `v-acknowledge-user-notification`: Acknowledge a notification.
@@ -246,7 +246,7 @@ This list is synchronized against all 526 core HestiaCP 1.10.10 binaries in `/us
 - `v-delete-sys-firewall`: Disable firewall.
 - `v-delete-sys-ip`: Remove IP.
 - `v-delete-sys-mail-dnsbl`: Remove mail DNSBL entry (`HOST [RESTART]`).
-- `v-delete-sys-mail-queue`: Clear mail queue.
+- `v-delete-sys-mail-queue [ID[,ID...]|bounces|all]`: Delete specific messages, frozen bounces, or all messages from the Exim mail queue.
 - `v-delete-sys-pma-restrict`: Allow phpMyAdmin normal login form again (`[mode]`).
 - `v-delete-sys-pma-sso`: Disable PMA SSO.
 - `v-delete-sys-quota`: Disable quota.
@@ -361,6 +361,8 @@ This list is synchronized against all 526 core HestiaCP 1.10.10 binaries in `/us
 - `v-list-sys-hestia-ssl`: Panel SSL.
 - `v-list-sys-hestia-updates`: Avail updates.
 - `v-list-sys-info`: OS/Hestia info.
+- `v-list-sys-inventory`: List all users with package, suspension, disk usage, web/mail/DNS domains, and databases in one call.
+- `v-list-sys-mail-queue`: List messages currently in the Exim mail queue.
 - `v-list-sys-interfaces`: Network interfaces.
 - `v-list-sys-ip`: IP details.
 - `v-list-sys-ips`: List IPs.

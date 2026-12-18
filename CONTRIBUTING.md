@@ -45,7 +45,7 @@ npx vitest run --coverage
    - Write all documentation, code comments, tests, and PR descriptions in English.
    - Never use em-dashes (`\u2014`) in code, comments, SVG assets, or documentation. Use commas, colons, parentheses, or periods instead.
 2. **Evergreen Diagrams and Version Parity (`tests/docs-version-parity.test.ts`):**
-   - Architecture diagrams (`docs/assets/architecture-flow.svg`, `docs/assets/modes-flow.svg`, and `docs/assets/security-flow.svg`) must stay **versionless** regarding the MCP server package version. Do not add hardcoded `V<x.y.z>` package release labels to SVGs; only the verified HestiaCP target version (`1.10.10`) is permitted where relevant.
+   - Architecture diagrams (`docs/assets/architecture-flow.svg`, `docs/assets/modes-flow.svg`, and `docs/assets/security-flow.svg`) must stay **versionless** regarding the MCP server package version. Do not add hardcoded `V<x.y.z>` package release labels to SVGs; only the verified HestiaCP target version (`1.10.11`) is permitted where relevant.
    - When adding or removing tools, access-mode counts, or `LONG_RUNNING_TASK_TOOLS`, keep `README.md`, `SECURITY.md`, `docs/tools-reference.md`, and the SVG count labels synchronized so `tests/docs-version-parity.test.ts` passes.
    - Keep `package.json`, `server.json`, and `SECURITY.md` on the exact same release version when bumping releases.
 3. **Catalog and Knowledge Drift Checks:**

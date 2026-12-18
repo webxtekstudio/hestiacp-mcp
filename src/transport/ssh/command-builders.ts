@@ -109,6 +109,7 @@ export const SUDO_BINARY_PATHS = {
   crowdsec: '/usr/bin/crowdsec',
   ip6tables: '/usr/sbin/ip6tables',
   nft: '/usr/sbin/nft',
+  head: '/usr/bin/head',
 } as const;
 
 type SudoBinaryName = keyof typeof SUDO_BINARY_PATHS;
@@ -255,8 +256,9 @@ const STATIC_HEALTH_CHECKS: Readonly<Record<StaticHealthCheckId, StaticHealthChe
     label: 'APT package hold state check',
   },
   toolkit_version_hold: {
-    command: 'head -c 4096 -- /var/log/hestia/hestia-tools-version-hold.state 2>/dev/null || true',
-    needsSudo: false,
+    command: (execMode, profile) =>
+      `${privCmd(execMode, 'head', profile)} -c 4096 -- /var/log/hestia/hestia-tools-version-hold.state 2>/dev/null || true`,
+    needsSudo: true,
     label: 'Toolkit version-gate hold file check',
   },
   toolkit_checkout_state: {
@@ -303,8 +305,9 @@ const STATIC_HEALTH_CHECKS: Readonly<Record<StaticHealthCheckId, StaticHealthChe
     label: 'Exim mail queue summary check',
   },
   toolkit_backup_verify_status: {
-    command: 'head -c 8192 -- /var/log/hestia/backup-verify.status 2>/dev/null || true',
-    needsSudo: false,
+    command: (execMode, profile) =>
+      `${privCmd(execMode, 'head', profile)} -c 8192 -- /var/log/hestia/backup-verify.status 2>/dev/null || true`,
+    needsSudo: true,
     label: 'Toolkit backup verification status file check',
   },
   security_posture: {
